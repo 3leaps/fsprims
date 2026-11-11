@@ -5,10 +5,13 @@ and containment policy enforced at the operation.
 
 A program that confines file access to a directory usually checks a path
 string and then opens it. Between the check and the open, a symbolic link or a
-`..` can move the target outside the directory. fsprims removes that window:
-a root is an open directory handle, every operation resolves its relative name
-component by component from that handle, and the root's policy is enforced on
-the directory objects actually visited.
+`..` can move the target outside the directory. fsprims is designed to close
+that window: a root is an open directory handle, every operation resolves its
+relative name component by component from that handle, and the root's policy is
+enforced on the directory objects actually visited. Each guarantee is stated
+per operation, platform and adversary (for example, stable tree versus
+concurrent renames) in the capability report and the decision records; nothing
+is claimed beyond what the conformance evidence qualifies.
 
 ## Profiles (v0)
 

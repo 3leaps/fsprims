@@ -54,8 +54,18 @@ fn json_escape(s: &str) -> String {
 
 #[cfg(unix)]
 fn main() {
-    let base = std::env::args_os()
-        .nth(1)
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--bindmount")) {
+        // Linux only: probes a prepared bind-mount fixture (see unix::bindmount).
+        let Some(root) = args.next() else {
+            emit("bindmount", "error", "usage: --bindmount <prepared-root>");
+            std::process::exit(2);
+        };
+        unix::bindmount(std::path::Path::new(&root));
+        return;
+    }
+    let base = first
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     if let Err(e) = unix::run(&base) {
@@ -101,6 +111,9 @@ mod unix {
     ///     inner/f
     ///   fifo         named pipe
     ///   dangling     -> missing_target        dangling final link
+    ///   sub/up       -> ..                    link to the root (in-root `..`)
+    ///   a/l          -> ../b/c                for the physical `..` witness
+    ///   b/c/
     /// ```
     struct Fixture {
         top: PathBuf,
@@ -129,6 +142,11 @@ mod unix {
             fs::write(root.join("xonly/inner/f"), b"x")?;
             fs::set_permissions(root.join("xonly"), fs::Permissions::from_mode(0o111))?;
             make_fifo(&root.join("fifo"))?;
+            fs::create_dir_all(root.join("sub"))?;
+            symlink("..", root.join("sub/up"))?;
+            fs::create_dir_all(root.join("a"))?;
+            fs::create_dir_all(root.join("b/c"))?;
+            symlink("../b/c", root.join("a/l"))?;
             Ok(Self { top, root })
         }
     }
@@ -225,6 +243,33 @@ mod unix {
     }
 
     pub(super) fn run(base: &Path) -> std::io::Result<()> {
+        let is_root = emit_host();
+
+        let fx = Fixture::build(base)?;
+        emit(
+            "fixture",
+            "supported",
+            "built: dir/, link_in, link_escape, link_abs, link_reenter, linkdir, xonly/ (0o111), fifo, dangling, sub/up, a/l, b/c/, ../outside/",
+        );
+        let root = openat(CWD, &fx.root, dir_flags(), Mode::empty())?;
+
+        fstype(&root);
+        per_component(&root);
+        fifo_leaf(&root);
+        excl_dangling(&root);
+        xdev(&root);
+        xonly(&root, is_root);
+        physical_dotdot(
+            "physical_dotdot_openat",
+            "openat (no resolve restriction)",
+            &|p| openat(&root, p, dir_flags(), Mode::empty()),
+            &root,
+        );
+        os::probes(&root, is_root);
+        Ok(())
+    }
+
+    fn emit_host() -> bool {
         let uts = rustix::system::uname();
         emit(
             "os",
@@ -243,23 +288,165 @@ mod unix {
             "supported",
             &format!("euid={} root={}", euid.as_raw(), euid.is_root()),
         );
+        euid.is_root()
+    }
 
-        let fx = Fixture::build(base)?;
-        emit(
-            "fixture",
-            "supported",
-            "built: dir/, link_in, link_escape, link_abs, link_reenter, linkdir, xonly/ (0o111), fifo, dangling, ../outside/",
-        );
-        let root = openat(CWD, &fx.root, dir_flags(), Mode::empty())?;
+    /// Same-device bind-mount control for `no-xdev` (Linux only).
+    ///
+    /// Expects a prepared root containing `plain/f` and `mnt/` where `mnt` is
+    /// a bind mount of a directory on the same filesystem holding `f`. The
+    /// mount itself needs privileges and is done by the caller.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(super) fn bindmount(root_path: &Path) {
+        use rustix::fs::{openat2, statx, ResolveFlags, StatxFlags};
 
+        emit_host();
+        let root = match openat(CWD, root_path, dir_flags(), Mode::empty()) {
+            Ok(fd) => fd,
+            Err(e) => {
+                emit(
+                    "bindmount",
+                    "error",
+                    &format!("open prepared root: {}", errno(e)),
+                );
+                return;
+            }
+        };
         fstype(&root);
-        per_component(&root);
-        fifo_leaf(&root);
-        excl_dangling(&root);
-        xdev(&root);
-        xonly(&root, euid.is_root());
-        os::probes(&root, euid.is_root());
-        Ok(())
+        let dflags = dir_flags() | OFlags::NOFOLLOW;
+        let dev = |p: &str| {
+            openat(&root, p, dflags, Mode::empty())
+                .ok()
+                .and_then(|f| ident(&f))
+                .map(|(d, _)| d)
+        };
+        let (rd, pd, md) = (ident(&root).map(|(d, _)| d), dev("plain"), dev("mnt"));
+        let same = rd.is_some() && rd == md && rd == pd;
+        emit(
+            "bindmount_st_dev",
+            if same { "supported" } else { "error" },
+            &format!(
+                "st_dev equal across the bind boundary (root vs mnt/)={}; root vs plain/={} (expected both true: st_dev cannot see a same-device bind mount)",
+                rd.is_some() && rd == md,
+                rd.is_some() && rd == pd
+            ),
+        );
+        let file = OFlags::RDONLY | OFlags::CLOEXEC;
+        let r = openat2(&root, "plain/f", file, Mode::empty(), ResolveFlags::NO_XDEV);
+        expect(
+            "bindmount_no_xdev",
+            "control: openat2(plain/f, NO_XDEV)",
+            &r,
+            Ok(()),
+        );
+        let r = openat2(&root, "mnt/f", file, Mode::empty(), ResolveFlags::NO_XDEV);
+        expect(
+            "bindmount_no_xdev",
+            "bind boundary: openat2(mnt/f, NO_XDEV)",
+            &r,
+            Err(&[Errno::XDEV]),
+        );
+        let r = openat2(
+            &root,
+            "mnt/f",
+            file,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+        );
+        expect(
+            "bindmount_beneath",
+            "openat2(mnt/f, BENEATH|NO_MAGICLINKS) (bind mount below the root is inside it)",
+            &r,
+            Ok(()),
+        );
+        let mnt_id = |p: &str, at: AtFlags| {
+            statx(&root, p, at, StatxFlags::MNT_ID)
+                .map(|s| (s.stx_mask & StatxFlags::MNT_ID.bits() != 0).then_some(s.stx_mnt_id))
+        };
+        let r_id = mnt_id("", AtFlags::EMPTY_PATH);
+        let m_id = mnt_id("mnt", AtFlags::SYMLINK_NOFOLLOW);
+        let p_id = mnt_id("plain", AtFlags::SYMLINK_NOFOLLOW);
+        match (r_id, m_id, p_id) {
+            (Ok(Some(r)), Ok(Some(m)), Ok(Some(p))) => emit(
+                "bindmount_statx_mnt_id",
+                if r != m && r == p {
+                    "supported"
+                } else {
+                    "error"
+                },
+                &format!(
+                    "statx STATX_MNT_ID: root vs mnt/ differ={}; root vs plain/ differ={}",
+                    r != m,
+                    r != p
+                ),
+            ),
+            (Ok(None), _, _) | (_, Ok(None), _) | (_, _, Ok(None)) => emit(
+                "bindmount_statx_mnt_id",
+                "unsupported",
+                "statx did not return STATX_MNT_ID",
+            ),
+            (r, m, p) => emit(
+                "bindmount_statx_mnt_id",
+                "error",
+                &format!(
+                    "statx failed: root {:?}, mnt {:?}, plain {:?}",
+                    r.err().map(errno),
+                    m.err().map(errno),
+                    p.err().map(errno)
+                ),
+            ),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pub(super) fn bindmount(_root_path: &Path) {
+        emit_host();
+        emit("bindmount", "unsupported", "bind-mount probe is Linux only");
+    }
+
+    /// `(st_dev, st_ino)` of a held handle.
+    pub(super) fn ident(fd: &OwnedFd) -> Option<(u64, u64)> {
+        #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+        rustix::fs::fstat(fd)
+            .ok()
+            .map(|s| (s.st_dev as u64, s.st_ino as u64))
+    }
+
+    /// Physical `..` witness: `a/l -> ../b/c`, so `a/l/..` is `b` when `..`
+    /// is resolved against the object reached (physical), and `a` when it
+    /// is applied to the spelling (lexical).
+    pub(super) fn physical_dotdot(
+        probe: &str,
+        how: &str,
+        open: &dyn Fn(&str) -> rustix::io::Result<OwnedFd>,
+        root: &OwnedFd,
+    ) {
+        let via = open("a/l/..");
+        let dflags = dir_flags() | OFlags::NOFOLLOW;
+        let b = openat(root, "b", dflags, Mode::empty())
+            .ok()
+            .and_then(|f| ident(&f));
+        let a = openat(root, "a", dflags, Mode::empty())
+            .ok()
+            .and_then(|f| ident(&f));
+        match &via {
+            Ok(fd) => {
+                let got = ident(fd);
+                let which = if got.is_some() && got == b {
+                    "b (physical)"
+                } else if got.is_some() && got == a {
+                    "a (lexical)"
+                } else {
+                    "neither a nor b"
+                };
+                emit(
+                    probe,
+                    if got.is_some() && got == b { "supported" } else { "error" },
+                    &format!("{how}: a/l/.. with a/l -> ../b/c resolved to {which} (fstat dev/ino compare)"),
+                );
+            }
+            Err(e) => emit(probe, "error", &format!("{how}: a/l/..: {}", errno(*e))),
+        }
     }
 
     fn fstype(root: &OwnedFd) {
@@ -529,6 +716,9 @@ mod unix {
                 ("dir/file.txt", Ok(()), "plain path"),
                 ("link_in", Ok(()), "in-root relative link followed"),
                 ("linkdir/file.txt", Ok(()), "in-root symlinked dir followed"),
+                ("dir/../link_in", Ok(()), "in-root dot-dot allowed"),
+                ("sub/../dir/file.txt", Ok(()), "in-root dot-dot allowed"),
+                ("sub/up/dir/file.txt", Ok(()), "in-root link to .. followed"),
                 (
                     "link_escape",
                     Err(&[Errno::XDEV][..]),
@@ -559,6 +749,12 @@ mod unix {
                     want,
                 );
             }
+            super::physical_dotdot(
+                "physical_dotdot_openat2_beneath",
+                "openat2(O_PATH|O_DIRECTORY, BENEATH|NO_MAGICLINKS)",
+                &|p| o2(root, p, path_dir, beneath),
+                root,
+            );
 
             let nolinks = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS;
             for (p, want, label) in [
@@ -746,6 +942,8 @@ mod unix {
                 ("link_in", Ok(()), "in-root relative link followed"),
                 ("linkdir/file.txt", Ok(()), "in-root symlinked dir followed"),
                 ("dir/../link_in", Ok(()), "in-root dot-dot allowed"),
+                ("sub/../dir/file.txt", Ok(()), "in-root dot-dot allowed"),
+                ("sub/up/dir/file.txt", Ok(()), "in-root link to .. followed"),
                 (
                     "link_escape",
                     Err(refused),
@@ -785,6 +983,7 @@ mod unix {
                     Err(&[Errno::LOOP][..]),
                     "symlinked intermediate dir refused",
                 ),
+                ("link_in", Err(&[Errno::LOOP][..]), "final link refused"),
             ] {
                 let r = openat(root, p, both, Mode::empty());
                 expect(
@@ -794,6 +993,12 @@ mod unix {
                     want,
                 );
             }
+            super::physical_dotdot(
+                "physical_dotdot_o_resolve_beneath",
+                "openat(O_RDONLY|O_DIRECTORY|O_RESOLVE_BENEATH)",
+                &|p| openat(root, p, beneath | OFlags::DIRECTORY, Mode::empty()),
+                root,
+            );
         }
     }
 
