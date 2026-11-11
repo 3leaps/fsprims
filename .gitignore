@@ -1,0 +1,33 @@
+# Rust
+/target
+**/*.rs.bk
+*.pdb
+
+# Node-API binding (build and publish artifacts)
+/bindings/typescript/fsprims/dist/
+/bindings/typescript/fsprims/dist-test/
+/bindings/typescript/fsprims/node_modules/
+/bindings/typescript/fsprims/prebuilds/
+*.node
+
+# Local planning and machine guidance (convenience filter only; not a security boundary)
+/.plans/
+/AGENTS.local.md
+/.limensafe/
+
+# Secrets
+/.env
+/.env.*
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
+.cursor/
+*.swp
+*.swo
+*~

@@ -1,0 +1,47 @@
+{
+  "name": "@3leaps/fsprims",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Typed filesystem operations relative to a held root with explicit link and containment policy (TypeScript bindings via Node-API native addon)",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/3leaps/fsprims.git",
+    "directory": "bindings/typescript/fsprims"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "napi": {
+    "binaryName": "fsprims",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-gnu",
+      "aarch64-unknown-linux-musl",
+      "aarch64-apple-darwin",
+      "x86_64-pc-windows-msvc",
+      "aarch64-pc-windows-msvc"
+    ]
+  },
+  "scripts": {
+    "build:native": "napi build --manifest-path native/Cargo.toml --release --platform --strip --output-dir dist/native",
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && npm run build:native && node -e \"const f=require('./dist/index.js'); const ids=f.profileIds(); if (JSON.stringify(ids)!=='[\\\"containment/v0\\\",\\\"no-links/v0\\\"]') { throw new Error('unexpected profile ids: '+JSON.stringify(ids)); } console.log('[ok] profileIds');\""
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@napi-rs/cli": "3.10.8",
+    "@types/node": "^22.20.4",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/fsprims-core",
+  "crates/fsprims-root",
+  "bindings/typescript/fsprims/native",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.88.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/3leaps/fsprims"
+homepage = "https://github.com/3leaps/fsprims"
+authors = ["3leaps Architecture Council"]
+publish = false
+
+[workspace.dependencies]
+fsprims-core = { version = "0.0.1", path = "crates/fsprims-core" }
+# Per-OS system-call layers for fsprims-root (declared ahead of use).
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+windows-sys = "0.61"
+
+# `deny`, not `forbid`: the root crate will carry narrowly scoped, reviewed
+# `unsafe` for the per-OS system calls. fsprims-core forbids it outright.
+[workspace.lints.rust]
+unsafe_code = "deny"

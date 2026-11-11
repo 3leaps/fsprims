@@ -1,0 +1,19 @@
+[package]
+name = "fsprims-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "Shared vocabulary for fsprims: policy profiles, error kinds and capability reports (pre-release)"
+documentation = "https://docs.rs/fsprims-core"
+readme = "README.md"
+keywords = ["filesystem", "symlink", "containment", "sandbox", "path"]
+categories = ["filesystem"]
+build = false
+publish = true
+
+[lints]
+workspace = true
