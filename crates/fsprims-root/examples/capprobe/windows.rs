@@ -91,7 +91,46 @@ struct Made {
     junction: bool,
 }
 
+/// Rejects scratch paths that contain `cmd.exe` metacharacters or control
+/// characters so `cmd /D /C mklink /J` cannot be tricked into running injected
+/// shell commands even when an caller passes a custom scratch directory.
+fn is_safe_cmd_path(path: &Path) -> bool {
+    let Some(s) = path.to_str() else {
+        return false;
+    };
+    !s.is_empty()
+        && !s.chars().any(|c| {
+            c < ' '
+                || matches!(
+                    c,
+                    '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | ';' | '(' | ')'
+                )
+        })
+}
+
+/// Extracts only a `Microsoft Windows [Version <digits.dots>]` banner from
+/// `cmd /D /C ver` output so extraneous lines cannot leak into probe records.
+fn sanitize_ver_output(raw: &str) -> String {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Microsoft Windows [Version ") {
+            if let Some(ver) = rest.strip_suffix(']') {
+                if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                    return format!("Microsoft Windows [Version {ver}]");
+                }
+            }
+        }
+    }
+    "unknown".to_owned()
+}
+
 fn build(base: &Path) -> std::io::Result<(Fixture, Made)> {
+    if !is_safe_cmd_path(base) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "scratch path contains disallowed characters",
+        ));
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
@@ -111,17 +150,19 @@ fn build(base: &Path) -> std::io::Result<(Fixture, Made)> {
     let dir_links = symlink_dir("dir", root.join("linkdir"))
         .and_then(|()| symlink_dir("..\\outside", root.join("link_escape")))
         .and_then(|()| symlink_dir(root.join("dir"), root.join("link_abs")));
-    let junction = std::process::Command::new("cmd")
-        .arg("/C")
-        .arg("mklink")
-        .arg("/J")
-        .arg(root.join("junction"))
-        .arg(root.join("dir"))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let junction = is_safe_cmd_path(root)
+        && std::process::Command::new("cmd")
+            .arg("/D")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(root.join("junction"))
+            .arg(root.join("dir"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
 
     for (what, r) in [
         ("file symlinks", &file_links),
@@ -157,10 +198,11 @@ fn build(base: &Path) -> std::io::Result<(Fixture, Made)> {
 }
 
 pub(super) fn run(base: &Path) -> std::io::Result<()> {
+    self_check()?;
     let ver = std::process::Command::new("cmd")
-        .args(["/C", "ver"])
+        .args(["/D", "/C", "ver"])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .map(|o| sanitize_ver_output(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_else(|e| format!("ver failed: {}", os_err(&e)));
     emit(
         "os",
@@ -415,7 +457,7 @@ fn follow_without_reparse_flag(root: &fs::File, fx: &Fixture, made: &Made) {
 /// FSCTL_GET_REPARSE_POINT: decode the reparse buffer and report the kind,
 /// the relative flag and name lengths. No names are printed.
 fn reparse_data(root_path: &Path, links: &[(&str, u32)]) {
-    for (name, _) in links {
+    for (name, want_tag) in links {
         let r = open_reparse(&root_path.join(name)).and_then(|f| ffi::get_reparse_point(&f));
         let buf = match r {
             Ok(b) => b,
@@ -428,10 +470,11 @@ fn reparse_data(root_path: &Path, links: &[(&str, u32)]) {
                 continue;
             }
         };
+        let (status, detail) = decode_and_verify(name, *want_tag, &buf);
         emit(
             "fsctl_get_reparse_point",
-            decode_ok(&buf),
-            &format!("{name}: {}", decode(&buf)),
+            status,
+            &format!("{name}: {detail}"),
         );
     }
 }
@@ -447,27 +490,67 @@ fn u32_at(b: &[u8], off: usize) -> Option<u32> {
 /// REPARSE_DATA_BUFFER: tag u32, data length u16, reserved u16, then for
 /// symlinks four u16 name offsets/lengths, u32 flags and the path buffer at
 /// byte 20; for mount points the four u16 fields and the buffer at byte 16.
-fn decode(b: &[u8]) -> String {
-    let Some(tag) = u32_at(b, 0) else {
-        return "short buffer".to_owned();
+/// Returns `("supported", detail)` only when the header, data length, UTF-16
+/// alignment, substitute/print slices and expected fixture semantics all hold.
+fn decode_and_verify(name: &str, want_tag: u32, b: &[u8]) -> (&'static str, String) {
+    let (Some(tag), Some(data_len)) = (u32_at(b, 0), u16_at(b, 4)) else {
+        return ("error", "short buffer".to_owned());
     };
+    let Some(total_end) = 8usize.checked_add(data_len as usize) else {
+        return ("error", "invalid data length".to_owned());
+    };
+    if total_end > b.len() {
+        return ("error", "truncated reparse data".to_owned());
+    }
+    let b = &b[..total_end];
     let (path_off, flags) = match tag {
-        IO_REPARSE_TAG_SYMLINK => (20, u32_at(b, 16)),
-        IO_REPARSE_TAG_MOUNT_POINT => (16, None),
-        _ => return format!("tag={}", tag_name(tag)),
+        IO_REPARSE_TAG_SYMLINK => {
+            let Some(f) = u32_at(b, 16) else {
+                return ("error", "short symlink header".to_owned());
+            };
+            (20usize, Some(f))
+        }
+        IO_REPARSE_TAG_MOUNT_POINT => (16usize, None),
+        _ => return ("error", format!("tag={}", tag_name(tag))),
     };
-    let (Some(so), Some(sl), Some(_po), Some(pl)) =
+    let (Some(so), Some(sl), Some(po), Some(pl)) =
         (u16_at(b, 8), u16_at(b, 10), u16_at(b, 12), u16_at(b, 14))
     else {
-        return "short buffer".to_owned();
+        return ("error", "short buffer".to_owned());
     };
-    let sub: Vec<u16> = b
-        .get(path_off + so as usize..path_off + so as usize + sl as usize)
-        .unwrap_or(&[])
+    if sl == 0 || sl % 2 != 0 || so % 2 != 0 || pl % 2 != 0 || po % 2 != 0 {
+        return ("error", "unaligned or empty reparse name range".to_owned());
+    }
+    let Some(sub_start) = path_off.checked_add(so as usize) else {
+        return ("error", "substitute offset overflow".to_owned());
+    };
+    let Some(sub_end) = sub_start.checked_add(sl as usize) else {
+        return ("error", "substitute length overflow".to_owned());
+    };
+    let Some(prt_start) = path_off.checked_add(po as usize) else {
+        return ("error", "print offset overflow".to_owned());
+    };
+    let Some(prt_end) = prt_start.checked_add(pl as usize) else {
+        return ("error", "print length overflow".to_owned());
+    };
+    let (Some(sub_bytes), Some(_prt_bytes)) =
+        (b.get(sub_start..sub_end), b.get(prt_start..prt_end))
+    else {
+        return ("error", "name range out of bounds".to_owned());
+    };
+    let sub: Vec<u16> = sub_bytes
         .chunks_exact(2)
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     let nt_prefix = sub.starts_with(&[b'\\' as u16, b'?' as u16, b'?' as u16, b'\\' as u16]);
+    let is_rel = flags.is_some_and(|f| f & SYMLINK_FLAG_RELATIVE != 0);
+    let expect_rel = matches!(name, "linkdir" | "link_escape" | "link_file");
+    let semantics_ok = tag == want_tag
+        && if expect_rel {
+            is_rel && !nt_prefix
+        } else {
+            !is_rel && nt_prefix
+        };
     let rel = match flags {
         Some(f) => format!(
             "SYMLINK_FLAG_RELATIVE={} ({})",
@@ -480,19 +563,81 @@ fn decode(b: &[u8]) -> String {
         ),
         None => "no flags field (junction targets are always absolute)".to_owned(),
     };
-    format!(
+    let detail = format!(
         "tag={} {rel}; substitute name {} chars (NT \\\\??\\\\ prefix={nt_prefix}); print name {} chars",
         tag_name(tag),
         sl / 2,
         pl / 2
-    )
+    );
+    (if semantics_ok { "supported" } else { "error" }, detail)
 }
 
-fn decode_ok(b: &[u8]) -> &'static str {
-    match u32_at(b, 0) {
-        Some(IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT) => "supported",
-        _ => "error",
+/// Verifies negative controls for shell-path validation, `ver` output
+/// sanitization and reparse-buffer structural decoding before touching the
+/// filesystem or spawning a child process.
+fn self_check() -> std::io::Result<()> {
+    for bad in [
+        "",
+        r"C:\scratch&whoami&",
+        r"C:\scratch|calc",
+        r"C:\scratch>out",
+        r"C:\scratch<in",
+        r"C:\scratch^esc",
+        r"C:\scratch%CD%",
+        r"C:\scratch!var!",
+        r#"C:\scratch"quote"#,
+        r"C:\scratch;semi",
+        r"C:\scratch(paren)",
+        "C:\\scratch\nline",
+    ] {
+        if is_safe_cmd_path(Path::new(bad)) {
+            return Err(std::io::Error::other("unsafe cmd path accepted"));
+        }
+        if build(Path::new(bad)).is_ok() {
+            return Err(std::io::Error::other("build accepted unsafe scratch path"));
+        }
     }
+    if !is_safe_cmd_path(Path::new(r"C:\Temp\capprobe_scratch-01")) {
+        return Err(std::io::Error::other("valid temp path rejected"));
+    }
+    let dirty_ver =
+        "C:\\Work\\dir\r\n\r\nMicrosoft Windows [Version 10.0.26100.33674]\r\nextra\r\n";
+    if sanitize_ver_output(dirty_ver) != "Microsoft Windows [Version 10.0.26100.33674]" {
+        return Err(std::io::Error::other("ver sanitizer failed"));
+    }
+    if sanitize_ver_output("injected output only") != "unknown" {
+        return Err(std::io::Error::other(
+            "ver sanitizer accepted non-version line",
+        ));
+    }
+    // 4-byte tag-only buffer must be rejected.
+    let short_tag = IO_REPARSE_TAG_SYMLINK.to_le_bytes();
+    if decode_and_verify("linkdir", IO_REPARSE_TAG_SYMLINK, &short_tag).0 != "error" {
+        return Err(std::io::Error::other("4-byte reparse buffer accepted"));
+    }
+    // Truncated declared data length must be rejected.
+    let mut trunc = Vec::new();
+    trunc.extend_from_slice(&IO_REPARSE_TAG_SYMLINK.to_le_bytes());
+    trunc.extend_from_slice(&100u16.to_le_bytes());
+    trunc.extend_from_slice(&0u16.to_le_bytes());
+    if decode_and_verify("linkdir", IO_REPARSE_TAG_SYMLINK, &trunc).0 != "error" {
+        return Err(std::io::Error::other("truncated reparse buffer accepted"));
+    }
+    // Odd (unaligned) UTF-16 byte length must be rejected.
+    let mut odd = Vec::new();
+    odd.extend_from_slice(&IO_REPARSE_TAG_SYMLINK.to_le_bytes());
+    odd.extend_from_slice(&16u16.to_le_bytes());
+    odd.extend_from_slice(&0u16.to_le_bytes());
+    odd.extend_from_slice(&0u16.to_le_bytes()); // so
+    odd.extend_from_slice(&3u16.to_le_bytes()); // sl (odd)
+    odd.extend_from_slice(&0u16.to_le_bytes()); // po
+    odd.extend_from_slice(&2u16.to_le_bytes()); // pl
+    odd.extend_from_slice(&SYMLINK_FLAG_RELATIVE.to_le_bytes());
+    odd.extend_from_slice(&[b'a', 0, b'b', 0]);
+    if decode_and_verify("linkdir", IO_REPARSE_TAG_SYMLINK, &odd).0 != "error" {
+        return Err(std::io::Error::other("unaligned reparse length accepted"));
+    }
+    Ok(())
 }
 
 /// FILE_CREATE|FILE_OPEN_REPARSE_POINT on an existing dangling symlink must
