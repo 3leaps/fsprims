@@ -50,6 +50,16 @@ printf '[package]\nname = "fsprims-ts-napi"\npublish.workspace = true\nbuild = "
 fixture_commit "$repo" napi-custom-build
 refuse 'build script'
 
+# An in-tree path dependency outside crates/ is an implicit workspace member
+# and must be refused like an explicit one.
+mkdir -p "$repo/libs/extra/src"
+printf '[package]\nname = "extra"\npublish = false\n\n[lib]\npath = "src/lib.rs"\n' >"$repo/libs/extra/Cargo.toml"
+printf '// synthetic\n' >"$repo/libs/extra/src/lib.rs"
+printf '[package]\nname = "fsprims-core"\npublish = true\nreadme = "README.md"\ninclude = ["src/**"]\n\n[lib]\npath = "src/lib.rs"\n\n[dependencies]\nextra = { path = "../../libs/extra" }\n' \
+	>"$repo/crates/fsprims-core/Cargo.toml"
+fixture_commit "$repo" implicit-member
+refuse 'path must name a crate under crates/'
+
 printf '[toolchain]\nchannel = "nightly"\n' >"$repo/rust-toolchain.toml"
 fixture_commit "$repo" toolchain
 refuse 'toolchain selector'

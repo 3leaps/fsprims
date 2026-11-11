@@ -108,5 +108,33 @@ if [[ -f go.mod ]]; then
       fi
     done
   done
+  # The per-cell scan above sees only files selected by default build tags. A
+  # file behind a custom tag (e.g. `//go:build custom && cgo`) would escape it,
+  # so scan every Go source file independently of build constraints: refuse
+  # `import "C"` and any build constraint that requires cgo.
+  while IFS= read -r -d '' gofile; do
+    if awk '
+      { sub(/\/\/.*$/, "") }
+      /^[[:space:]]*import[[:space:]]*\(/ { inblock = 1; next }
+      inblock && /^[[:space:]]*\)/ { inblock = 0; next }
+      inblock && /^[[:space:]]*([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?"C"[[:space:]]*$/ { found = 1 }
+      /^[[:space:]]*import[[:space:]]+([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?"C"/ { found = 1 }
+      END { exit found ? 0 : 1 }
+    ' "${gofile}"; then
+      echo "deps-check: ${gofile#./} imports \"C\" (cgo is refused under every build tag)" >&2
+      fail=1
+    fi
+    if awk '
+      /^\/\/(go:build|[[:space:]]*\+build)/ {
+        line = $0
+        gsub(/![[:space:]]*cgo/, "", line)
+        if (line ~ /(^|[^A-Za-z0-9_])cgo([^A-Za-z0-9_]|$)/) found = 1
+      }
+      END { exit found ? 0 : 1 }
+    ' "${gofile}"; then
+      echo "deps-check: ${gofile#./} has a build constraint that requires cgo" >&2
+      fail=1
+    fi
+  done < <(find . -name '*.go' -not -path './target/*' -not -path './.git/*' -not -path '*/node_modules/*' -print0)
 fi
 exit "${fail}"

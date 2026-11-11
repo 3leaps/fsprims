@@ -192,6 +192,17 @@ def check_dependencies(path, data, manifests):
                     raise ValueError(
                         f"{path}: {label}.{name} path must name a crate in the tree"
                     )
+                # Cargo makes every in-tree path dependency an implicit
+                # workspace member, so the target must satisfy the same
+                # member policy as an explicit [workspace] members entry.
+                member_dir = "/".join(parts[:-1])
+                if (
+                    not member_dir.startswith("crates/")
+                    and member_dir not in ALLOWED_UNPUBLISHED_MEMBERS
+                ):
+                    raise ValueError(
+                        f"{path}: {label}.{name} path must name a crate under crates/"
+                    )
 
 
 def check_manifest(path, data):
