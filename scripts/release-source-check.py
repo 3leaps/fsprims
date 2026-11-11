@@ -77,7 +77,9 @@ def contained(value):
     )
 
 
-PATH_KEYS = ("readme", "license-file", "include", "exclude", "build")
+# Cargo accepts snake_case aliases for some hyphenated manifest keys, so both
+# spellings are checked.
+PATH_KEYS = ("readme", "license-file", "license_file", "include", "exclude", "build")
 
 
 def check_paths(path, table, label):
@@ -100,7 +102,7 @@ def check_paths(path, table, label):
                 raise ValueError(
                     f"{path}: a build script is not allowed in the release source"
                 )
-        elif key in ("readme", "license-file"):
+        elif key in ("readme", "license-file", "license_file"):
             if not isinstance(value, (str, bool)) or (
                 isinstance(value, str) and not contained(value)
             ):

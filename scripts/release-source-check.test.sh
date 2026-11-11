@@ -60,6 +60,12 @@ printf '[package]\nname = "fsprims-core"\npublish = true\nreadme = "README.md"\n
 fixture_commit "$repo" implicit-member
 refuse 'path must name a crate under crates/'
 
+# The snake_case alias license_file is checked like license-file.
+printf '[package]\nname = "fsprims-core"\npublish = true\nreadme = "README.md"\nlicense_file = "../../outside.txt"\ninclude = ["src/**"]\n\n[lib]\npath = "src/lib.rs"\n' \
+	>"$repo/crates/fsprims-core/Cargo.toml"
+fixture_commit "$repo" license-file-alias
+refuse 'license_file must stay inside the crate'
+
 printf '[toolchain]\nchannel = "nightly"\n' >"$repo/rust-toolchain.toml"
 fixture_commit "$repo" toolchain
 refuse 'toolchain selector'

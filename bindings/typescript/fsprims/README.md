@@ -15,6 +15,13 @@ npm install
 npm test   # tsc, then napi build, then a smoke check
 ```
 
+## Platforms
+
+The planned prebuilt targets are Linux (x64 and arm64, glibc and musl),
+macOS arm64 and Windows (x64 and arm64), matching sysprims. macOS x64 is not
+planned; Intel Mac users can build from source. Node, Bun and Deno are each
+qualified as separate runtime cells.
+
 ## License
 
 Licensed under either of the [MIT License](LICENSE-MIT) or the

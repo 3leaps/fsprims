@@ -11,9 +11,12 @@ fail=0
 
 # No dependency of any kind (normal, dev, build, target-specific) on another
 # *prims crate or on rsfulmen, by package name, in any workspace manifest.
-shopt -s nullglob
-manifests=(Cargo.toml crates/*/Cargo.toml bindings/*/*/native/Cargo.toml)
-shopt -u nullglob
+# Every Cargo.toml in the tree, at any depth, so a manifest cannot dodge the
+# check by sitting outside an expected layout.
+manifests=()
+while IFS= read -r -d '' manifest; do
+  manifests+=("${manifest#./}")
+done < <(find . \( -path ./target -o -path ./.git -o -name node_modules \) -prune -o -name Cargo.toml -type f -print0 | sort -z)
 if ! python3 -I - ${manifests[@]+"${manifests[@]}"} <<'PY'
 import re, sys, tomllib
 forbidden = re.compile(r"^(?:[a-z0-9_-]*prims|rsfulmen)(?:[-_][a-z0-9_-]*)?$")
@@ -99,9 +102,12 @@ if [[ -f go.mod ]]; then
         printf '%s\n' "$go_deps" | grep -Ev "${own_line}" | grep -v '^$' | head -5 >&2
         fail=1
       fi
-      if cgo_files="$(env GOWORK=off GOFLAGS=-mod=readonly GOOS="${platform%/*}" GOARCH="${platform#*/}" CGO_ENABLED="${cgo}" \
-        go list -test -f '{{if .CgoFiles}}{{.ImportPath}}: {{join .CgoFiles " "}}{{end}}' ./... 2>/dev/null)" &&
-        [ -n "$(printf '%s' "$cgo_files" | tr -d '[:space:]')" ]; then
+      if ! cgo_files="$(env GOWORK=off GOFLAGS=-mod=readonly GOOS="${platform%/*}" GOARCH="${platform#*/}" CGO_ENABLED="${cgo}" \
+        go list -test -f '{{if .CgoFiles}}{{.ImportPath}}: {{join .CgoFiles " "}}{{end}}' ./... 2>&1)"; then
+        echo "deps-check: go list failed under ${cell}; cgo use could not be checked" >&2
+        printf '%s\n' "$cgo_files" | head -5 >&2
+        fail=1
+      elif [ -n "$(printf '%s' "$cgo_files" | tr -d '[:space:]')" ]; then
         echo "deps-check: the Go module uses cgo (import \"C\") under ${cell}" >&2
         printf '%s\n' "$cgo_files" | grep -v '^$' | head -5 >&2
         fail=1
