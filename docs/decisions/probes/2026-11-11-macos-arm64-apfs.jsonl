@@ -1,0 +1,27 @@
+{"probe":"os","result":"supported","detail":"sysname=Darwin release=25.6.0 machine=arm64 version=Darwin Kernel Version 25.6.0: Mon Oct 12 00:41:28 PDT 2026; root:xnu-12377.161.15.701.48~2/RELEASE_ARM64_T6020"}
+{"probe":"euid","result":"supported","detail":"euid=501 root=false"}
+{"probe":"fixture","result":"supported","detail":"built: dir/, link_in, link_escape, link_abs, link_reenter, linkdir, xonly/ (0o111), fifo, dangling, ../outside/"}
+{"probe":"fstype","result":"supported","detail":"statfs f_fstypename=apfs f_type=26"}
+{"probe":"openat_nofollow_dir_control","result":"supported","detail":"openat(dir, O_NOFOLLOW|O_DIRECTORY): expected opened, observed opened"}
+{"probe":"openat_nofollow_symlinked_dir","result":"supported","detail":"openat(linkdir, O_NOFOLLOW|O_DIRECTORY): expected ELOOP (62) or ENOTDIR (20), observed ENOTDIR (20)"}
+{"probe":"openat_nofollow_leaf_link","result":"supported","detail":"openat(link_in, O_NOFOLLOW): expected ELOOP (62), observed ELOOP (62)"}
+{"probe":"fifo_leaf_nonblock","result":"supported","detail":"openat(fifo, O_NOFOLLOW|O_NONBLOCK) returned in 0 ms; fstat type=Fifo"}
+{"probe":"excl_create_dangling_link","result":"supported","detail":"openat(dangling, O_CREAT|O_EXCL|O_NOFOLLOW): expected EEXIST and no target, observed EEXIST (17); target created=false"}
+{"probe":"xdev_st_dev","result":"supported","detail":"fixture root vs /: same device, /dev: different device, /proc: ENOENT (2); fixture dir/ same device as root=true"}
+{"probe":"xonly_rdonly_refused","result":"supported","detail":"openat(xonly, O_RDONLY|O_DIRECTORY|O_NOFOLLOW): expected EACCES, observed EACCES (13)"}
+{"probe":"xonly_o_search_traverse","result":"supported","detail":"openat(xonly, O_SEARCH|O_NOFOLLOW): opened; then openat(fd, inner, O_SEARCH): opened"}
+{"probe":"o_nofollow_any","result":"supported","detail":"plain path: openat(dir/file.txt, O_NOFOLLOW_ANY): expected opened, observed opened"}
+{"probe":"o_nofollow_any","result":"supported","detail":"symlinked intermediate dir refused: openat(linkdir/file.txt, O_NOFOLLOW_ANY): expected ELOOP (62), observed ELOOP (62)"}
+{"probe":"o_nofollow_any","result":"supported","detail":"final link refused: openat(link_in, O_NOFOLLOW_ANY): expected ELOOP (62), observed ELOOP (62)"}
+{"probe":"o_resolve_beneath_available","result":"supported","detail":"openat with raw O_RESOLVE_BENEATH (0x1000): dir/file.txt opened; link_escape ENOTCAPABLE (107); ../outside/secret.txt ENOTCAPABLE (107)"}
+{"probe":"o_resolve_beneath","result":"supported","detail":"plain path: openat(dir/file.txt, O_RESOLVE_BENEATH): expected opened, observed opened"}
+{"probe":"o_resolve_beneath","result":"supported","detail":"in-root relative link followed: openat(link_in, O_RESOLVE_BENEATH): expected opened, observed opened"}
+{"probe":"o_resolve_beneath","result":"supported","detail":"in-root symlinked dir followed: openat(linkdir/file.txt, O_RESOLVE_BENEATH): expected opened, observed opened"}
+{"probe":"o_resolve_beneath","result":"supported","detail":"in-root dot-dot allowed: openat(dir/../link_in, O_RESOLVE_BENEATH): expected opened, observed opened"}
+{"probe":"o_resolve_beneath","result":"supported","detail":"escaping relative link refused: openat(link_escape, O_RESOLVE_BENEATH): expected EXDEV (18) or ENOTCAPABLE (107), observed ENOTCAPABLE (107)"}
+{"probe":"o_resolve_beneath","result":"supported","detail":"absolute link refused: openat(link_abs, O_RESOLVE_BENEATH): expected EXDEV (18) or ENOTCAPABLE (107), observed ENOTCAPABLE (107)"}
+{"probe":"o_resolve_beneath","result":"supported","detail":"dot-dot escape refused: openat(../outside/secret.txt, O_RESOLVE_BENEATH): expected EXDEV (18) or ENOTCAPABLE (107), observed ENOTCAPABLE (107)"}
+{"probe":"o_resolve_beneath","result":"supported","detail":"leave-and-re-enter link refused: openat(link_reenter, O_RESOLVE_BENEATH): expected EXDEV (18) or ENOTCAPABLE (107), observed ENOTCAPABLE (107)"}
+{"probe":"o_resolve_beneath","result":"supported","detail":"leave-and-re-enter path refused: openat(../root/dir/file.txt, O_RESOLVE_BENEATH): expected EXDEV (18) or ENOTCAPABLE (107), observed ENOTCAPABLE (107)"}
+{"probe":"o_resolve_beneath_nofollow_any","result":"supported","detail":"plain path: openat(dir/file.txt, O_RESOLVE_BENEATH|O_NOFOLLOW_ANY): expected opened, observed opened"}
+{"probe":"o_resolve_beneath_nofollow_any","result":"supported","detail":"symlinked intermediate dir refused: openat(linkdir/file.txt, O_RESOLVE_BENEATH|O_NOFOLLOW_ANY): expected ELOOP (62), observed ELOOP (62)"}

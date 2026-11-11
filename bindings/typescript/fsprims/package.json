@@ -4,6 +4,7 @@
   "private": true,
   "description": "Typed filesystem operations relative to a held root with explicit link and containment policy (TypeScript bindings via Node-API native addon)",
   "license": "MIT OR Apache-2.0",
+  "type": "commonjs",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/3leaps/fsprims.git",
