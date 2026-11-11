@@ -1,6 +1,6 @@
 # DDR-0001: Traversal seed and OS handle strategy
 
-- Status: Proposed. Technology review: accepted (2026-11-11). Architecture review: aligned with required amendments (2026-11-11); amendments applied below, pending a focused closure check.
+- Status: Accepted (2026-11-11). Technology, architecture and security reviews accepted the amended decision.
 - Date: 2026-11-11
 - Deciders: maintainer, with architecture and security review
 - Scope: `crates/fsprims-core`, `crates/fsprims-root`, Go tree (planned), TypeScript binding (planned)
