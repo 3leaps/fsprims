@@ -254,9 +254,9 @@ directory checks are meaningful.
 | Linux arm64, named Docker volume | same | `0xef53` ext4 | `2026-11-11-linux-arm64-ext4.jsonl` |
 | Linux arm64, tmpfs mount | same | `0x01021994` tmpfs | `2026-11-11-linux-arm64-tmpfs.jsonl` |
 | Linux arm64, same-device bind mount (ext4 volume) | same | `0xef53` ext4 | `2026-11-11-linux-arm64-bindmount.jsonl` |
-| Windows x86_64 | n/a | n/a | compile-only (see below) |
+| Windows x86_64, NTFS (CI `windows-latest` runner) | Windows 10.0.26100.33674 | `NTFS` | `2026-11-11-windows-x86_64-ntfs.jsonl` |
 
-Every probe passed in every Unix cell (no `error` or `unsupported` results).
+Every probe passed in every Unix and Windows cell (no `error` or `unsupported` results).
 The three Linux filesystems behaved identically.
 
 | Probe | macOS APFS | Linux (overlay, ext4, tmpfs) |
@@ -294,10 +294,17 @@ ext4 volume, set up as root and probed as an unprivileged user:
 This confirms claim boundary 4: device comparison alone is a device boundary,
 not a mount boundary.
 
-**Windows:** compile-only. `cargo check` and `cargo clippy` for
-`x86_64-pc-windows-msvc` pass; the probe's Windows body prints a single
-"not run" line. A native run (reparse handling, `NtCreateFile` relative opens,
-volume serial) is pending a CI `windows-latest` job or a Windows host.
+**Windows (native NTFS on `windows-latest`, 27 probes, all `supported`).** Raw output in `probes/2026-11-11-windows-x86_64-ntfs.jsonl`:
+
+| Probe | Observed on NTFS (`Windows 10.0.26100.33674`) |
+| ----- | --------------------------------------------- |
+| Volume filesystem name (`GetVolumeInformationByHandleW`) | `NTFS` |
+| Leaf open with `FILE_FLAG_BACKUP_SEMANTICS \| FILE_FLAG_OPEN_REPARSE_POINT` (`FileAttributeTagInfo`) | Plain dir: `REPARSE_POINT=false`; relative/escaping/absolute dir & file symlinks: `REPARSE_POINT=true`, `IO_REPARSE_TAG_SYMLINK`; junction: `REPARSE_POINT=true`, `IO_REPARSE_TAG_MOUNT_POINT` |
+| Handle-relative `NtCreateFile(root, name, FILE_DIRECTORY_FILE \| FILE_OPEN_REPARSE_POINT)` | Opens the reparse point itself with `REPARSE_POINT=true` (`IO_REPARSE_TAG_SYMLINK` / `IO_REPARSE_TAG_MOUNT_POINT`) so the walker can inspect and refuse it |
+| Handle-relative `NtCreateFile(root, name, FILE_DIRECTORY_FILE)` **without** `FILE_OPEN_REPARSE_POINT` | Kernel follows reparse points relative to the handle: `link_escape` (`..\outside`) lands **outside the root**, proving `FILE_OPEN_REPARSE_POINT` + manual/policy inspection is mandatory |
+| `FSCTL_GET_REPARSE_POINT` (`DeviceIoControl`) | Relative symlinks report `SYMLINK_FLAG_RELATIVE=true` (no `\??\` prefix); absolute symlinks report `SYMLINK_FLAG_RELATIVE=false` (`\??\` prefix=true); junctions (`IO_REPARSE_TAG_MOUNT_POINT`) carry no flags field and always use `\??\`-prefixed absolute targets |
+| Exclusive create on dangling final symlink (`FILE_CREATE \| FILE_OPEN_REPARSE_POINT`) | Refused with `STATUS_OBJECT_NAME_COLLISION` (`0xC0000035`); target not created |
+| Object identity (`FileIdInfo`: `VolumeSerialNumber` + 128-bit `FileId`) | Equal across two handles to the same file; distinct across different files on the same volume |
 
 **TypeScript native addon.** This is addon-load evidence on darwin-arm64 only, not filesystem conformance (detail in
 `probes/2026-11-11-napi-runtime-smoke.md`):
@@ -311,8 +318,7 @@ volume serial) is pending a CI `windows-latest` job or a Windows host.
 ### Evidence not yet shown
 
 The probes establish runtime availability only. None of the following has been
-shown yet, and no claim depends on it until it is: deterministic rename and moved-parent/create controls, a native
-Windows run, an XFS run, the `openat2` fallback under a filter that denies it,
+shown yet, and no claim depends on it until it is: deterministic rename and moved-parent/create controls, an XFS run, the `openat2` fallback under a filter that denies it,
 and the consumer-package smoke for Deno outside the package directory. Apple
 publishes the `O_RESOLVE_BENEATH` flag, but that does not establish support on
 every deployment kernel; each host is probed at runtime.

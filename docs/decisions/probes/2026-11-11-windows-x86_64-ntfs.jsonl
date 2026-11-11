@@ -1,0 +1,27 @@
+{"probe":"os","result":"supported","detail":"os=windows arch=x86_64 ver=Microsoft Windows [Version 10.0.26100.33674]"}
+{"probe":"fixture_symlink","result":"supported","detail":"created file symlinks"}
+{"probe":"fixture_symlink","result":"supported","detail":"created directory symlinks"}
+{"probe":"fixture_junction","result":"supported","detail":"created junction with mklink /J"}
+{"probe":"fstype","result":"supported","detail":"GetVolumeInformationByHandleW file system name=NTFS"}
+{"probe":"createfile_reparse_leaf","result":"supported","detail":"dir: REPARSE_POINT=false tag=none"}
+{"probe":"createfile_reparse_leaf","result":"supported","detail":"linkdir: REPARSE_POINT=true tag=IO_REPARSE_TAG_SYMLINK (expected IO_REPARSE_TAG_SYMLINK)"}
+{"probe":"createfile_reparse_leaf","result":"supported","detail":"link_escape: REPARSE_POINT=true tag=IO_REPARSE_TAG_SYMLINK (expected IO_REPARSE_TAG_SYMLINK)"}
+{"probe":"createfile_reparse_leaf","result":"supported","detail":"link_abs: REPARSE_POINT=true tag=IO_REPARSE_TAG_SYMLINK (expected IO_REPARSE_TAG_SYMLINK)"}
+{"probe":"createfile_reparse_leaf","result":"supported","detail":"junction: REPARSE_POINT=true tag=IO_REPARSE_TAG_MOUNT_POINT (expected IO_REPARSE_TAG_MOUNT_POINT)"}
+{"probe":"createfile_reparse_leaf","result":"supported","detail":"link_file: REPARSE_POINT=true tag=IO_REPARSE_TAG_SYMLINK (expected IO_REPARSE_TAG_SYMLINK)"}
+{"probe":"nt_relative_open_reparse_point","result":"supported","detail":"NtCreateFile(<root>, dir, FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT): opened; REPARSE_POINT=false tag=none"}
+{"probe":"nt_relative_open_reparse_point","result":"supported","detail":"NtCreateFile(<root>, linkdir, FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT): opened; REPARSE_POINT=true tag=IO_REPARSE_TAG_SYMLINK (walker would refuse)"}
+{"probe":"nt_relative_open_reparse_point","result":"supported","detail":"NtCreateFile(<root>, link_escape, FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT): opened; REPARSE_POINT=true tag=IO_REPARSE_TAG_SYMLINK (walker would refuse)"}
+{"probe":"nt_relative_open_reparse_point","result":"supported","detail":"NtCreateFile(<root>, link_abs, FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT): opened; REPARSE_POINT=true tag=IO_REPARSE_TAG_SYMLINK (walker would refuse)"}
+{"probe":"nt_relative_open_reparse_point","result":"supported","detail":"NtCreateFile(<root>, junction, FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT): opened; REPARSE_POINT=true tag=IO_REPARSE_TAG_MOUNT_POINT (walker would refuse)"}
+{"probe":"nt_relative_follow_without_reparse_flag","result":"supported","detail":"NtCreateFile(<root>, link_escape, FILE_DIRECTORY_FILE) without FILE_OPEN_REPARSE_POINT: opened, landed in outside the root"}
+{"probe":"nt_relative_follow_without_reparse_flag","result":"supported","detail":"NtCreateFile(<root>, linkdir, FILE_DIRECTORY_FILE) without FILE_OPEN_REPARSE_POINT: opened, landed in root\\dir"}
+{"probe":"nt_relative_follow_without_reparse_flag","result":"supported","detail":"NtCreateFile(<root>, link_abs, FILE_DIRECTORY_FILE) without FILE_OPEN_REPARSE_POINT: opened, landed in root\\dir"}
+{"probe":"nt_relative_follow_without_reparse_flag","result":"supported","detail":"NtCreateFile(<root>, junction, FILE_DIRECTORY_FILE) without FILE_OPEN_REPARSE_POINT: opened, landed in root\\dir"}
+{"probe":"fsctl_get_reparse_point","result":"supported","detail":"linkdir: tag=IO_REPARSE_TAG_SYMLINK SYMLINK_FLAG_RELATIVE=true (relative); substitute name 3 chars (NT \\\\??\\\\ prefix=false); print name 3 chars"}
+{"probe":"fsctl_get_reparse_point","result":"supported","detail":"link_escape: tag=IO_REPARSE_TAG_SYMLINK SYMLINK_FLAG_RELATIVE=true (relative); substitute name 10 chars (NT \\\\??\\\\ prefix=false); print name 10 chars"}
+{"probe":"fsctl_get_reparse_point","result":"supported","detail":"link_abs: tag=IO_REPARSE_TAG_SYMLINK SYMLINK_FLAG_RELATIVE=false (absolute); substitute name 72 chars (NT \\\\??\\\\ prefix=true); print name 68 chars"}
+{"probe":"fsctl_get_reparse_point","result":"supported","detail":"junction: tag=IO_REPARSE_TAG_MOUNT_POINT no flags field (junction targets are always absolute); substitute name 72 chars (NT \\\\??\\\\ prefix=true); print name 68 chars"}
+{"probe":"fsctl_get_reparse_point","result":"supported","detail":"link_file: tag=IO_REPARSE_TAG_SYMLINK SYMLINK_FLAG_RELATIVE=true (relative); substitute name 12 chars (NT \\\\??\\\\ prefix=false); print name 12 chars"}
+{"probe":"excl_create_dangling_link","result":"supported","detail":"NtCreateFile(<root>, dangling, FILE_CREATE|FILE_OPEN_REPARSE_POINT): expected STATUS_OBJECT_NAME_COLLISION and no target, observed STATUS_OBJECT_NAME_COLLISION (0xC0000035); target created=false"}
+{"probe":"identity_file_id_info","result":"supported","detail":"FileIdInfo: two handles to dir\\file.txt equal=true; dir\\file.txt vs regular.txt equal=false; same volume=true"}
