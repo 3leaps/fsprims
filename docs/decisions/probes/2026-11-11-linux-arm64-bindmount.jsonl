@@ -1,0 +1,8 @@
+{"probe":"os","result":"supported","detail":"sysname=Linux release=6.8.0-100-generic machine=aarch64 version=#100-Ubuntu SMP PREEMPT_DYNAMIC Tue Jan 13 16:39:21 UTC 2026"}
+{"probe":"euid","result":"supported","detail":"euid=1000 root=false"}
+{"probe":"fstype","result":"supported","detail":"statfs f_type=0xef53 (ext2/3/4)"}
+{"probe":"bindmount_st_dev","result":"supported","detail":"st_dev equal across the bind boundary (root vs mnt/)=true; root vs plain/=true (expected both true: st_dev cannot see a same-device bind mount)"}
+{"probe":"bindmount_no_xdev","result":"supported","detail":"control: openat2(plain/f, NO_XDEV): expected opened, observed opened"}
+{"probe":"bindmount_no_xdev","result":"supported","detail":"bind boundary: openat2(mnt/f, NO_XDEV): expected EXDEV (18), observed EXDEV (18)"}
+{"probe":"bindmount_beneath","result":"supported","detail":"openat2(mnt/f, BENEATH|NO_MAGICLINKS) (bind mount below the root is inside it): expected opened, observed opened"}
+{"probe":"bindmount_statx_mnt_id","result":"supported","detail":"statx STATX_MNT_ID: root vs mnt/ differ=true; root vs plain/ differ=false"}

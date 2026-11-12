@@ -1,0 +1,40 @@
+{"probe":"os","result":"supported","detail":"sysname=Linux release=6.8.0-100-generic machine=aarch64 version=#100-Ubuntu SMP PREEMPT_DYNAMIC Tue Jan 13 16:39:21 UTC 2026"}
+{"probe":"euid","result":"supported","detail":"euid=1000 root=false"}
+{"probe":"fixture","result":"supported","detail":"built: dir/, link_in, link_escape, link_abs, link_reenter, linkdir, xonly/ (0o111), fifo, dangling, sub/up, a/l, b/c/, ../outside/"}
+{"probe":"fstype","result":"supported","detail":"statfs f_type=0x1021994 (tmpfs)"}
+{"probe":"openat_nofollow_dir_control","result":"supported","detail":"openat(dir, O_NOFOLLOW|O_DIRECTORY): expected opened, observed opened"}
+{"probe":"openat_nofollow_symlinked_dir","result":"supported","detail":"openat(linkdir, O_NOFOLLOW|O_DIRECTORY): expected ELOOP (40) or ENOTDIR (20), observed ENOTDIR (20)"}
+{"probe":"openat_nofollow_leaf_link","result":"supported","detail":"openat(link_in, O_NOFOLLOW): expected ELOOP (40), observed ELOOP (40)"}
+{"probe":"fifo_leaf_nonblock","result":"supported","detail":"openat(fifo, O_NOFOLLOW|O_NONBLOCK) returned in 0 ms; fstat type=Fifo"}
+{"probe":"excl_create_dangling_link","result":"supported","detail":"openat(dangling, O_CREAT|O_EXCL|O_NOFOLLOW): expected EEXIST and no target, observed EEXIST (17); target created=false"}
+{"probe":"xdev_st_dev","result":"supported","detail":"fixture root vs /: different device, /dev: different device, /proc: different device; fixture dir/ same device as root=true"}
+{"probe":"xonly_rdonly_refused","result":"supported","detail":"openat(xonly, O_RDONLY|O_DIRECTORY|O_NOFOLLOW): expected EACCES, observed EACCES (13)"}
+{"probe":"xonly_o_path_traverse","result":"supported","detail":"openat(xonly, O_PATH|O_DIRECTORY|O_NOFOLLOW): opened; then openat(fd, inner, O_PATH): opened"}
+{"probe":"physical_dotdot_openat","result":"supported","detail":"openat (no resolve restriction): a/l/.. with a/l -> ../b/c resolved to b (physical) (fstat dev/ino compare)"}
+{"probe":"openat2_available","result":"supported","detail":"openat2(., O_PATH, no resolve flags) opened"}
+{"probe":"openat2_flag_resolve_beneath","result":"supported","detail":"openat2(dir/file.txt, RESOLVE_BENEATH): opened"}
+{"probe":"openat2_flag_resolve_no_symlinks","result":"supported","detail":"openat2(dir/file.txt, RESOLVE_NO_SYMLINKS): opened"}
+{"probe":"openat2_flag_resolve_no_magiclinks","result":"supported","detail":"openat2(dir/file.txt, RESOLVE_NO_MAGICLINKS): opened"}
+{"probe":"openat2_flag_resolve_no_xdev","result":"supported","detail":"openat2(dir/file.txt, RESOLVE_NO_XDEV): opened"}
+{"probe":"openat2_flag_resolve_in_root","result":"supported","detail":"openat2(dir/file.txt, RESOLVE_IN_ROOT): opened"}
+{"probe":"openat2_beneath","result":"supported","detail":"plain path: openat2(dir/file.txt, BENEATH|NO_MAGICLINKS): expected opened, observed opened"}
+{"probe":"openat2_beneath","result":"supported","detail":"in-root relative link followed: openat2(link_in, BENEATH|NO_MAGICLINKS): expected opened, observed opened"}
+{"probe":"openat2_beneath","result":"supported","detail":"in-root symlinked dir followed: openat2(linkdir/file.txt, BENEATH|NO_MAGICLINKS): expected opened, observed opened"}
+{"probe":"openat2_beneath","result":"supported","detail":"in-root dot-dot allowed: openat2(dir/../link_in, BENEATH|NO_MAGICLINKS): expected opened, observed opened"}
+{"probe":"openat2_beneath","result":"supported","detail":"in-root dot-dot allowed: openat2(sub/../dir/file.txt, BENEATH|NO_MAGICLINKS): expected opened, observed opened"}
+{"probe":"openat2_beneath","result":"supported","detail":"in-root link to .. followed: openat2(sub/up/dir/file.txt, BENEATH|NO_MAGICLINKS): expected opened, observed opened"}
+{"probe":"openat2_beneath","result":"supported","detail":"escaping relative link refused: openat2(link_escape, BENEATH|NO_MAGICLINKS): expected EXDEV (18), observed EXDEV (18)"}
+{"probe":"openat2_beneath","result":"supported","detail":"absolute link refused: openat2(link_abs, BENEATH|NO_MAGICLINKS): expected EXDEV (18), observed EXDEV (18)"}
+{"probe":"openat2_beneath","result":"supported","detail":"dot-dot escape refused: openat2(../outside/secret.txt, BENEATH|NO_MAGICLINKS): expected EXDEV (18), observed EXDEV (18)"}
+{"probe":"openat2_beneath","result":"supported","detail":"leave-and-re-enter link refused: openat2(link_reenter, BENEATH|NO_MAGICLINKS): expected EXDEV (18), observed EXDEV (18)"}
+{"probe":"openat2_beneath","result":"supported","detail":"leave-and-re-enter path refused: openat2(../root/dir/file.txt, BENEATH|NO_MAGICLINKS): expected EXDEV (18), observed EXDEV (18)"}
+{"probe":"physical_dotdot_openat2_beneath","result":"supported","detail":"openat2(O_PATH|O_DIRECTORY, BENEATH|NO_MAGICLINKS): a/l/.. with a/l -> ../b/c resolved to b (physical) (fstat dev/ino compare)"}
+{"probe":"openat2_no_symlinks","result":"supported","detail":"plain path: openat2(dir/file.txt, BENEATH|NO_SYMLINKS): expected opened, observed opened"}
+{"probe":"openat2_no_symlinks","result":"supported","detail":"symlinked intermediate dir refused: openat2(linkdir/file.txt, BENEATH|NO_SYMLINKS): expected ELOOP (40), observed ELOOP (40)"}
+{"probe":"openat2_no_symlinks","result":"supported","detail":"final link refused: openat2(link_in, BENEATH|NO_SYMLINKS): expected ELOOP (40), observed ELOOP (40)"}
+{"probe":"openat2_in_root_clamps","result":"supported","detail":"openat2(link_escape, IN_ROOT): ENOENT (2) (clamped into root, not refused)"}
+{"probe":"openat2_in_root_clamps","result":"supported","detail":"openat2(link_abs, IN_ROOT): ENOENT (2) (clamped into root, not refused)"}
+{"probe":"openat2_in_root_clamps","result":"supported","detail":"openat2(../outside/secret.txt, IN_ROOT): ENOENT (2) (clamped into root, not refused)"}
+{"probe":"openat2_no_magiclinks","result":"supported","detail":"openat2(/proc/self/exe, NO_MAGICLINKS): expected ELOOP (40), observed ELOOP (40)"}
+{"probe":"openat2_no_xdev","result":"supported","detail":"openat2(<slash>, proc/self, NO_XDEV): expected EXDEV (18), observed EXDEV (18)"}
+{"probe":"openat2_xonly_o_path","result":"supported","detail":"openat2(xonly/inner, O_PATH|O_DIRECTORY, BENEATH|NO_SYMLINKS): opened"}

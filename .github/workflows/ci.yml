@@ -1,0 +1,143 @@
+# fsprims CI
+#
+# check-linux: the full `make check` gate inside the digest-pinned
+#   goneat-tools-runner-glibc image (Rust via rustup at the MSRV, Go,
+#   cargo-deny): fmt, clippy, Rust and Go tests, the leaf-dependency guard,
+#   cargo-deny and the version check.
+# test: native macOS and Windows cells run the Rust tests at the MSRV.
+# go-standalone: the Go module builds and vets on its own with cgo disabled.
+# workflow-lint: actionlint.
+#
+# Third-party actions and container images are pinned by digest/commit.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.88.0
+  GO_VERSION: 1.26.10
+
+jobs:
+  check-linux:
+    name: check (x86_64-unknown-linux-gnu)
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.15@sha256:8c6324556e0e8c951b0ad2225f1cb87fad13445b6dcbc83717ace41c6959608e
+      options: --user 1001:1001
+    env:
+      HOME: /github/home
+      RUSTUP_HOME: /github/home/.rustup
+      CARGO_HOME: /github/home/.cargo
+      GOPATH: /github/home/go
+      PYTHONUTF8: "1"
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # reviewed 2026-08-04 commit
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Verify toolchains
+        run: |
+          set -euo pipefail
+          rustc --version | grep "^rustc ${RUST_TOOLCHAIN} "
+          grep -qx "rust-version = \"${RUST_TOOLCHAIN}\"" Cargo.toml
+          go version | grep "go${GO_VERSION} "
+          cargo deny --version
+          python3 --version
+      - name: make check
+        run: make check PYTHON=python3
+      - name: Working tree unchanged by the gate
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
+  test:
+    name: test (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # reviewed 2026-08-04 commit
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  go-standalone:
+    name: go-standalone
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build and vet with cgo disabled
+        env:
+          CGO_ENABLED: "0"
+          GOWORK: "off"
+        run: |
+          go build ./...
+          go vet ./...
+          go test ./...
+
+  workflow-lint:
+    name: workflow-lint
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.15@sha256:8c6324556e0e8c951b0ad2225f1cb87fad13445b6dcbc83717ace41c6959608e
+      options: --user 1001:1001
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: |
+          actionlint --version
+          actionlint -color

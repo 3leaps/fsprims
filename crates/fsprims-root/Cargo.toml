@@ -1,0 +1,32 @@
+[package]
+name = "fsprims-root"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "Typed filesystem operations relative to a held root with explicit link and containment policy (pre-release)"
+documentation = "https://docs.rs/fsprims-root"
+readme = "README.md"
+keywords = ["filesystem", "symlink", "containment", "sandbox", "openat"]
+categories = ["filesystem"]
+build = false
+publish = true
+
+[dependencies]
+fsprims-core.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+# Extra rustix APIs used only by examples/capprobe.rs (uname, geteuid).
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["process", "system"] }
+
+[lints]
+workspace = true
