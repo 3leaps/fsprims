@@ -18,6 +18,9 @@
 //! the first argument to probe another filesystem. Output never contains
 //! absolute paths: fixture entries are named relative to the fixture root.
 //!
+//! The Windows body needs `unsafe` for NT and Win32 calls; it is confined
+//! to the `windows::ffi` module, with a SAFETY comment on every block.
+//!
 //! ```text
 //! cargo run -p fsprims-root --example capprobe [-- <scratch-dir>]
 //! ```
@@ -74,13 +77,21 @@ fn main() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn main() {
-    emit(
-        "os",
-        "unsupported",
-        "not run: the Windows probe body is pending a Windows host",
-    );
+    let base = std::env::args_os()
+        .nth(1)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    if let Err(e) = windows::run(&base) {
+        emit("fixture", "error", &format!("probe aborted: {e}"));
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn main() {
+    emit("os", "unsupported", "no probe body for this OS");
 }
 
 #[cfg(unix)]
@@ -1029,3 +1040,7 @@ mod unix {
         }
     }
 }
+
+#[cfg(windows)]
+#[path = "capprobe/windows.rs"]
+mod windows;

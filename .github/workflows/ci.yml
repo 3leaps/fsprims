@@ -5,6 +5,8 @@
 #   cargo-deny): fmt, clippy, Rust and Go tests, the leaf-dependency guard,
 #   cargo-deny and the version check.
 # test: native macOS and Windows cells run the Rust tests at the MSRV.
+# capprobe: runs the OS capability probe example on Windows, macOS and Linux
+#   runners and uploads its JSON-lines output as an artifact.
 # go-standalone: the Go module builds and vets on its own with cgo disabled.
 # workflow-lint: actionlint.
 #
@@ -98,6 +100,49 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: cargo test
         run: cargo test --workspace --locked
+
+  capprobe:
+    name: capprobe (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # reviewed 2026-08-04 commit
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Run capability probe
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cargo run -q -p fsprims-root --example capprobe --locked > "capprobe-${TARGET}.jsonl"
+          cat "capprobe-${TARGET}.jsonl"
+          echo "results:"
+          grep -o '"result":"[a-z]*"' "capprobe-${TARGET}.jsonl" | sort | uniq -c
+      - name: Upload probe output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capprobe-${{ matrix.target }}
+          path: capprobe-${{ matrix.target }}.jsonl
+          if-no-files-found: error
+          retention-days: 30
 
   go-standalone:
     name: go-standalone

@@ -28,5 +28,16 @@ windows-sys.workspace = true
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["process", "system"] }
 
+# NT and Win32 APIs used only by examples/capprobe (Windows body).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = [
+  "Wdk_Foundation",
+  "Wdk_Storage_FileSystem",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+] }
+
 [lints]
 workspace = true
