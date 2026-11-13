@@ -11,14 +11,14 @@ GO_FILES = $$(find . -name '*.go' -not -path './target/*' -not -path '*/node_mod
 
 .DEFAULT_GOAL := help
 .PHONY: all help check precommit fmt fmt-check lint test test-rust test-go go-check \
-        build clean deny deps-check release-source-check version version-check
+        build clean deny deps-check contract-check contract-oracle release-source-check version version-check
 
 all: check
 
 help: ## Show available targets
 	@awk 'BEGIN{FS=":.*## "} /^[a-z][a-z0-9-]*:.*## /{printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-check: fmt-check lint test deps-check deny go-check version-check ## Everything CI runs on one host
+check: fmt-check lint test contract-check contract-oracle deps-check deny go-check version-check ## Everything CI runs on one host
 	@echo "[ok] check"
 
 precommit: fmt-check lint ## Fast pre-commit gate
@@ -60,6 +60,13 @@ deny: ## cargo-deny: licences, sources, bans, advisories
 deps-check: ## Leaf guard: no other prim or rsfulmen; Go uses stdlib and x/sys only
 	@scripts/deps-check.sh
 	@echo "[ok] deps-check"
+
+contract-check: ## Vendored contract matches contract/PIN.md
+	@$(PYTHON) -I -B scripts/contract-check.py
+
+contract-oracle: ## Vendored filesystem-access/v0 interpreter passes its own vectors
+	@cd contract/crucible && $(PYTHON) -I -B scripts/test-filesystem-access-controls.py > /dev/null
+	@echo "[ok] contract-oracle"
 
 # Reads a commit with git plumbing only (default REF=HEAD), so it needs at
 # least one commit. Its controls build synthetic repositories in a temp dir.
