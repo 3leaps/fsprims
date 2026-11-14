@@ -1,14 +1,14 @@
 # fsprims-core
 
 Shared vocabulary for [fsprims](https://github.com/3leaps/fsprims): the policy
-profile identifiers (`containment/v0`, `no-links/v0`), the error kinds every
-operation reports, and the capability report a held root describes itself
-with.
+profile identifiers (`containment/v0`, `no-links/v0`), operations, closed error
+categories and policy reasons, portable relative name and link-target admission
+(`F1`/`F3`), object identities (`F6`), and capability reporting (`F7`) defined
+by the `filesystem-access/v0` contract.
 
-This crate contains no filesystem code and no `unsafe`. The operations live in
+This crate contains no filesystem code and forbids `unsafe`. The rooted
+filesystem operations live in
 [`fsprims-root`](https://crates.io/crates/fsprims-root).
-
-**Status:** pre-release (0.0.x). The API will change before 0.1.0.
 
 ## License
 

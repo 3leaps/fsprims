@@ -44,11 +44,11 @@ dependencies = [
 
 [[package]]
 name = "fsprims-core"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "fsprims-root"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "fsprims-core",
  "rustix",
@@ -57,9 +57,10 @@ dependencies = [
 
 [[package]]
 name = "fsprims-ts-napi"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "fsprims-core",
+ "fsprims-root",
  "napi",
  "napi-build",
  "napi-derive",

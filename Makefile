@@ -83,6 +83,7 @@ version-check: ## Every version site matches VERSION
 	ws = tomllib.load(open("Cargo.toml", "rb"))["workspace"]; \
 	sites = {"Cargo.toml [workspace.package]": ws["package"]["version"], \
 	  "Cargo.toml fsprims-core dependency": ws["dependencies"]["fsprims-core"]["version"], \
+	  "Cargo.toml fsprims-root dependency": ws["dependencies"]["fsprims-root"]["version"], \
 	  "bindings/typescript/fsprims/package.json": json.load(open("bindings/typescript/fsprims/package.json"))["version"]}; \
 	bad = [f"{k}: {s} != {v}" for k, s in sites.items() if s != v]; \
 	print("\n".join(bad)) if bad else print(f"[ok] version {v}"); \

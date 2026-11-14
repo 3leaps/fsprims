@@ -17,6 +17,7 @@ crate-type = ["cdylib"]
 napi = { version = "3.16.3", default-features = false, features = ["napi8"] }
 napi-derive = "3.7.2"
 fsprims-core.workspace = true
+fsprims-root.workspace = true
 
 [build-dependencies]
 napi-build = "2.7.0"

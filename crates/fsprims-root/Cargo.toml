@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-description = "Typed filesystem operations relative to a held root with explicit link and containment policy (pre-release)"
+description = "Typed filesystem operations relative to a held root with explicit link and containment policy"
 documentation = "https://docs.rs/fsprims-root"
 readme = "README.md"
 keywords = ["filesystem", "symlink", "containment", "sandbox", "openat"]
@@ -22,7 +22,14 @@ fsprims-core.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = [
+  "Wdk_Foundation",
+  "Wdk_Storage_FileSystem",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+] }
 
 # Extra rustix APIs used only by examples/capprobe.rs (uname, geteuid).
 [target.'cfg(unix)'.dev-dependencies]

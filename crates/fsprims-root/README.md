@@ -4,13 +4,16 @@ Typed local filesystem operations relative to a held root, with explicit link
 and containment policy enforced at the operation, part of
 [fsprims](https://github.com/3leaps/fsprims).
 
-v0 operations: open a root, read a regular file with a size bound, and create a
-file exclusively inside an admitted parent, under the `containment/v0` and
-`no-links/v0` profiles.
+Implements the `filesystem-access/v0` operations under the `containment/v0` and
+`no-links/v0` profiles across Unix (`rustix` handle-relative `openat` /
+`fstat` / `statx`) and Windows (`windows-sys` `NtCreateFile` with
+`FILE_OPEN_REPARSE_POINT` and `FSCTL_GET_REPARSE_POINT`):
 
-**Status:** pre-release (0.0.x). The per-OS backends land after the traversal
-seed decision; this crate currently re-exports the shared vocabulary from
-[`fsprims-core`](https://crates.io/crates/fsprims-core) only.
+- `Root::open` / `Root::open_with`: trusted root acquisition (`open_root`);
+- `Root::open_read` / `Root::open_read_with`: bounded regular-file read (`open_read`);
+- `Root::create_exclusive` / `Root::create_exclusive_with`: exclusive regular-file creation (`create_exclusive`);
+- `Root::read_dir` / `Root::read_dir_with`: bounded non-recursive directory listing (`read_dir`);
+- `Root::stat`, `HeldFile::stat`, and `same_object`: held-handle metadata and raw object-identity comparison (`stat`, `same_object`).
 
 ## License
 

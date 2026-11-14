@@ -13,59 +13,56 @@ per operation, platform and adversary (for example, stable tree versus
 concurrent renames) in the capability report and the decision records; nothing
 is claimed beyond what the conformance evidence qualifies.
 
-## Profiles (v0)
+## Profiles (`filesystem-access/v0`)
 
 | Profile | Rule |
 | ------- | ---- |
 | `containment/v0` | Links and `..` may be followed only while every visited directory object and every link target stays within the held root. Leaving and re-entering the root is an escape. |
-| `no-links/v0` | True no-follow: no symbolic link is followed on any traversed component, including directories and the final component. |
+| `no-links/v0` | True no-follow: no symbolic link or Windows reparse point is followed on any traversed component, including directories and the final component. |
 
-`containment/v0` lands first; `no-links/v0` follows.
+## Operations (`filesystem-access/v0`)
 
-## Operations (v0)
-
-- open a root;
-- read a regular file, with a size bound;
-- create a file exclusively inside an admitted parent.
+- `open_root`: acquire a held directory handle, refusing a root-leaf symlink, reparse point, or special file;
+- `open_read`: read a regular file relative to the held root, with an explicit byte bound (`max_bytes`);
+- `create_exclusive`: create a regular file exclusively inside an admitted parent without following or mutating an existing leaf;
+- `read_dir`: list immediate entries of a resolved directory without following entry links, with an entry bound (`max_entries`);
+- `stat` and `same_object`: inspect metadata and compare raw platform object identities on held handles.
 
 The names `atomic`, `lock`, `walk` and `trust` are reserved for later
 operation families and are not built.
 
 ## Status
 
-**Bootstrapping (0.0.x).** This is a Profile B prim under the crucible
-repository-classes standard: parallel Rust and pure-Go implementations under
-one contract. While bootstrapping, **Rust is the operating tree**: it is the
-only implementation graded against `conformance/`.
+**Profile B (`v0.1.0`).** Parallel Rust and pure-Go implementations plus
+TypeScript (`napi-rs`) bindings graded against the pinned
+`contract/crucible/schemas/filesystem-access/v0/cases.json` conformance corpus.
 
 | Surface | Package | Status |
 | ------- | ------- | ------ |
-| Rust | `fsprims-core`, `fsprims-root` (crates.io) | operating tree; pre-release |
-| Go | `github.com/3leaps/fsprims` | planned (pure Go, `CGO_ENABLED=0`, standard library and `golang.org/x/sys` only) |
-| TypeScript | `@3leaps/fsprims` (npm) | planned (Node-API addon via napi-rs, from the Rust tree) |
+| Rust | `fsprims-core`, `fsprims-root` (crates.io) | shipped (`0.1.0`) |
+| Go | `github.com/3leaps/fsprims/root` | shipped (`0.1.0`, pure Go, `CGO_ENABLED=0`, standard library only) |
+| TypeScript | `@3leaps/fsprims` (npm) | shipped (`0.1.0`, Node-API addon via napi-rs, qualified on Node, Bun, and Deno) |
 | Python | `fsprims` (PyPI) | planned (PyO3/maturin, from the Rust tree) |
 
-The package names above are reserved for this project. The first release
-target is 0.1.0. `VERSION` is the single source of truth for the version.
-
+`VERSION` is the single source of truth for the version.
 fsprims is a leaf: it depends on no other prim (`scripts/deps-check.sh`).
 
 ## Layout
 
 | Path | Contents |
 | ---- | -------- |
-| `crates/fsprims-core` | Profiles, error kinds and capability reports; no filesystem code, no `unsafe` |
-| `crates/fsprims-root` | The held root and its operations (per-OS backends pending) |
-| `bindings/typescript/fsprims` | Node-API binding (planned) |
-| root Go module | The pure-Go twin (planned) |
-| `conformance/` | Declarative recipe vectors shared by every implementation |
-| `contract/` | The pinned crucible contract, once one is pinned |
-| `docs/decisions/` | Design decision records |
+| `crates/fsprims-core` | Profiles, operations, error kinds, name admission (`F1`/`F3`), object identities (`F6`), and capability reports (`F7`); no filesystem code, `#![forbid(unsafe_code)]` |
+| `crates/fsprims-root` | Held root and per-OS backends (`rustix` on Unix, `windows-sys` `NtCreateFile` on Windows) |
+| `root/` | Pure-Go twin (`github.com/3leaps/fsprims/root`, `CGO_ENABLED=0`) |
+| `bindings/typescript/fsprims` | `@3leaps/fsprims` Node-API binding |
+| `conformance/` | Conformance runner documentation and negative-control specifications |
+| `contract/` | Pinned `crucible v0.2.11` `filesystem-access/v0` contract, schemas, and oracle |
+| `docs/decisions/` | Design decision records (`DDR-0001`) |
 
 ## Development
 
 ```sh
-make check   # fmt, clippy, tests, leaf-dependency guard, cargo-deny, Go build and vet
+make check   # fmt, clippy, Rust & Go tests, contract-check, contract-oracle, deps-check, cargo-deny, version-check
 make help    # every target
 ```
 
