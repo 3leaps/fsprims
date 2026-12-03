@@ -95,6 +95,22 @@ edit release.yml '  verify:' '  verify:' '    permissions:' '      contents: rea
 repin
 refused 'job verify grants more than read' check
 restore
+# Keys a YAML parser decodes to a permission word: double-quoted escapes,
+# single-quoted keys, and explicit keys, on a job and at the top level.
+for key in '"\x70ermissions":' '"perm\u0069ssions":' "'permissions':" '"runs-on":'; do
+	edit release.yml '  napi-prebuild:' '  napi-prebuild:' "    $key" '      contents: write' '      "id-\x74oken": write'
+	repin
+	refused 'quoted and explicit keys are not accepted' check
+	restore
+done
+edit release.yml '  napi-prebuild:' '  napi-prebuild:' '    ? permissions' '    : {}'
+repin
+refused 'quoted and explicit keys are not accepted' check
+restore
+edit release.yml '  napi-prebuild:' '  napi-prebuild:' '    - ? |-' '        permissions'
+repin
+refused 'quoted and explicit keys are not accepted' check
+restore
 # The OIDC grant needs the publish-npm environment on publish-npm.
 edit registry-publish.yml '    environment: publish-npm' '    environment: other'
 repin

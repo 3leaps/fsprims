@@ -101,8 +101,9 @@ jobs:
 
   napi-prebuild:
     # One Node-API addon per claimed target, built natively on its own cell.
-    # linux-x64-gnu links against napi-rs's glibc 2.17 cross toolchain; the
-    # other cells link against their runner's system libraries.
+    # Both Linux cells link against napi-rs's glibc 2.17 cross toolchain,
+    # installed from a tarball pinned by sha512, and are checked against that
+    # floor; the other cells link against their runner's system libraries.
     name: Build addon (${{ matrix.platform }})
     needs: verify
     runs-on: ${{ matrix.runner }}
@@ -118,7 +119,7 @@ jobs:
           - runner: ubuntu-latest-arm64-s
             target: aarch64-unknown-linux-gnu
             platform: linux-arm64-gnu
-            napi_flags: ''
+            napi_flags: --use-napi-cross
           - runner: macos-15
             target: aarch64-apple-darwin
             platform: darwin-arm64
@@ -169,6 +170,12 @@ jobs:
         working-directory: bindings/typescript/fsprims
         run: npm ci --ignore-scripts --no-audit --no-fund
 
+      - name: Install the pinned cross toolchain
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: scripts/napi-cross-toolchain.sh "$TARGET"
+
       - name: Build the addon
         working-directory: bindings/typescript/fsprims
         env:
@@ -180,8 +187,11 @@ jobs:
           out="$RUNNER_TEMP/prebuild"
           # shellcheck disable=SC2086 # NAPI_FLAGS is empty or one flag.
           npx --no-install napi build --manifest-path native/Cargo.toml --release --platform --no-js --strip \
-            --target "$TARGET" --output-dir "$out" $NAPI_FLAGS
+            --target "$TARGET" --output-dir "$out" $NAPI_FLAGS -- --locked
           test -s "$out/fsprims.$PLATFORM.node"
+          if [ "$RUNNER_OS" = Linux ]; then
+            "$GITHUB_WORKSPACE/scripts/glibc-ceiling.sh" "$out/fsprims.$PLATFORM.node" 2.17
+          fi
           mkdir -p "$RUNNER_TEMP/addon"
           cp "$out/fsprims.$PLATFORM.node" "$RUNNER_TEMP/addon/"
 

@@ -29,7 +29,7 @@ selects for the host:
 | Platform | Package |
 | --- | --- |
 | Linux x64 (glibc 2.17 or later) | `@3leaps/fsprims-linux-x64-gnu` |
-| Linux arm64 (glibc) | `@3leaps/fsprims-linux-arm64-gnu` |
+| Linux arm64 (glibc 2.17 or later) | `@3leaps/fsprims-linux-arm64-gnu` |
 | macOS arm64 | `@3leaps/fsprims-darwin-arm64` |
 | Windows x64 | `@3leaps/fsprims-win32-x64-msvc` |
 

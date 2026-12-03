@@ -99,7 +99,14 @@ node_ver="$(node --version)"
 npm_ver="$(npm --version)"
 version_ge "$node_ver" 22.14.0 || die "Node >= 22.14.0 required for npm OIDC Trusted Publishing (found $node_ver)"
 if ! version_ge "$npm_ver" 11.5.1; then
-	npm install -g "npm@11.5.1"
+	# Install the pinned npm from a tarball verified against its committed
+	# sha512, never by version from the registry alone.
+	read -r npm_spec npm_integrity < <(awk '!/^#/ && NF {print $1, $2}' "$root/config/release/npm-cli.txt")
+	[[ "$npm_spec" == npm@11.5.1 ]] || die "config/release/npm-cli.txt must pin npm@11.5.1"
+	npm_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fsprims-npm-cli.XXXXXX")"
+	npm_tgz="$("$root/scripts/npm-pinned-tarball.sh" "$npm_spec" "$npm_integrity" "$npm_dir/pack")"
+	npm install -g --ignore-scripts --no-audit --no-fund "$npm_tgz"
+	rm -rf "$npm_dir"
 	npm_ver="$(npm --version)"
 	version_ge "$npm_ver" 11.5.1 || die "npm >= 11.5.1 required for npm OIDC Trusted Publishing (found $npm_ver)"
 fi

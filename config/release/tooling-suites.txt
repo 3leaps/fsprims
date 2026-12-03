@@ -10,6 +10,7 @@ release-crates-fetch
 release-gh
 release-github-preflight
 release-index-entry
+release-pins
 release-post-tag-selector
 release-promotion-recovery
 release-restore-tag-ref

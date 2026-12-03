@@ -22,7 +22,10 @@ workflows are written in, and refuses whatever it cannot classify:
   - outside block scalars and comment lines, the words `permissions`,
     `id-token` and `write-all`, tabs, flow mappings that name a key, YAML
     anchors, aliases, merge keys and tags are refused wherever they appear
-    in another shape.
+    in another shape;
+  - every key is a plain scalar: quoted keys (whose escapes a YAML parser
+    decodes, so `"\x70ermissions"` is `permissions`) and explicit `?` keys
+    are refused.
 
 Usage:
   release-workflow-pin.py check                 working tree (make check)
@@ -64,6 +67,12 @@ INDIRECTION = re.compile(
     r"|(^|:\s|-\s)!{1,2}[A-Za-z<]"  # tag at the start of a value
     r"|<<\s*:"  # merge key
 )
+
+
+# A quoted mapping key, after any sequence-entry dashes.
+QUOTED_KEY = re.compile(r"""(?:-[ ]+)*(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')[ ]*:(?:[ ]|$)""")
+# An explicit mapping key, after any sequence-entry dashes.
+EXPLICIT_KEY = re.compile(r"(?:-[ ]+)*\?(?:[ ]|$)")
 
 
 def fail(reason):
@@ -114,6 +123,8 @@ def read_only(path, data):
             fail(f"{path}:{index + 1}: YAML anchors, aliases, merge keys and tags are not accepted")
         if re.search(r"\{\s*[A-Za-z0-9_'\"-]+\s*:", value):
             fail(f"{path}:{index + 1}: flow mappings are not accepted")
+        if QUOTED_KEY.match(content) or EXPLICIT_KEY.match(content):
+            fail(f"{path}:{index + 1}: quoted and explicit keys are not accepted")
     # The lines of each permissions block (read with the block).
     grant_lines = set()
     for position, (index, indent, content) in enumerate(entries):
