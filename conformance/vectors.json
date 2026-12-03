@@ -1,0 +1,124 @@
+{
+  "capabilities": [
+    "contract: filesystem-access/v0"
+  ],
+  "cases": [
+    {
+      "id": "fsprims-nolinks-refused-missing-read",
+      "operation": "open_read",
+      "profile": "no-links/v0",
+      "name": "a/missing",
+      "recipe": [
+        {"path": "a", "kind": "directory"}
+      ],
+      "expected": {"outcome": "refused", "category": "unsupported_capability"}
+    },
+    {
+      "id": "fsprims-containment-control-missing-read",
+      "operation": "open_read",
+      "profile": "containment/v0",
+      "name": "a/missing",
+      "recipe": [
+        {"path": "a", "kind": "directory"}
+      ],
+      "expected": {"outcome": "refused", "category": "not_found"}
+    },
+    {
+      "id": "fsprims-nolinks-refused-escape-link",
+      "operation": "open_read",
+      "profile": "no-links/v0",
+      "name": "a/link",
+      "recipe": [
+        {"path": "a", "kind": "directory"},
+        {"path": "a/link", "kind": "symlink", "target": "../../secret"}
+      ],
+      "expected": {"outcome": "refused", "category": "unsupported_capability"}
+    },
+    {
+      "id": "fsprims-containment-control-escape-link",
+      "operation": "open_read",
+      "profile": "containment/v0",
+      "name": "a/link",
+      "recipe": [
+        {"path": "a", "kind": "directory"},
+        {"path": "a/link", "kind": "symlink", "target": "../../secret"}
+      ],
+      "expected": {"outcome": "refused", "category": "policy_denied", "reason": "escape"}
+    },
+    {
+      "id": "fsprims-nolinks-refused-read-dir-on-file",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a/file",
+      "max_entries": 8,
+      "recipe": [
+        {"path": "a", "kind": "directory"},
+        {"path": "a/file", "kind": "regular_file"}
+      ],
+      "expected": {"outcome": "refused", "category": "unsupported_capability"}
+    },
+    {
+      "id": "fsprims-containment-control-read-dir-on-file",
+      "operation": "read_dir",
+      "profile": "containment/v0",
+      "name": "a/file",
+      "max_entries": 8,
+      "recipe": [
+        {"path": "a", "kind": "directory"},
+        {"path": "a/file", "kind": "regular_file"}
+      ],
+      "expected": {"outcome": "refused", "category": "wrong_type"}
+    },
+    {
+      "id": "fsprims-nolinks-refused-create-new",
+      "operation": "create_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/new",
+      "recipe": [
+        {"path": "a", "kind": "directory"}
+      ],
+      "expected": {"outcome": "refused", "category": "unsupported_capability"}
+    },
+    {
+      "id": "fsprims-nolinks-refused-create-missing-parent",
+      "operation": "create_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/b/new",
+      "recipe": [
+        {"path": "a", "kind": "directory"}
+      ],
+      "expected": {"outcome": "refused", "category": "unsupported_capability"}
+    },
+    {
+      "id": "fsprims-containment-control-create-missing-parent",
+      "operation": "create_exclusive",
+      "profile": "containment/v0",
+      "name": "a/b/new",
+      "recipe": [
+        {"path": "a", "kind": "directory"}
+      ],
+      "expected": {"outcome": "refused", "category": "not_found"}
+    },
+    {
+      "id": "fsprims-nolinks-lexical-dot-create",
+      "operation": "create_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/./new",
+      "recipe": [
+        {"path": "a", "kind": "directory"}
+      ],
+      "expected": {"outcome": "refused", "category": "invalid_name"}
+    },
+    {
+      "id": "fsprims-nolinks-lexical-dotdot-read-dir",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a/..",
+      "max_entries": 8,
+      "recipe": [
+        {"path": "a", "kind": "directory"}
+      ],
+      "expected": {"outcome": "refused", "category": "invalid_name"}
+    }
+  ]
+}

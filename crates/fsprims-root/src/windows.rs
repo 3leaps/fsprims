@@ -162,7 +162,7 @@ impl OsRoot {
 
     pub(crate) fn capabilities(&self) -> Capabilities {
         let mut cells = Vec::new();
-        for &profile in Profile::ALL {
+        for &profile in crate::SUPPORTED_PROFILES {
             for &(operation, obs) in &[
                 (Operation::OpenRoot, ObservationPoint::RootOpen),
                 (Operation::OpenRead, ObservationPoint::FinalOpen),
@@ -192,14 +192,20 @@ impl OsRoot {
             }
         }
         Capabilities {
-            profiles: vec![Profile::Containment, Profile::NoLinks],
+            profiles: crate::SUPPORTED_PROFILES.to_vec(),
             no_xdev_supported: false,
             filesystem: self.filesystem.clone(),
             cells,
         }
     }
 
-    fn check_traversal_capabilities(&self, caps: RequestCapabilities) -> Result<()> {
+    fn check_traversal_capabilities(
+        &self,
+        profile: Profile,
+        enabled: &[Profile],
+        caps: RequestCapabilities,
+    ) -> Result<()> {
+        crate::select_profile(profile, enabled)?;
         if caps.no_xdev || caps.adversary == AdversaryLevel::ConcurrentRenameResistant {
             return Err(Error::new(
                 ErrorKind::UnsupportedCapability,
@@ -214,10 +220,11 @@ impl OsRoot {
         profile: Profile,
         name: &str,
         opts: &ReadOptions,
+        enabled: &[Profile],
     ) -> Result<(Vec<u8>, HeldFile)> {
         let components = admitted_components(name, profile, false)?;
         validate_hop_budget(opts.max_symlink_hops)?;
-        self.check_traversal_capabilities(opts.capabilities)?;
+        self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
 
         let root_dup = self
             .handle
@@ -313,10 +320,11 @@ impl OsRoot {
         profile: Profile,
         name: &str,
         opts: &CreateOptions,
+        enabled: &[Profile],
     ) -> Result<HeldFile> {
         let components = admitted_components(name, profile, false)?;
         validate_hop_budget(opts.max_symlink_hops)?;
-        self.check_traversal_capabilities(opts.capabilities)?;
+        self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
 
         let (leaf, parent_parts) = components
             .split_last()
@@ -384,10 +392,11 @@ impl OsRoot {
         profile: Profile,
         name: &str,
         opts: &ReadDirOptions,
+        enabled: &[Profile],
     ) -> Result<Vec<DirEntry>> {
         let components = admitted_components(name, profile, false)?;
         validate_hop_budget(opts.max_symlink_hops)?;
-        self.check_traversal_capabilities(opts.capabilities)?;
+        self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
 
         let root_dup = self
             .handle

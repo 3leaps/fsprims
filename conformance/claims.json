@@ -1,0 +1,279 @@
+{
+  "claims": "fsprims filesystem-access/v0 claim suite",
+  "contract": "filesystem-access/v0",
+  "pin": {
+    "crucible_commit": "99455888b69f6cb2f645029f4d8e4a7cd9b353e5",
+    "crucible_tag": "v0.2.11",
+    "schema_tree": "afb63003f5016e0aa9d57c7c1085d26494c8f005"
+  },
+  "profiles": {
+    "containment/v0": "supported",
+    "no-links/v0": "unsupported_capability"
+  },
+  "refusal": {
+    "outcome": "refused",
+    "category": "unsupported_capability"
+  },
+  "vendored": [
+    {
+      "id": "basic-nolinks-read",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "basic-containment-read",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "empty-name",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "nul-name",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "backslash-name",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "rooted-name",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "windows-device-name",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "windows-ads-name",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "nolinks-dotdot",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "nolinks-leaf-link",
+      "grade": "refused"
+    },
+    {
+      "id": "containment-sibling-link",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "containment-link-dotdot",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "containment-escape-reentry",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "create-dangling-link",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "read-dir-observes-link",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "read-dir-bound",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "root-leaf-link",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "fifo-root",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "fifo-component",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "fifo-leaf-containment",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "no-xdev-unavailable",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "no-xdev-crossing",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "manual-concurrent-no-fallback",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "trailing-slash",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "empty-segment",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "drive-prefix",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "unc-prefix",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "create-existing-file-nolinks",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "create-existing-file-containment",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "create-dangling-link-nolinks",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "read-dir-containment",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "create-final-dotdot",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "read-byte-bound",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "read-byte-exact",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "create-new-nolinks",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "create-new-containment",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "nolinks-intermediate-link",
+      "grade": "refused"
+    },
+    {
+      "id": "hop-loop",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "malformed-link-target",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "backslash-link-target",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "mount-without-noxdev",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "read-dir-observes-fifo",
+      "grade": "refused",
+      "also_under": "containment/v0"
+    },
+    {
+      "id": "create-unknown-mutation",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "stat-live",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "stat-stale",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "same-object-live",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "same-object-different",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "same-object-reopened-refused",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-expected-identity",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-identity-mismatch",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-no-xdev-unsupported",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-concurrent-unsupported",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "stat-capability-unsupported",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "same-object-capability-unsupported",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-unmapped-reference",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-reference-selects-link",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "stat-stale-no-xdev",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "stat-stale-concurrent",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "same-stale-no-xdev",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "same-stale-concurrent",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-unmapped-no-xdev",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-unmapped-concurrent",
+      "grade": "as_vendored"
+    }
+  ]
+}

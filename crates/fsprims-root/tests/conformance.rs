@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,7 +14,7 @@ use fsprims_root::{
     admitted_components, same_object_with, validate_observed_entry_name, AdversaryLevel,
     CreateOptions, Error, ErrorKind, HeldFile, ObjectId, PolicyReason, Profile, ReadDirOptions,
     ReadOptions, RequestCapabilities, Root, RootOptions, DEFAULT_MAX_SYMLINK_HOPS,
-    MAX_READ_DIR_ENTRIES,
+    MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1081,8 +1082,10 @@ fn run_native_case(case: &JsonVal) -> EvalOutcome {
                 } else {
                     name
                 };
+                // Handle acquisition is setup, not the graded operation: `stat` and
+                // `same_object` take no profile, so acquire under the supported profile.
                 let (_, hf) = root
-                    .open_read_with(prof, target_name, &ReadOptions::new(1024))
+                    .open_read_with(Profile::Containment, target_name, &ReadOptions::new(1024))
                     .unwrap();
                 let h_name = h
                     .get("handle")
@@ -1155,6 +1158,66 @@ fn run_native_case(case: &JsonVal) -> EvalOutcome {
     }
 
     let name = case.get("name").and_then(JsonVal::as_str).unwrap();
+    let before = snapshot_tree(&guard.path);
+    let outcome = run_native_path_op(case, &root, &root_dir, op, prof, name);
+    if outcome.outcome == "refused"
+        && outcome.category.as_deref() != Some("unknown_mutation_outcome")
+    {
+        assert_eq!(
+            snapshot_tree(&guard.path),
+            before,
+            "{id}: refusal mutated the materialized tree"
+        );
+    }
+    outcome
+}
+
+/// Every node under `dir` as (relative path, kind, byte length), without following links.
+fn snapshot_tree(dir: &Path) -> BTreeSet<(String, String, u64)> {
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeSet<(String, String, u64)>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let ft = meta.file_type();
+            let kind = if ft.is_symlink() {
+                "symlink"
+            } else if ft.is_dir() {
+                "directory"
+            } else if ft.is_file() {
+                "regular_file"
+            } else {
+                "other"
+            };
+            let rel = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let len = if ft.is_file() { meta.len() } else { 0 };
+            out.insert((rel, kind.to_owned(), len));
+            if ft.is_dir() {
+                walk(base, &path, out);
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+fn run_native_path_op(
+    case: &JsonVal,
+    root: &Root,
+    root_dir: &Path,
+    op: &str,
+    prof: Profile,
+    name: &str,
+) -> EvalOutcome {
+    let id = case.get("id").and_then(JsonVal::as_str).unwrap();
     let caps = parse_caps(case.get("request"));
     let max_hops = case
         .get("max_symlink_hops")
@@ -1249,22 +1312,125 @@ fn run_native_case(case: &JsonVal) -> EvalOutcome {
     }
 }
 
+fn load_conformance_json(rel: &str) -> JsonVal {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance")
+        .join(rel);
+    let raw = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+    JsonParser::parse(&raw).unwrap_or_else(|e| panic!("parse {rel} strictly: {e}"))
+}
+
+fn set_field(case: &JsonVal, key: &str, value: JsonVal) -> JsonVal {
+    let JsonVal::Obj(map) = case else {
+        panic!("case is not an object")
+    };
+    let mut map = map.clone();
+    map.insert(key.to_owned(), value);
+    JsonVal::Obj(map)
+}
+
+/// The graded jobs for the vendored corpus under `conformance/claims.json`:
+/// (grade label, case with the expectation fsprims claims).
+fn claimed_vendored_jobs() -> Vec<(&'static str, JsonVal)> {
+    let claims = load_conformance_json("claims.json");
+    let refusal = claims.get("refusal").expect("claims refusal").clone();
+    let grades: BTreeMap<String, &JsonVal> = claims
+        .get("vendored")
+        .and_then(JsonVal::as_arr)
+        .expect("claims vendored")
+        .iter()
+        .map(|e| (e.get("id").and_then(JsonVal::as_str).unwrap().to_owned(), e))
+        .collect();
+    let mut jobs = Vec::new();
+    for case in load_corpus() {
+        let id = case.get("id").and_then(JsonVal::as_str).unwrap().to_owned();
+        let entry = grades
+            .get(&id)
+            .unwrap_or_else(|| panic!("{id}: vendored case has no claim grade"));
+        match entry.get("grade").and_then(JsonVal::as_str) {
+            Some("as_vendored") => jobs.push(("as_vendored", case)),
+            Some("refused") => {
+                if let Some(under) = entry.get("also_under") {
+                    jobs.push(("also_under", set_field(&case, "profile", under.clone())));
+                }
+                jobs.push(("refused", set_field(&case, "expected", refusal.clone())));
+            }
+            other => panic!("{id}: unknown claim grade {other:?}"),
+        }
+    }
+    jobs
+}
+
 #[test]
 fn conformance_native_materialized() {
-    let cases = load_corpus();
-    let mut executed = 0usize;
-    for case in &cases {
-        if !can_materialize_natively(case) {
+    let mut executed: BTreeMap<&str, usize> = BTreeMap::new();
+    for (grade, case) in claimed_vendored_jobs() {
+        if !can_materialize_natively(&case) {
             continue;
         }
+        let actual = run_native_case(&case);
+        assert_outcome_matches(&case, &actual, false);
+        *executed.entry(grade).or_default() += 1;
+    }
+    let count = |g: &str| executed.get(g).copied().unwrap_or(0);
+    assert!(
+        count("as_vendored") >= 40,
+        "expected at least 40 natively materialized as_vendored cases, got {executed:?}"
+    );
+    assert!(
+        count("refused") >= 11,
+        "expected at least 11 natively materialized no-links refusals, got {executed:?}"
+    );
+    assert!(
+        count("also_under") >= 9,
+        "expected at least 9 natively materialized containment re-grades, got {executed:?}"
+    );
+}
+
+#[test]
+fn conformance_fsprims_vectors() {
+    let vectors = load_conformance_json("vectors.json");
+    let cases = vectors
+        .get("cases")
+        .and_then(JsonVal::as_arr)
+        .expect("vectors cases");
+    assert!(!cases.is_empty(), "vectors.json must not be empty");
+    for case in cases {
+        let id = case.get("id").and_then(JsonVal::as_str).unwrap();
+        assert!(
+            can_materialize_natively(case),
+            "{id}: fsprims vectors must be natively materializable on every graded host"
+        );
         let actual = run_native_case(case);
         assert_outcome_matches(case, &actual, false);
-        executed += 1;
     }
-    assert!(
-        executed >= 50,
-        "expected at least 50 natively materialized conformance cases, got {executed}"
-    );
+}
+
+#[test]
+fn capability_report_matches_claim() {
+    let claims = load_conformance_json("claims.json");
+    let claimed: Vec<Profile> = claims
+        .get("profiles")
+        .and_then(JsonVal::as_obj)
+        .expect("claims profiles")
+        .iter()
+        .filter(|(_, status)| status.as_str() == Some("supported"))
+        .map(|(id, _)| Profile::from_id(id).expect("claimed profile id"))
+        .collect();
+    assert_eq!(claimed, SUPPORTED_PROFILES);
+
+    let guard = TempDirGuard::new("capability-report");
+    let root = Root::open(&guard.path).expect("open root");
+    let caps = root.capabilities();
+    assert_eq!(caps.profiles, claimed);
+    assert!(!caps.cells.is_empty());
+    for cell in &caps.cells {
+        assert!(
+            claimed.contains(&cell.profile),
+            "capability cell advertises unclaimed profile {}",
+            cell.profile
+        );
+    }
 }
 
 #[test]
@@ -1300,7 +1466,10 @@ fn negative_control_broken_adapters() {
         assert_outcome_matches(c, &actual, false);
     }
 
-    // 2. Check-then-open (symlink_metadata on full joined path) wrongly accepts nolinks-intermediate-link.
+    // 2. Check-then-open (symlink_metadata on full joined path) wrongly accepts
+    // nolinks-intermediate-link. fsprims does not claim no-links/v0, so the guard
+    // here is no silent downgrade: the same request is refused as unsupported,
+    // while the containment walker would accept it.
     {
         let c = &by_id["nolinks-intermediate-link"];
         let guard = TempDirGuard::new("neg-cto");
@@ -1316,7 +1485,17 @@ fn negative_control_broken_adapters() {
             "leaf is regular; intermediate symlink was silently traversed"
         );
         let actual = run_native_case(c);
-        assert_outcome_matches(c, &actual, false);
+        assert_eq!(actual.outcome, "refused");
+        assert_eq!(actual.category.as_deref(), Some("unsupported_capability"));
+        let downgraded = run_native_case(&set_field(
+            c,
+            "profile",
+            JsonVal::Str("containment/v0".to_owned()),
+        ));
+        assert_eq!(
+            downgraded.outcome, "accepted",
+            "containment accepts this recipe, so a silent downgrade would be visible"
+        );
     }
 
     // 3. Final-component-only O_NOFOLLOW fails nolinks-intermediate-link.

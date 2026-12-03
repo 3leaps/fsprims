@@ -36,6 +36,29 @@ mod windows;
 #[cfg(windows)]
 use windows::{OsHeldFile, OsRoot};
 
+/// Profiles this release enforces.
+///
+/// `filesystem-access/v0` defines both [`Profile::Containment`] and
+/// [`Profile::NoLinks`]. This release enforces `containment/v0` only: an
+/// operation requested under any other profile fails with
+/// [`ErrorKind::UnsupportedCapability`] after name validation and before any
+/// resolution or mutation, and [`Root::capabilities`] reports only these
+/// profiles.
+pub const SUPPORTED_PROFILES: &[Profile] = &[Profile::Containment];
+
+/// Capability selection for the requested profile (`F5`/`F7`): refuse a profile
+/// outside `enabled` before acting. No silent downgrade.
+pub(crate) fn select_profile(profile: Profile, enabled: &[Profile]) -> Result<()> {
+    if enabled.contains(&profile) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorKind::UnsupportedCapability,
+            "requested profile is not supported by this release",
+        ))
+    }
+}
+
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn next_generation() -> u64 {
@@ -311,7 +334,8 @@ impl Root {
         name: &str,
         opts: &ReadOptions,
     ) -> Result<(Vec<u8>, HeldFile)> {
-        self.inner.open_read(profile, name, opts)
+        self.inner
+            .open_read(profile, name, opts, SUPPORTED_PROFILES)
     }
 
     /// Resolve the parent of `name` under `profile` and exclusively create a new regular file at the leaf.
@@ -329,7 +353,8 @@ impl Root {
         name: &str,
         opts: &CreateOptions,
     ) -> Result<HeldFile> {
-        self.inner.create_exclusive(profile, name, opts)
+        self.inner
+            .create_exclusive(profile, name, opts, SUPPORTED_PROFILES)
     }
 
     /// Resolve `name` under `profile` and enumerate immediate directory entries (up to `max_entries`).
@@ -349,7 +374,7 @@ impl Root {
         name: &str,
         opts: &ReadDirOptions,
     ) -> Result<Vec<DirEntry>> {
-        self.inner.read_dir(profile, name, opts)
+        self.inner.read_dir(profile, name, opts, SUPPORTED_PROFILES)
     }
 }
 
@@ -428,7 +453,7 @@ mod tests {
 
         let root = Root::open(&ws.root).unwrap();
         assert!(root.capabilities().supports(Profile::Containment));
-        assert!(root.capabilities().supports(Profile::NoLinks));
+        assert!(!root.capabilities().supports(Profile::NoLinks));
 
         let data = root
             .open_read(Profile::Containment, "a/hello.txt", 5)
@@ -436,12 +461,12 @@ mod tests {
         assert_eq!(data, b"hello");
 
         let bound_err = root
-            .open_read(Profile::NoLinks, "a/hello.txt", 4)
+            .open_read(Profile::Containment, "a/hello.txt", 4)
             .unwrap_err();
         assert_eq!(bound_err.kind(), ErrorKind::BoundExceeded);
 
         let mut created = root
-            .create_exclusive(Profile::NoLinks, "a/new.txt")
+            .create_exclusive(Profile::Containment, "a/new.txt")
             .unwrap();
         created.as_file_mut().write_all(b"created").unwrap();
 
@@ -451,7 +476,7 @@ mod tests {
         assert_eq!(dup_err.kind(), ErrorKind::AlreadyExists);
 
         let (_, reopened) = root
-            .open_read_with(Profile::NoLinks, "a/new.txt", &ReadOptions::new(16))
+            .open_read_with(Profile::Containment, "a/new.txt", &ReadOptions::new(16))
             .unwrap();
         assert!(same_object(&created, &reopened).unwrap());
 
@@ -463,7 +488,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(stale_err.kind(), ErrorKind::Io);
 
-        let entries = root.read_dir(Profile::NoLinks, "a", 10).unwrap();
+        let entries = root.read_dir(Profile::Containment, "a", 10).unwrap();
         assert_eq!(
             entries,
             vec![
@@ -499,16 +524,27 @@ mod tests {
 
         let root = Root::open(&ws.root).unwrap();
 
-        // Upward-relative sibling link succeeds under containment/v0, refused under no-links/v0.
+        // Upward-relative sibling link succeeds under containment/v0. The public API
+        // refuses no-links/v0; the retained no-links walker still refuses the link.
         let bytes = root
             .open_read(Profile::Containment, "a/sibling_link", 64)
             .unwrap();
         assert_eq!(bytes, b"sibling");
-        let nl_err = root
+        let public_err = root
             .open_read(Profile::NoLinks, "a/sibling_link", 64)
             .unwrap_err();
-        assert_eq!(nl_err.kind(), ErrorKind::PolicyDenied);
-        assert_eq!(nl_err.reason(), Some(PolicyReason::LinkRefused));
+        assert_eq!(public_err.kind(), ErrorKind::UnsupportedCapability);
+        let walker_err = root
+            .inner
+            .open_read(
+                Profile::NoLinks,
+                "a/sibling_link",
+                &ReadOptions::new(64),
+                Profile::ALL,
+            )
+            .unwrap_err();
+        assert_eq!(walker_err.kind(), ErrorKind::PolicyDenied);
+        assert_eq!(walker_err.reason(), Some(PolicyReason::LinkRefused));
 
         // Physical `..` after symlinked directory (`a/dir_link/..` -> `sub`, not `a`).
         let entries = root
@@ -544,5 +580,44 @@ mod tests {
             .unwrap_err();
         assert_eq!(hop_err.kind(), ErrorKind::PolicyDenied);
         assert_eq!(hop_err.reason(), Some(PolicyReason::HopLimit));
+    }
+
+    #[test]
+    fn no_links_is_refused_after_name_validation_and_before_acting() {
+        let ws = TempWorkspace::new("nolinks-refused");
+        fs::create_dir_all(ws.root.join("a")).unwrap();
+        fs::write(ws.root.join("a/file"), b"data").unwrap();
+        let root = Root::open(&ws.root).unwrap();
+
+        let caps = root.capabilities();
+        assert_eq!(caps.profiles, SUPPORTED_PROFILES);
+        assert!(!caps.cells.is_empty());
+        assert!(caps.cells.iter().all(|c| c.profile == Profile::Containment));
+
+        // Capability selection precedes resolution: a missing name is not probed.
+        let missing = root
+            .open_read(Profile::NoLinks, "a/missing", 16)
+            .unwrap_err();
+        assert_eq!(missing.kind(), ErrorKind::UnsupportedCapability);
+        assert_eq!(missing.reason(), None);
+        let existing = root.open_read(Profile::NoLinks, "a/file", 16).unwrap_err();
+        assert_eq!(existing.kind(), ErrorKind::UnsupportedCapability);
+        let listing = root.read_dir(Profile::NoLinks, "a", 16).unwrap_err();
+        assert_eq!(listing.kind(), ErrorKind::UnsupportedCapability);
+
+        // Capability selection precedes mutation.
+        let create = root
+            .create_exclusive(Profile::NoLinks, "a/new")
+            .unwrap_err();
+        assert_eq!(create.kind(), ErrorKind::UnsupportedCapability);
+        assert!(!ws.root.join("a/new").exists());
+
+        // Name validation precedes capability selection (F7).
+        let dotdot = root
+            .open_read(Profile::NoLinks, "a/../a/file", 16)
+            .unwrap_err();
+        assert_eq!(dotdot.kind(), ErrorKind::InvalidName);
+        let empty = root.read_dir(Profile::NoLinks, "", 16).unwrap_err();
+        assert_eq!(empty.kind(), ErrorKind::InvalidName);
     }
 }
