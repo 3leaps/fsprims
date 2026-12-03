@@ -3,6 +3,9 @@
 **/*.rs.bk
 *.pdb
 
+# Release staging (make release-*)
+/dist/
+
 # Node-API binding (build and publish artifacts)
 /bindings/typescript/fsprims/dist/
 /bindings/typescript/fsprims/dist-test/

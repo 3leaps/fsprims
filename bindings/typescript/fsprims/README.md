@@ -1,26 +1,47 @@
-# @3leaps/fsprims (planned)
+# @3leaps/fsprims
 
 TypeScript bindings for [fsprims](https://github.com/3leaps/fsprims): typed
 local filesystem operations relative to a held root, with explicit link and
 containment policy enforced at the operation.
 
-**Status:** planned, not published. The package is built from the Rust tree as
-a Node-API addon (napi-rs). It currently exports a smoke surface only
-(`profileIds()`), which proves the addon builds and links the Rust crates.
+**Status:** experimental, 0.x. The package is a Node-API addon (napi-rs) built
+from the Rust tree and implements the experimental `filesystem-access/v0`
+contract; it may change when the contract does. `containment/v0` is supported;
+`no-links/v0` is refused with `unsupported_capability`.
+
+## Profiles
+
+The `filesystem-access/v0` contract defines `containment/v0` and
+`no-links/v0` (`profileIds()`). This release enforces `containment/v0` only:
+a request under `no-links/v0` fails with `unsupported_capability` after name
+validation and before any resolution or mutation. `supportedProfileIds()`
+returns the enforced profiles.
+
+## Install
+
+```sh
+npm install @3leaps/fsprims
+```
+
+Node.js 22 or later. The prebuilt addon comes from a platform package that npm
+selects for the host:
+
+| Platform | Package |
+| --- | --- |
+| Linux x64 (glibc 2.17 or later) | `@3leaps/fsprims-linux-x64-gnu` |
+| Linux arm64 (glibc 2.17 or later) | `@3leaps/fsprims-linux-arm64-gnu` |
+| macOS arm64 | `@3leaps/fsprims-darwin-arm64` |
+| Windows x64 | `@3leaps/fsprims-win32-x64-msvc` |
+
+Other platforms (musl, Windows arm64, macOS x64) have no prebuilt package;
+build from a checkout.
 
 ## Build from a checkout
 
 ```sh
 npm install
-npm test   # tsc, then napi build, then a smoke check
+npm test   # tsc, then napi build, then the conformance runner
 ```
-
-## Platforms
-
-The planned prebuilt targets are Linux (x64 and arm64, glibc and musl),
-macOS arm64 and Windows (x64 and arm64), matching sysprims. macOS x64 is not
-planned; Intel Mac users can build from source. Node, Bun and Deno are each
-qualified as separate runtime cells.
 
 ## License
 

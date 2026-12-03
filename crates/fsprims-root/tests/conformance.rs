@@ -1,0 +1,2168 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fsprims_root::{
+    admitted_components, same_object_with, validate_observed_entry_name, AdversaryLevel,
+    CreateOptions, Error, ErrorKind, HeldFile, ObjectId, PolicyReason, Profile, ReadDirOptions,
+    ReadOptions, RequestCapabilities, Root, RootOptions, DEFAULT_MAX_SYMLINK_HOPS,
+    MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsonVal {
+    Null,
+    Bool(bool),
+    Int(u64),
+    Str(String),
+    Arr(Vec<JsonVal>),
+    Obj(BTreeMap<String, JsonVal>),
+}
+
+impl JsonVal {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn as_arr(&self) -> Option<&[JsonVal]> {
+        match self {
+            Self::Arr(a) => Some(a.as_slice()),
+            _ => None,
+        }
+    }
+
+    fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> {
+        match self {
+            Self::Obj(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&JsonVal> {
+        self.as_obj()?.get(key)
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn parse(raw: &'a str) -> std::result::Result<JsonVal, String> {
+        let mut p = Self {
+            bytes: raw.as_bytes(),
+            pos: 0,
+        };
+        let v = p.parse_value()?;
+        p.skip_ws();
+        if p.pos != p.bytes.len() {
+            return Err("trailing characters after JSON document".to_owned());
+        }
+        Ok(v)
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
+                _ => break,
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn next_byte(&mut self) -> std::result::Result<u8, String> {
+        let b = self
+            .peek()
+            .ok_or_else(|| "unexpected end of JSON".to_owned())?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn parse_value(&mut self) -> std::result::Result<JsonVal, String> {
+        self.skip_ws();
+        match self.peek().ok_or_else(|| "unexpected EOF".to_owned())? {
+            b'"' => Ok(JsonVal::Str(self.parse_string()?)),
+            b'{' => self.parse_object(),
+            b'[' => self.parse_array(),
+            b't' => {
+                self.expect_bytes(b"true")?;
+                Ok(JsonVal::Bool(true))
+            }
+            b'f' => {
+                self.expect_bytes(b"false")?;
+                Ok(JsonVal::Bool(false))
+            }
+            b'n' => {
+                self.expect_bytes(b"null")?;
+                Ok(JsonVal::Null)
+            }
+            b'0'..=b'9' => self.parse_uint(),
+            other => Err(format!("unexpected JSON token byte: {other}")),
+        }
+    }
+
+    fn expect_bytes(&mut self, lit: &[u8]) -> std::result::Result<(), String> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err("unexpected literal".to_owned())
+        }
+    }
+
+    fn parse_uint(&mut self) -> std::result::Result<JsonVal, String> {
+        let start = self.pos;
+        while let Some(b'0'..=b'9') = self.peek() {
+            self.pos += 1;
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|e| e.to_string())?;
+        let n = s.parse::<u64>().map_err(|e| e.to_string())?;
+        Ok(JsonVal::Int(n))
+    }
+
+    fn parse_string(&mut self) -> std::result::Result<String, String> {
+        if self.next_byte()? != b'"' {
+            return Err("expected '\"'".to_owned());
+        }
+        let mut out = String::new();
+        loop {
+            let b = self.next_byte()?;
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    let esc = self.next_byte()?;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hex = std::str::from_utf8(
+                                self.bytes
+                                    .get(self.pos..self.pos + 4)
+                                    .ok_or_else(|| "short unicode escape".to_owned())?,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            self.pos += 4;
+                            let cp = u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
+                            let ch = char::from_u32(cp)
+                                .ok_or_else(|| "unpaired surrogate in JSON".to_owned())?;
+                            out.push(ch);
+                        }
+                        _ => return Err(format!("invalid JSON escape: {esc}")),
+                    }
+                }
+                _ => {
+                    self.pos -= 1;
+                    let rest =
+                        std::str::from_utf8(&self.bytes[self.pos..]).map_err(|e| e.to_string())?;
+                    let ch = rest
+                        .chars()
+                        .next()
+                        .ok_or_else(|| "unexpected EOF".to_owned())?;
+                    self.pos += ch.len_utf8();
+                    out.push(ch);
+                }
+            }
+        }
+    }
+
+    fn parse_array(&mut self) -> std::result::Result<JsonVal, String> {
+        self.next_byte()?; // '['
+        let mut arr = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonVal::Arr(arr));
+        }
+        loop {
+            arr.push(self.parse_value()?);
+            self.skip_ws();
+            match self.next_byte()? {
+                b',' => continue,
+                b']' => break,
+                other => return Err(format!("expected ',' or ']', got {other}")),
+            }
+        }
+        Ok(JsonVal::Arr(arr))
+    }
+
+    fn parse_object(&mut self) -> std::result::Result<JsonVal, String> {
+        self.next_byte()?; // '{'
+        let mut map = BTreeMap::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonVal::Obj(map));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            if map.contains_key(&key) {
+                return Err(format!("duplicate JSON member: {key}"));
+            }
+            self.skip_ws();
+            if self.next_byte()? != b':' {
+                return Err("expected ':'".to_owned());
+            }
+            let val = self.parse_value()?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.next_byte()? {
+                b',' => continue,
+                b'}' => break,
+                other => return Err(format!("expected ',' or '}}', got {other}")),
+            }
+        }
+        Ok(JsonVal::Obj(map))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecipeNode {
+    path: String,
+    kind: String,
+    target: Option<String>,
+    outside_root: bool,
+    byte_length: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct EvalOutcome {
+    outcome: String,
+    category: Option<String>,
+    reason: Option<String>,
+    resolved_path: Option<String>,
+    byte_length: Option<u64>,
+    mutation: Option<String>,
+    entries: Option<Vec<(String, String)>>,
+    /// Symbolic identity from the logical model.
+    identity: Option<JsonVal>,
+    /// Identity returned by a native `stat`.
+    native_identity: Option<ObjectId>,
+    same_object: Option<bool>,
+}
+
+impl EvalOutcome {
+    fn from_error(err: &Error) -> Self {
+        Self {
+            outcome: "refused".to_owned(),
+            category: Some(err.kind().category_id().to_owned()),
+            reason: err.reason().map(|r| r.reason_id().to_owned()),
+            ..Self::default()
+        }
+    }
+
+    fn accepted() -> Self {
+        Self {
+            outcome: "accepted".to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
+fn parent_path(p: &str) -> &str {
+    match p.rfind('/') {
+        Some(idx) => &p[..idx],
+        None => "",
+    }
+}
+
+fn join_path(cur: &str, comp: &str) -> String {
+    if cur.is_empty() {
+        comp.to_owned()
+    } else {
+        format!("{cur}/{comp}")
+    }
+}
+
+fn is_dir_kind(kind: &str) -> bool {
+    kind == "directory" || kind == "mount_boundary"
+}
+
+fn str_field<'a>(v: &'a JsonVal, key: &str) -> &'a str {
+    v.get(key)
+        .and_then(JsonVal::as_str)
+        .unwrap_or_else(|| panic!("missing string field {key}"))
+}
+
+fn build_recipe_tree(case: &JsonVal) -> BTreeMap<String, RecipeNode> {
+    let mut tree = BTreeMap::new();
+    tree.insert(
+        String::new(),
+        RecipeNode {
+            path: String::new(),
+            kind: "directory".to_owned(),
+            target: None,
+            outside_root: false,
+            byte_length: None,
+        },
+    );
+    for raw in case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]) {
+        let path = str_field(raw, "path").to_owned();
+        let kind = str_field(raw, "kind").to_owned();
+        let target = raw
+            .get("target")
+            .and_then(JsonVal::as_str)
+            .map(ToOwned::to_owned);
+        let anc_outside = tree
+            .get(parent_path(&path))
+            .map(|n| n.outside_root)
+            .unwrap_or(false);
+        let outside_root = anc_outside
+            || raw
+                .get("outside_root")
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(false);
+        let byte_length = raw.get("byte_length").and_then(JsonVal::as_u64);
+        tree.insert(
+            path.clone(),
+            RecipeNode {
+                path,
+                kind,
+                target,
+                outside_root,
+                byte_length,
+            },
+        );
+    }
+    tree
+}
+
+fn parse_profile(s: &str) -> Profile {
+    match s {
+        "containment/v0" => Profile::Containment,
+        "no-links/v0" => Profile::NoLinks,
+        other => panic!("unknown profile {other}"),
+    }
+}
+
+fn parse_caps(raw: Option<&JsonVal>) -> RequestCapabilities {
+    let Some(obj) = raw else {
+        return RequestCapabilities::default();
+    };
+    let no_xdev = obj
+        .get("no_xdev")
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false);
+    let adversary = match obj.get("adversary").and_then(JsonVal::as_str) {
+        Some("concurrent_rename_resistant") => AdversaryLevel::ConcurrentRenameResistant,
+        _ => AdversaryLevel::StableTree,
+    };
+    RequestCapabilities { no_xdev, adversary }
+}
+
+fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>) -> EvalOutcome {
+    let op = str_field(case, "operation");
+    let prof = parse_profile(str_field(case, "profile"));
+
+    if op == "stat" || op == "same_object" {
+        let req = case.get("access_request").unwrap();
+        let mut table = BTreeMap::new();
+        if let Some(handles) = case
+            .get("runtime")
+            .and_then(|r| r.get("live_handles"))
+            .and_then(JsonVal::as_arr)
+        {
+            for h in handles {
+                let name = str_field(h, "handle").to_owned();
+                let gen = h.get("generation").and_then(JsonVal::as_u64).unwrap();
+                let obj = h.get("object").unwrap().clone();
+                table.insert(name, (gen, obj));
+            }
+        }
+        let lookup = |r: &str, g: u64| -> std::result::Result<JsonVal, Error> {
+            match table.get(r) {
+                Some((live_gen, obj)) if *live_gen == g => Ok(obj.clone()),
+                _ => Err(Error::new(ErrorKind::Io, "stale handle")),
+            }
+        };
+        let caps = parse_caps(req.get("capabilities"));
+        let unsupported =
+            caps.no_xdev || caps.adversary == AdversaryLevel::ConcurrentRenameResistant;
+        if op == "stat" {
+            let h = str_field(req, "handle");
+            let g = req
+                .get("lifetime_generation")
+                .and_then(JsonVal::as_u64)
+                .unwrap();
+            let left = match lookup(h, g) {
+                Ok(v) => v,
+                Err(e) => return EvalOutcome::from_error(&e),
+            };
+            if unsupported {
+                return EvalOutcome::from_error(&Error::new(
+                    ErrorKind::UnsupportedCapability,
+                    "unsupported",
+                ));
+            }
+            return EvalOutcome {
+                identity: Some(left),
+                ..EvalOutcome::accepted()
+            };
+        }
+        let lg = req
+            .get("left_generation")
+            .and_then(JsonVal::as_u64)
+            .unwrap();
+        let rg = req
+            .get("right_generation")
+            .and_then(JsonVal::as_u64)
+            .unwrap();
+        let left = match lookup(str_field(req, "left_handle"), lg) {
+            Ok(v) => v,
+            Err(e) => return EvalOutcome::from_error(&e),
+        };
+        let right = match lookup(str_field(req, "right_handle"), rg) {
+            Ok(v) => v,
+            Err(e) => return EvalOutcome::from_error(&e),
+        };
+        if unsupported {
+            return EvalOutcome::from_error(&Error::new(
+                ErrorKind::UnsupportedCapability,
+                "unsupported",
+            ));
+        }
+        if left.get("kind") != right.get("kind") {
+            return EvalOutcome::from_error(&Error::new(
+                ErrorKind::UnsupportedCapability,
+                "incompatible kinds",
+            ));
+        }
+        return EvalOutcome {
+            same_object: Some(left == right),
+            ..EvalOutcome::accepted()
+        };
+    }
+
+    if op == "open_root" {
+        let req = case.get("access_request").unwrap();
+        let Some(binding) = root_binding(case) else {
+            return EvalOutcome::from_error(&Error::new(ErrorKind::Io, "unmapped root_ref"));
+        };
+        let caps = parse_caps(req.get("capabilities"));
+        if caps.no_xdev || caps.adversary == AdversaryLevel::ConcurrentRenameResistant {
+            return EvalOutcome::from_error(&Error::new(
+                ErrorKind::UnsupportedCapability,
+                "unsupported",
+            ));
+        }
+        let root_path = str_field(binding, "path");
+        let Some(node) = tree.get(root_path) else {
+            return EvalOutcome::from_error(&Error::new(ErrorKind::NotFound, "missing root"));
+        };
+        if node.kind == "symlink" {
+            return EvalOutcome::from_error(&Error::policy_denied(
+                PolicyReason::LinkRefused,
+                "root symlink",
+            ));
+        }
+        if node.kind == "fifo" {
+            return EvalOutcome::from_error(&Error::policy_denied(
+                PolicyReason::SpecialFile,
+                "root fifo",
+            ));
+        }
+        if !is_dir_kind(&node.kind) {
+            return EvalOutcome::from_error(&Error::new(ErrorKind::WrongType, "not a directory"));
+        }
+        if let Some(exp_id) = req.get("expected_identity") {
+            if binding.get("identity") != Some(exp_id) {
+                return EvalOutcome::from_error(&Error::new(ErrorKind::Io, "identity mismatch"));
+            }
+        }
+        return EvalOutcome {
+            resolved_path: Some(root_path.to_owned()),
+            ..EvalOutcome::accepted()
+        };
+    }
+
+    let name = str_field(case, "name");
+    let components: Vec<String> = match admitted_components(name, prof, false) {
+        Ok(c) => c.into_iter().map(str::to_owned).collect(),
+        Err(e) => return EvalOutcome::from_error(&e),
+    };
+    let caps = parse_caps(case.get("request"));
+    if caps.adversary == AdversaryLevel::ConcurrentRenameResistant {
+        return EvalOutcome::from_error(&Error::new(
+            ErrorKind::UnsupportedCapability,
+            "concurrent adversary unsupported",
+        ));
+    }
+    let no_xdev_avail = case
+        .get("runtime")
+        .and_then(|r| r.get("no_xdev_available"))
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false);
+    if caps.no_xdev && !no_xdev_avail {
+        return EvalOutcome::from_error(&Error::new(
+            ErrorKind::UnsupportedCapability,
+            "no_xdev unavailable",
+        ));
+    }
+    let max_hops = case
+        .get("max_symlink_hops")
+        .and_then(JsonVal::as_u64)
+        .map(|n| n as u8)
+        .unwrap_or(DEFAULT_MAX_SYMLINK_HOPS);
+
+    let walk = |parts: &[String],
+                tree: &BTreeMap<String, RecipeNode>|
+     -> std::result::Result<String, Error> {
+        let mut pending: Vec<String> = parts.to_vec();
+        let mut current = String::new();
+        let mut hops = 0u8;
+        while !pending.is_empty() {
+            let cur_node = tree.get(&current).unwrap();
+            if !is_dir_kind(&cur_node.kind) {
+                return Err(Error::new(ErrorKind::WrongType, "not a directory"));
+            }
+            if cur_node.outside_root {
+                return Err(Error::policy_denied(PolicyReason::Escape, "escaped"));
+            }
+            let comp = pending.remove(0);
+            if comp == "." {
+                continue;
+            }
+            if comp == ".." {
+                if current.is_empty() {
+                    return Err(Error::policy_denied(PolicyReason::Escape, "escaped root"));
+                }
+                current = parent_path(&current).to_owned();
+                continue;
+            }
+            let next_path = join_path(&current, &comp);
+            let Some(node) = tree.get(&next_path) else {
+                return Err(Error::new(ErrorKind::NotFound, "not found"));
+            };
+            if node.outside_root {
+                return Err(Error::policy_denied(PolicyReason::Escape, "outside root"));
+            }
+            if caps.no_xdev && node.kind == "mount_boundary" {
+                return Err(Error::policy_denied(
+                    PolicyReason::CrossDevice,
+                    "mount boundary",
+                ));
+            }
+            if node.kind == "symlink" {
+                if prof == Profile::NoLinks {
+                    return Err(Error::policy_denied(
+                        PolicyReason::LinkRefused,
+                        "symlink refused",
+                    ));
+                }
+                if hops >= max_hops {
+                    return Err(Error::policy_denied(PolicyReason::HopLimit, "hop limit"));
+                }
+                hops += 1;
+                let mut target_parts: Vec<String> =
+                    admitted_components(node.target.as_deref().unwrap_or(""), prof, true)?
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                target_parts.extend(pending);
+                pending = target_parts;
+                continue;
+            }
+            if node.kind == "fifo" {
+                return Err(Error::policy_denied(PolicyReason::SpecialFile, "fifo"));
+            }
+            current = next_path;
+        }
+        Ok(current)
+    };
+
+    if op == "create_exclusive" {
+        let (leaf, parent_parts) = components.split_last().unwrap();
+        let dir_path = match walk(parent_parts, tree) {
+            Ok(p) => p,
+            Err(e) => return EvalOutcome::from_error(&e),
+        };
+        if !is_dir_kind(&tree[&dir_path].kind) {
+            return EvalOutcome::from_error(&Error::new(ErrorKind::WrongType, "not a directory"));
+        }
+        let target = join_path(&dir_path, leaf);
+        if leaf == "." || leaf == ".." || tree.contains_key(&target) {
+            return EvalOutcome::from_error(&Error::new(ErrorKind::AlreadyExists, "exists"));
+        }
+        tree.insert(
+            target.clone(),
+            RecipeNode {
+                path: target.clone(),
+                kind: "regular_file".to_owned(),
+                target: None,
+                outside_root: false,
+                byte_length: None,
+            },
+        );
+        if case
+            .get("runtime")
+            .and_then(|r| r.get("fault_after_create"))
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(false)
+        {
+            return EvalOutcome::from_error(&Error::new(
+                ErrorKind::UnknownMutationOutcome,
+                "post-create fault",
+            ));
+        }
+        return EvalOutcome {
+            resolved_path: Some(target),
+            mutation: Some("created".to_owned()),
+            ..EvalOutcome::accepted()
+        };
+    }
+
+    let resolved = match walk(&components, tree) {
+        Ok(p) => p,
+        Err(e) => return EvalOutcome::from_error(&e),
+    };
+    let node = &tree[&resolved];
+    if op == "read_dir" {
+        if !is_dir_kind(&node.kind) {
+            return EvalOutcome::from_error(&Error::new(ErrorKind::WrongType, "not a directory"));
+        }
+        let max_entries = case
+            .get("max_entries")
+            .and_then(JsonVal::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(MAX_READ_DIR_ENTRIES);
+        let mut entries = Vec::new();
+        for (k, v) in tree.iter() {
+            if k.is_empty() || parent_path(k) != resolved || v.outside_root {
+                continue;
+            }
+            let entry_name = k.rsplit('/').next().unwrap();
+            if let Err(e) = validate_observed_entry_name(entry_name) {
+                return EvalOutcome::from_error(&e);
+            }
+            let kind = match v.kind.as_str() {
+                "mount_boundary" => "directory",
+                "fifo" => "other",
+                other => other,
+            };
+            entries.push((entry_name.to_owned(), kind.to_owned()));
+            if entries.len() > max_entries {
+                return EvalOutcome::from_error(&Error::new(
+                    ErrorKind::BoundExceeded,
+                    "entry bound exceeded",
+                ));
+            }
+        }
+        return EvalOutcome {
+            resolved_path: Some(resolved),
+            entries: Some(entries),
+            ..EvalOutcome::accepted()
+        };
+    }
+
+    if node.kind != "regular_file" {
+        return EvalOutcome::from_error(&Error::new(ErrorKind::WrongType, "not regular file"));
+    }
+    let max_bytes = case
+        .get("max_bytes")
+        .and_then(JsonVal::as_u64)
+        .unwrap_or(9_007_199_254_740_991);
+    let length = node.byte_length.unwrap_or(0);
+    if length > max_bytes {
+        return EvalOutcome::from_error(&Error::new(
+            ErrorKind::BoundExceeded,
+            "byte bound exceeded",
+        ));
+    }
+    EvalOutcome {
+        resolved_path: Some(resolved),
+        byte_length: Some(length),
+        ..EvalOutcome::accepted()
+    }
+}
+
+/// Every failed check for one job. A check names the grader stage that caught
+/// the failure (`outcome`, `category`, `reason`, `byte_length`, `mutation`,
+/// `entries`, `identity`, `same_object`, `resolved_path`, `preserves_nodes`,
+/// `snapshot`), so a negative control can assert which check caught it.
+#[derive(Debug)]
+struct Grade {
+    id: String,
+    failures: Vec<(&'static str, String)>,
+}
+
+impl Grade {
+    fn new(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            failures: Vec::new(),
+        }
+    }
+
+    fn fail(&mut self, check: &'static str, msg: impl Into<String>) {
+        self.failures.push((check, msg.into()));
+    }
+
+    fn ok(&self) -> bool {
+        self.failures.is_empty()
+    }
+
+    fn caught_by(&self, check: &str) -> bool {
+        self.failures.iter().any(|(c, _)| *c == check)
+    }
+}
+
+impl fmt::Display for Grade {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:", self.id)?;
+        for (check, msg) in &self.failures {
+            write!(f, "\n  [{check}] {msg}")?;
+        }
+        Ok(())
+    }
+}
+
+/// `read_dir` order is unspecified (F4): listings compare order-insensitively.
+fn sorted_entries(entries: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = entries.to_vec();
+    out.sort();
+    out
+}
+
+/// Check `actual` against `exp`. The logical model also compares
+/// `resolved_path` and the symbolic identity literally; the native grader
+/// checks both against the materialized tree instead.
+fn compare_outcome(g: &mut Grade, exp: &JsonVal, actual: &EvalOutcome, logical: bool) {
+    let exp_outcome = str_field(exp, "outcome");
+    if actual.outcome != exp_outcome {
+        g.fail(
+            "outcome",
+            format!(
+                "outcome = {} ({:?}/{:?}), want {exp_outcome} ({:?}/{:?})",
+                actual.outcome,
+                actual.category,
+                actual.reason,
+                exp.get("category"),
+                exp.get("reason")
+            ),
+        );
+        return;
+    }
+    if let Some(cat) = exp.get("category").and_then(JsonVal::as_str) {
+        if actual.category.as_deref() != Some(cat) {
+            g.fail("category", format!("{:?}, want {cat}", actual.category));
+        }
+    }
+    if let Some(reason) = exp.get("reason").and_then(JsonVal::as_str) {
+        if actual.reason.as_deref() != Some(reason) {
+            g.fail("reason", format!("{:?}, want {reason}", actual.reason));
+        }
+    }
+    if logical {
+        if let Some(rp) = exp.get("resolved_path").and_then(JsonVal::as_str) {
+            if actual.resolved_path.as_deref() != Some(rp) {
+                g.fail(
+                    "resolved_path",
+                    format!("{:?}, want {rp}", actual.resolved_path),
+                );
+            }
+        }
+        if let Some(exp_id) = exp.get("identity") {
+            if actual.identity.as_ref() != Some(exp_id) {
+                g.fail(
+                    "identity",
+                    format!("{:?}, want {exp_id:?}", actual.identity),
+                );
+            }
+        }
+    }
+    if let Some(bl) = exp.get("byte_length").and_then(JsonVal::as_u64) {
+        if actual.byte_length != Some(bl) {
+            g.fail(
+                "byte_length",
+                format!("{:?}, want {bl}", actual.byte_length),
+            );
+        }
+    }
+    if let Some(m) = exp.get("mutation").and_then(JsonVal::as_str) {
+        if actual.mutation.as_deref() != Some(m) {
+            g.fail("mutation", format!("{:?}, want {m}", actual.mutation));
+        }
+    }
+    if let Some(exp_entries) = exp.get("entries").and_then(JsonVal::as_arr) {
+        let want: Vec<(String, String)> = exp_entries
+            .iter()
+            .map(|e| {
+                (
+                    str_field(e, "name").to_owned(),
+                    str_field(e, "kind").to_owned(),
+                )
+            })
+            .collect();
+        let got = actual.entries.as_deref().map(sorted_entries);
+        if got.as_ref() != Some(&sorted_entries(&want)) {
+            g.fail(
+                "entries",
+                format!("{:?}, want {want:?} (any order)", actual.entries),
+            );
+        }
+    }
+    if let Some(exp_same) = exp.get("same_object").and_then(JsonVal::as_bool) {
+        if actual.same_object != Some(exp_same) {
+            g.fail(
+                "same_object",
+                format!("{:?}, want {exp_same}", actual.same_object),
+            );
+        }
+    }
+}
+
+fn load_corpus() -> Vec<JsonVal> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../contract/crucible/schemas/filesystem-access/v0/cases.json");
+    let raw = fs::read_to_string(&path).expect("read cases.json");
+    let parsed = JsonParser::parse(&raw).expect("parse cases.json strictly");
+    let cases = parsed
+        .get("cases")
+        .and_then(JsonVal::as_arr)
+        .expect("cases array")
+        .to_vec();
+    assert!(!cases.is_empty(), "cases.json must not be empty");
+    cases
+}
+
+#[test]
+fn conformance_logical_corpus() {
+    let cases = load_corpus();
+    let mut ids = BTreeSet::new();
+    for case in &cases {
+        let id = str_field(case, "id");
+        assert!(ids.insert(id.to_owned()), "duplicate case id {id}");
+        let mut state = build_recipe_tree(case);
+        let before = state.clone();
+        let actual = evaluate_logical_case(case, &mut state);
+        let mut g = Grade::new(id);
+        compare_outcome(&mut g, case.get("expected").unwrap(), &actual, true);
+        assert!(g.ok(), "{g}");
+
+        let op = str_field(case, "operation");
+        let exp = case.get("expected").unwrap();
+        let mutating = op == "create_exclusive"
+            && (actual.outcome == "accepted"
+                || actual.category.as_deref() == Some("unknown_mutation_outcome"));
+        if !mutating || exp.get("preserves_nodes").is_some() {
+            assert_eq!(state, before, "{id}: unexpected mutation before refusal");
+        }
+        if let Some(preserved) = exp.get("preserves_nodes").and_then(JsonVal::as_arr) {
+            for p in preserved {
+                let p_str = p.as_str().unwrap();
+                assert!(
+                    state.contains_key(p_str),
+                    "{id}: missing preserved node {p_str}"
+                );
+            }
+        }
+    }
+}
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(label: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let safe_label: String = label
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let path = std::env::temp_dir().join(format!(
+            "fsprims-conf-{safe_label}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+// Reasons a job is not executed natively. These are the only native skips.
+const SKIP_FAULT_INJECTION: &str =
+    "no post-create fault injection seam is reachable from integration tests";
+const SKIP_UNMAPPED_REF: &str = "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form";
+const SKIP_FIFO_WINDOWS: &str = "Windows has no FIFOs";
+const SKIP_NUL_LINK_TARGET: &str = "a symbolic link target cannot contain NUL";
+const SKIP_CLOSED_HANDLE: &str = "a HeldFile closes only when dropped or consumed, so a closed handle cannot be passed to same_object or stat";
+
+fn root_binding(case: &JsonVal) -> Option<&JsonVal> {
+    let root_ref = case
+        .get("access_request")?
+        .get("root_ref")
+        .and_then(JsonVal::as_str)?;
+    case.get("runtime")?
+        .get("root_bindings")
+        .and_then(JsonVal::as_arr)?
+        .iter()
+        .find(|b| b.get("ref").and_then(JsonVal::as_str) == Some(root_ref))
+}
+
+fn live_handle_refs(case: &JsonVal) -> BTreeSet<&str> {
+    case.get("runtime")
+        .and_then(|r| r.get("live_handles"))
+        .and_then(JsonVal::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .map(|h| str_field(h, "handle"))
+        .collect()
+}
+
+/// Why `case` cannot be executed natively on this host, if it cannot. A
+/// `mount_boundary` materializes as a plain directory and every `no_xdev`
+/// request is refused before resolution, so those recipes run.
+fn native_skip_reason(case: &JsonVal) -> Option<&'static str> {
+    if case
+        .get("runtime")
+        .and_then(|r| r.get("fault_after_create"))
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false)
+    {
+        return Some(SKIP_FAULT_INJECTION);
+    }
+    let op = str_field(case, "operation");
+    if op == "open_root" && root_binding(case).is_none() {
+        return Some(SKIP_UNMAPPED_REF);
+    }
+    if op == "stat" || op == "same_object" {
+        let live = live_handle_refs(case);
+        let req = case.get("access_request").unwrap();
+        for key in ["handle", "left_handle", "right_handle"] {
+            if let Some(r) = req.get(key).and_then(JsonVal::as_str) {
+                if !live.contains(r) {
+                    return Some(SKIP_CLOSED_HANDLE);
+                }
+            }
+        }
+    }
+    for raw in case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]) {
+        let kind = str_field(raw, "kind");
+        if kind == "fifo" && cfg!(windows) {
+            return Some(SKIP_FIFO_WINDOWS);
+        }
+        if kind == "symlink" && str_field(raw, "target").contains('\0') {
+            return Some(SKIP_NUL_LINK_TARGET);
+        }
+    }
+    None
+}
+
+/// The exact set of claimed vendored jobs (`<grade>/<case id>`) not executed
+/// natively on this OS, with the reason for each.
+fn expected_claim_skips() -> BTreeMap<String, &'static str> {
+    let unix: &[(&str, &str)] = &[
+        ("as_vendored/malformed-link-target", SKIP_NUL_LINK_TARGET),
+        ("as_vendored/create-unknown-mutation", SKIP_FAULT_INJECTION),
+        ("as_vendored/root-unmapped-reference", SKIP_UNMAPPED_REF),
+        ("as_vendored/root-unmapped-no-xdev", SKIP_UNMAPPED_REF),
+        ("as_vendored/root-unmapped-concurrent", SKIP_UNMAPPED_REF),
+        (
+            "as_vendored/same-object-reopened-refused",
+            SKIP_CLOSED_HANDLE,
+        ),
+    ];
+    let windows: &[(&str, &str)] = &[
+        ("as_vendored/malformed-link-target", SKIP_NUL_LINK_TARGET),
+        ("as_vendored/create-unknown-mutation", SKIP_FAULT_INJECTION),
+        ("as_vendored/root-unmapped-reference", SKIP_UNMAPPED_REF),
+        ("as_vendored/root-unmapped-no-xdev", SKIP_UNMAPPED_REF),
+        ("as_vendored/root-unmapped-concurrent", SKIP_UNMAPPED_REF),
+        (
+            "as_vendored/same-object-reopened-refused",
+            SKIP_CLOSED_HANDLE,
+        ),
+        ("as_vendored/fifo-root", SKIP_FIFO_WINDOWS),
+        ("as_vendored/fifo-leaf-containment", SKIP_FIFO_WINDOWS),
+        ("refused/fifo-component", SKIP_FIFO_WINDOWS),
+        ("also_under/fifo-component", SKIP_FIFO_WINDOWS),
+        ("refused/read-dir-observes-fifo", SKIP_FIFO_WINDOWS),
+        ("also_under/read-dir-observes-fifo", SKIP_FIFO_WINDOWS),
+    ];
+    let set = match std::env::consts::OS {
+        "macos" | "linux" => unix,
+        "windows" => windows,
+        other => panic!("no expected native skip set for {other}"),
+    };
+    set.iter().map(|(k, r)| ((*k).to_owned(), *r)).collect()
+}
+
+/// What a regular-file recipe node materializes to: its stated `byte_length`
+/// of `x`, or else a non-empty text unique to its path. No expectation depends
+/// on the length of a file whose recipe omits `byte_length`
+/// (`fixture_contents_leave_expectations_intact`), so distinct contents let
+/// the grader tell objects apart and make truncation or overwrite visible.
+fn fixture_contents(raw: &JsonVal) -> Vec<u8> {
+    match raw.get("byte_length").and_then(JsonVal::as_u64) {
+        Some(len) => vec![b'x'; len as usize],
+        None => format!("fsprims fixture {}\n", str_field(raw, "path")).into_bytes(),
+    }
+}
+
+#[test]
+fn fixture_contents_leave_expectations_intact() {
+    let vectors = load_conformance_json("vectors.json");
+    let mut cases = load_corpus();
+    cases.extend_from_slice(vectors.get("cases").and_then(JsonVal::as_arr).unwrap());
+    for case in &cases {
+        let exp = case.get("expected").unwrap();
+        if case.get("max_bytes").is_none() && exp.get("byte_length").is_none() {
+            continue;
+        }
+        for raw in case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]) {
+            assert!(
+                str_field(raw, "kind") != "regular_file" || raw.get("byte_length").is_some(),
+                "{}: {} omits byte_length but the case depends on file length",
+                str_field(case, "id"),
+                str_field(raw, "path")
+            );
+        }
+    }
+}
+
+fn create_symlink_any(target: &str, link_path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link_path)
+    }
+    #[cfg(windows)]
+    {
+        // A Windows link is typed when it is made: a directory link if its
+        // target is a directory by then, else a file link.
+        let target = target.replace('/', "\\");
+        let resolved = link_path
+            .parent()
+            .map_or_else(|| PathBuf::from(&target), |p| p.join(&target));
+        if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+            std::os::windows::fs::symlink_dir(target, link_path)
+        } else {
+            std::os::windows::fs::symlink_file(target, link_path)
+        }
+    }
+}
+
+/// Materialize recipe nodes, links last. On Windows a link is made once its
+/// target exists where it can (so a chain of links to a directory is all
+/// directory links); links whose targets never appear are made last.
+fn materialize_all<'a>(nodes: &'a [JsonVal], base_of: impl Fn(&JsonVal) -> &'a Path) {
+    let mut pending: Vec<&JsonVal> = Vec::new();
+    for raw in nodes {
+        if str_field(raw, "kind") == "symlink" {
+            pending.push(raw);
+        } else {
+            materialize_node(base_of(raw), raw);
+        }
+    }
+    let target_exists = |raw: &JsonVal| {
+        let full = base_of(raw).join(str_field(raw, "path"));
+        let target = str_field(raw, "target").replace('/', std::path::MAIN_SEPARATOR_STR);
+        full.parent()
+            .is_some_and(|p| fs::metadata(p.join(target)).is_ok())
+    };
+    while !pending.is_empty() {
+        let (mut batch, mut rest): (Vec<&JsonVal>, Vec<&JsonVal>) = pending
+            .iter()
+            .partition(|raw| cfg!(not(windows)) || target_exists(raw));
+        if batch.is_empty() {
+            std::mem::swap(&mut batch, &mut rest);
+        }
+        for raw in batch {
+            materialize_node(base_of(raw), raw);
+        }
+        pending = rest;
+    }
+}
+
+fn materialize_node(base: &Path, raw: &JsonVal) {
+    let rel = str_field(raw, "path");
+    let kind = str_field(raw, "kind");
+    let full = base.join(rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    match kind {
+        "directory" | "mount_boundary" => {
+            fs::create_dir_all(&full).unwrap();
+        }
+        "regular_file" => {
+            fs::write(&full, fixture_contents(raw)).unwrap();
+        }
+        "symlink" => {
+            create_symlink_any(str_field(raw, "target"), &full).unwrap();
+        }
+        "fifo" => {
+            #[cfg(unix)]
+            {
+                let status = Command::new("mkfifo")
+                    .arg(&full)
+                    .status()
+                    .expect("invoke mkfifo");
+                assert!(status.success(), "mkfifo failed for {}", full.display());
+            }
+            #[cfg(windows)]
+            panic!("FIFO recipe reached materialization on Windows");
+        }
+        other => panic!("unexpected node kind {other}"),
+    }
+}
+
+/// Build the recipe with the root at `work/root` and outside-root nodes under `work`.
+fn materialize_recipe(case: &JsonVal, work: &Path) -> PathBuf {
+    let root_dir = work.join("root");
+    fs::create_dir_all(&root_dir).unwrap();
+    let tree = build_recipe_tree(case);
+    let nodes = case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]);
+    materialize_all(nodes, |raw| {
+        if tree[str_field(raw, "path")].outside_root {
+            work
+        } else {
+            &root_dir
+        }
+    });
+    root_dir
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnapNode {
+    kind: &'static str,
+    size: u64,
+    content: Vec<u8>,
+    target: Option<String>,
+}
+
+type Snapshot = BTreeMap<String, SnapNode>;
+
+/// Every node under `dir`, without following links: relative path -> (kind,
+/// size, content, link target). It covers the root and outside-root nodes alike.
+fn snapshot_tree(dir: &Path) -> Snapshot {
+    fn walk(base: &Path, dir: &Path, out: &mut Snapshot) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let ft = meta.file_type();
+            let rel = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let node = if ft.is_symlink() {
+                SnapNode {
+                    kind: "symlink",
+                    size: 0,
+                    content: Vec::new(),
+                    target: Some(fs::read_link(&path).unwrap().to_string_lossy().into_owned()),
+                }
+            } else if ft.is_dir() {
+                SnapNode {
+                    kind: "directory",
+                    size: 0,
+                    content: Vec::new(),
+                    target: None,
+                }
+            } else if ft.is_file() {
+                SnapNode {
+                    kind: "regular_file",
+                    size: meta.len(),
+                    content: fs::read(&path).unwrap(),
+                    target: None,
+                }
+            } else {
+                SnapNode {
+                    kind: "other",
+                    size: 0,
+                    content: Vec::new(),
+                    target: None,
+                }
+            };
+            out.insert(rel, node);
+            if ft.is_dir() {
+                walk(base, &path, out);
+            }
+        }
+    }
+    let mut out = Snapshot::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// Fail the snapshot check unless `after` is `before` plus exactly `added`.
+fn compare_snapshots(g: &mut Grade, before: &Snapshot, after: &Snapshot, added: &Snapshot) {
+    let mut want = before.clone();
+    for (k, v) in added {
+        if want.insert(k.clone(), v.clone()).is_some() {
+            g.fail("snapshot", format!("{k} existed before the operation"));
+        }
+    }
+    if *after == want {
+        return;
+    }
+    let keys: BTreeSet<&String> = want.keys().chain(after.keys()).collect();
+    let mut diffs = Vec::new();
+    for k in keys {
+        match (want.get(k), after.get(k)) {
+            (Some(w), None) => diffs.push(format!("missing {k} (want {w:?})")),
+            (None, Some(a)) => diffs.push(format!("unexpected {k} = {a:?}")),
+            (Some(w), Some(a)) if w != a => diffs.push(format!("changed {k}: {a:?}, want {w:?}")),
+            _ => {}
+        }
+    }
+    g.fail(
+        "snapshot",
+        format!("materialized tree changed: {}", diffs.join("; ")),
+    );
+}
+
+/// Identity of the object at `p` from an lstat that does not go through
+/// fsprims (Unix device and inode). `None` on Windows, where the grader relies
+/// on file contents instead.
+#[cfg(unix)]
+fn independent_identity(p: &Path) -> Option<std::io::Result<ObjectId>> {
+    use std::os::unix::fs::MetadataExt;
+    Some(fs::symlink_metadata(p).map(|m| ObjectId::Unix {
+        device: m.dev(),
+        inode: m.ino(),
+    }))
+}
+
+#[cfg(windows)]
+fn independent_identity(_: &Path) -> Option<std::io::Result<ObjectId>> {
+    None
+}
+
+fn check_identity_at(g: &mut Grade, check: &'static str, p: &Path, id: Option<ObjectId>) {
+    match independent_identity(p) {
+        None => {}
+        Some(Err(e)) => g.fail(check, format!("independent lstat of {}: {e}", p.display())),
+        Some(Ok(want)) if id != Some(want) => g.fail(
+            check,
+            format!(
+                "identity {id:?} is not the identity {want:?} of {}",
+                p.display()
+            ),
+        ),
+        Some(Ok(_)) => {}
+    }
+}
+
+fn entry_kind(ft: fs::FileType) -> &'static str {
+    if ft.is_symlink() {
+        "symlink"
+    } else if ft.is_dir() {
+        "directory"
+    } else if ft.is_file() {
+        "regular_file"
+    } else {
+        "other"
+    }
+}
+
+/// The three path operations. The grader drives fsprims and the negative
+/// controls' broken adapters through this one interface; each default method
+/// is fsprims. An accepted read or create reports the returned handle's identity.
+trait PathAdapter {
+    fn open_read(
+        &self,
+        root: &Root,
+        _root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &ReadOptions,
+    ) -> fsprims_root::Result<(Vec<u8>, Option<ObjectId>)> {
+        root.open_read_with(prof, name, opts)
+            .map(|(bytes, hf)| (bytes, Some(hf.identity())))
+    }
+
+    fn create_exclusive(
+        &self,
+        root: &Root,
+        _root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &CreateOptions,
+    ) -> fsprims_root::Result<Option<ObjectId>> {
+        root.create_exclusive_with(prof, name, opts)
+            .map(|hf| Some(hf.identity()))
+    }
+
+    fn read_dir(
+        &self,
+        root: &Root,
+        _root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &ReadDirOptions,
+    ) -> fsprims_root::Result<Vec<(String, String)>> {
+        root.read_dir_with(prof, name, opts).map(|entries| {
+            entries
+                .into_iter()
+                .map(|e| (e.name, e.kind.id().to_owned()))
+                .collect()
+        })
+    }
+}
+
+/// fsprims itself.
+struct Fsprims;
+impl PathAdapter for Fsprims {}
+
+/// Materialize `case` in a fresh directory, run it natively and grade the
+/// outcome, the object reached and the tree. Path operations go through `adapter`.
+fn grade_native(case: &JsonVal, adapter: &dyn PathAdapter) -> Grade {
+    let id = str_field(case, "id");
+    let mut g = Grade::new(id);
+    let guard = TempDirGuard::new(id);
+    match str_field(case, "operation") {
+        "open_root" => grade_open_root(&mut g, case, &guard.path),
+        "stat" | "same_object" => grade_held_handle(&mut g, case, &guard.path),
+        _ => grade_path_op(&mut g, case, &guard.path, adapter),
+    }
+    g
+}
+
+/// Host path of the accepted expectation's `resolved_path` under `base`;
+/// `None` for a refusal.
+fn expected_host_path(g: &mut Grade, base: &Path, exp: &JsonVal) -> Option<PathBuf> {
+    if str_field(exp, "outcome") != "accepted" {
+        return None;
+    }
+    match exp.get("resolved_path").and_then(JsonVal::as_str) {
+        Some(rp) => Some(base.join(rp)),
+        None => {
+            g.fail(
+                "resolved_path",
+                "accepted expectation states no resolved_path",
+            );
+            None
+        }
+    }
+}
+
+fn grade_open_root(g: &mut Grade, case: &JsonVal, work: &Path) {
+    let ws = work.join("workspace");
+    fs::create_dir_all(&ws).unwrap();
+    materialize_all(
+        case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]),
+        |_| &ws,
+    );
+    let req = case.get("access_request").unwrap();
+    let binding = root_binding(case).expect("unmapped root_ref reached the native grader");
+    let target_full = ws.join(str_field(binding, "path"));
+    let caps = parse_caps(req.get("capabilities"));
+    // The recipe's symbolic identities say whether expected_identity matches
+    // the bound object; the request carries the materialized identity or a
+    // mismatching one accordingly.
+    let mut expected_identity = None;
+    if let Some(exp_id) = req.get("expected_identity") {
+        if let Ok(probe) = Root::open(&target_full) {
+            let actual_id = probe.identity();
+            if binding.get("identity") == Some(exp_id) {
+                expected_identity = Some(actual_id);
+            } else {
+                expected_identity = Some(match actual_id {
+                    ObjectId::Unix { device, inode } => ObjectId::Unix {
+                        device,
+                        inode: inode.wrapping_add(999),
+                    },
+                    ObjectId::Windows {
+                        volume_serial,
+                        mut file_id_128,
+                    } => {
+                        file_id_128[0] ^= 0xff;
+                        ObjectId::Windows {
+                            volume_serial,
+                            file_id_128,
+                        }
+                    }
+                    other => other,
+                });
+            }
+        }
+    }
+    let exp = case.get("expected").unwrap();
+    let before = snapshot_tree(work);
+    let actual = match Root::open_with(
+        &target_full,
+        &RootOptions {
+            capabilities: caps,
+            expected_identity,
+        },
+    ) {
+        Ok(root) => {
+            if let Some(p) = expected_host_path(g, &ws, exp) {
+                check_identity_at(g, "resolved_path", &p, Some(root.identity()));
+            }
+            EvalOutcome::accepted()
+        }
+        Err(e) => EvalOutcome::from_error(&e),
+    };
+    compare_snapshots(g, &before, &snapshot_tree(work), &Snapshot::new());
+    compare_outcome(g, exp, &actual, false);
+}
+
+struct BoundHandle {
+    hf: HeldFile,
+    recipe_gen: u64,
+    host_path: PathBuf,
+    object: JsonVal,
+}
+
+fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
+    let id = str_field(case, "id");
+    let root_dir = materialize_recipe(case, work);
+    fs::write(root_dir.join("__alt_object__"), b"alt").unwrap();
+    let root = Root::open(&root_dir).expect("open root_dir");
+    let name = str_field(case, "name");
+    let req = case.get("access_request").unwrap();
+    let caps = parse_caps(req.get("capabilities"));
+
+    // Handle acquisition is setup, not the graded operation: `stat` and
+    // `same_object` take no profile, so acquire under the supported profile.
+    let mut bound: BTreeMap<String, BoundHandle> = BTreeMap::new();
+    let handles = case
+        .get("runtime")
+        .and_then(|r| r.get("live_handles"))
+        .and_then(JsonVal::as_arr)
+        .unwrap_or(&[]);
+    for (idx, h) in handles.iter().enumerate() {
+        let obj = h.get("object").unwrap();
+        let target = if idx > 0 && Some(obj) != handles[0].get("object") {
+            "__alt_object__"
+        } else {
+            name
+        };
+        let (_, hf) = root
+            .open_read_with(
+                Profile::Containment,
+                target,
+                &ReadOptions::new(9_007_199_254_740_991),
+            )
+            .unwrap_or_else(|e| panic!("{id}: open held handle on {target}: {e}"));
+        bound.insert(
+            str_field(h, "handle").to_owned(),
+            BoundHandle {
+                hf,
+                recipe_gen: h.get("generation").and_then(JsonVal::as_u64).unwrap(),
+                host_path: root_dir.join(target),
+                object: obj.clone(),
+            },
+        );
+    }
+    fn lookup<'b>(
+        bound: &'b BTreeMap<String, BoundHandle>,
+        req: &JsonVal,
+        key: &str,
+        gen_key: &str,
+    ) -> (&'b BoundHandle, u64) {
+        let h_ref = str_field(req, key);
+        let b = bound
+            .get(h_ref)
+            .unwrap_or_else(|| panic!("{h_ref} is not live; the job should be skipped"));
+        // A request generation that differs from the live one is a stale reference.
+        let gen = if req.get(gen_key).and_then(JsonVal::as_u64) == Some(b.recipe_gen) {
+            b.hf.lifetime_generation()
+        } else {
+            b.hf.lifetime_generation() + 999
+        };
+        (b, gen)
+    }
+
+    let exp = case.get("expected").unwrap();
+    let before = snapshot_tree(work);
+    let actual = if str_field(case, "operation") == "stat" {
+        let (b, gen) = lookup(&bound, req, "handle", "lifetime_generation");
+        match b.hf.stat_with(gen, caps) {
+            Ok(st) => {
+                let actual = EvalOutcome {
+                    native_identity: Some(st.identity),
+                    ..EvalOutcome::accepted()
+                };
+                // The expected identity is the symbolic object bound to the
+                // handle; natively it is the materialized object's identity.
+                if let Some(exp_id) = exp.get("identity") {
+                    assert_eq!(
+                        exp_id, &b.object,
+                        "{id}: expected identity is not the bound object"
+                    );
+                }
+                if actual.native_identity != Some(b.hf.identity()) {
+                    g.fail(
+                        "identity",
+                        format!(
+                            "stat identity {:?} is not the held handle's identity {:?}",
+                            actual.native_identity,
+                            b.hf.identity()
+                        ),
+                    );
+                }
+                check_identity_at(g, "identity", &b.host_path, actual.native_identity);
+                actual
+            }
+            Err(e) => EvalOutcome::from_error(&e),
+        }
+    } else {
+        let (left, left_gen) = lookup(&bound, req, "left_handle", "left_generation");
+        let (right, right_gen) = lookup(&bound, req, "right_handle", "right_generation");
+        match same_object_with(&left.hf, left_gen, &right.hf, right_gen, caps) {
+            Ok(same) => {
+                // Independently: equal device and inode on Unix; equal
+                // contents elsewhere (every fixture's contents are distinct).
+                let want = match (
+                    independent_identity(&left.host_path),
+                    independent_identity(&right.host_path),
+                ) {
+                    (Some(Ok(l)), Some(Ok(r))) => l == r,
+                    _ => fs::read(&left.host_path).unwrap() == fs::read(&right.host_path).unwrap(),
+                };
+                if same != want {
+                    g.fail(
+                        "same_object",
+                        format!("same_object = {same}, but the bound objects are same={want}"),
+                    );
+                }
+                EvalOutcome {
+                    same_object: Some(same),
+                    ..EvalOutcome::accepted()
+                }
+            }
+            Err(e) => EvalOutcome::from_error(&e),
+        }
+    };
+    compare_snapshots(g, &before, &snapshot_tree(work), &Snapshot::new());
+    compare_outcome(g, exp, &actual, false);
+}
+
+fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathAdapter) {
+    let root_dir = materialize_recipe(case, work);
+    let root = Root::open(&root_dir).expect("open root_dir");
+    let name = str_field(case, "name");
+    let prof = parse_profile(str_field(case, "profile"));
+    let caps = parse_caps(case.get("request"));
+    let max_hops = case
+        .get("max_symlink_hops")
+        .and_then(JsonVal::as_u64)
+        .map(|n| n as u8)
+        .unwrap_or(DEFAULT_MAX_SYMLINK_HOPS);
+    let exp = case.get("expected").unwrap();
+
+    let before = snapshot_tree(work);
+    let mut added = Snapshot::new();
+    let actual = match str_field(case, "operation") {
+        "open_read" => {
+            let max_bytes = case
+                .get("max_bytes")
+                .and_then(JsonVal::as_u64)
+                .unwrap_or(9_007_199_254_740_991);
+            let opts = ReadOptions {
+                max_bytes,
+                max_symlink_hops: max_hops,
+                capabilities: caps,
+            };
+            match adapter.open_read(&root, &root_dir, prof, name, &opts) {
+                Ok((bytes, identity)) => {
+                    if let Some(p) = expected_host_path(g, &root_dir, exp) {
+                        match fs::read(&p) {
+                            Ok(want) if want == bytes => {}
+                            Ok(want) => g.fail(
+                                "resolved_path",
+                                format!(
+                                    "returned {:?}, not the contents {:?} of {}",
+                                    String::from_utf8_lossy(&bytes),
+                                    String::from_utf8_lossy(&want),
+                                    p.display()
+                                ),
+                            ),
+                            Err(e) => g.fail(
+                                "resolved_path",
+                                format!("independent read of {}: {e}", p.display()),
+                            ),
+                        }
+                        check_identity_at(g, "resolved_path", &p, identity);
+                    }
+                    EvalOutcome {
+                        byte_length: Some(bytes.len() as u64),
+                        ..EvalOutcome::accepted()
+                    }
+                }
+                Err(e) => EvalOutcome::from_error(&e),
+            }
+        }
+        "create_exclusive" => {
+            let opts = CreateOptions {
+                max_symlink_hops: max_hops,
+                capabilities: caps,
+            };
+            match adapter.create_exclusive(&root, &root_dir, prof, name, &opts) {
+                Ok(identity) => {
+                    if let Some(p) = expected_host_path(g, &root_dir, exp) {
+                        // Exactly one new empty regular file, at the resolved path.
+                        added.insert(
+                            format!("root/{}", str_field(exp, "resolved_path")),
+                            SnapNode {
+                                kind: "regular_file",
+                                size: 0,
+                                content: Vec::new(),
+                                target: None,
+                            },
+                        );
+                        check_identity_at(g, "resolved_path", &p, identity);
+                    }
+                    EvalOutcome {
+                        mutation: Some("created".to_owned()),
+                        ..EvalOutcome::accepted()
+                    }
+                }
+                Err(e) => {
+                    for p in exp
+                        .get("preserves_nodes")
+                        .and_then(JsonVal::as_arr)
+                        .unwrap_or(&[])
+                    {
+                        let p = p.as_str().unwrap();
+                        if fs::symlink_metadata(root_dir.join(p)).is_err() {
+                            g.fail(
+                                "preserves_nodes",
+                                format!("preserved node {p} missing after refusal"),
+                            );
+                        }
+                    }
+                    EvalOutcome::from_error(&e)
+                }
+            }
+        }
+        "read_dir" => {
+            let max_entries = case
+                .get("max_entries")
+                .and_then(JsonVal::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(MAX_READ_DIR_ENTRIES);
+            let opts = ReadDirOptions {
+                max_entries,
+                max_symlink_hops: max_hops,
+                capabilities: caps,
+            };
+            match adapter.read_dir(&root, &root_dir, prof, name, &opts) {
+                Ok(entries) => {
+                    if let Some(p) = expected_host_path(g, &root_dir, exp) {
+                        match fs::read_dir(&p) {
+                            Ok(listing) => {
+                                let want: Vec<(String, String)> = listing
+                                    .map(|e| {
+                                        let e = e.unwrap();
+                                        let ft =
+                                            fs::symlink_metadata(e.path()).unwrap().file_type();
+                                        (
+                                            e.file_name().to_string_lossy().into_owned(),
+                                            entry_kind(ft).to_owned(),
+                                        )
+                                    })
+                                    .collect();
+                                if sorted_entries(&entries) != sorted_entries(&want) {
+                                    g.fail(
+                                        "resolved_path",
+                                        format!(
+                                            "listed {entries:?}, but {} holds {want:?}",
+                                            p.display()
+                                        ),
+                                    );
+                                }
+                            }
+                            Err(e) => g.fail(
+                                "resolved_path",
+                                format!("independent listing of {}: {e}", p.display()),
+                            ),
+                        }
+                    }
+                    EvalOutcome {
+                        entries: Some(entries),
+                        ..EvalOutcome::accepted()
+                    }
+                }
+                Err(e) => EvalOutcome::from_error(&e),
+            }
+        }
+        other => panic!("unexpected op {other}"),
+    };
+    drop(root);
+
+    // Reads, listings and refusals leave the tree unchanged; an accepted create
+    // adds exactly its file. unknown_mutation_outcome promises nothing.
+    if actual.category.as_deref() != Some("unknown_mutation_outcome") {
+        compare_snapshots(g, &before, &snapshot_tree(work), &added);
+    }
+    compare_outcome(g, exp, &actual, false);
+}
+
+fn load_conformance_json(rel: &str) -> JsonVal {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance")
+        .join(rel);
+    let raw = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+    JsonParser::parse(&raw).unwrap_or_else(|e| panic!("parse {rel} strictly: {e}"))
+}
+
+fn load_claims() -> JsonVal {
+    let claims = load_conformance_json("claims.json");
+    let caps = claims
+        .get("capabilities")
+        .and_then(JsonVal::as_obj)
+        .expect("claims capabilities");
+    for (cap, status) in caps {
+        assert!(
+            cap == "no_xdev" && status.as_str() == Some("unsupported_capability"),
+            "claims capability {cap} = {status:?}; this runner grades only no_xdev unsupported_capability"
+        );
+    }
+    claims
+}
+
+fn set_field(case: &JsonVal, key: &str, value: JsonVal) -> JsonVal {
+    let JsonVal::Obj(map) = case else {
+        panic!("case is not an object")
+    };
+    let mut map = map.clone();
+    map.insert(key.to_owned(), value);
+    JsonVal::Obj(map)
+}
+
+/// The graded jobs for the vendored corpus under `conformance/claims.json`:
+/// (`<grade>/<case id>`, case with the expectation fsprims claims).
+fn claimed_vendored_jobs() -> Vec<(String, JsonVal)> {
+    let claims = load_claims();
+    let refusal = claims.get("refusal").expect("claims refusal").clone();
+    let grades: BTreeMap<String, &JsonVal> = claims
+        .get("vendored")
+        .and_then(JsonVal::as_arr)
+        .expect("claims vendored")
+        .iter()
+        .map(|e| (str_field(e, "id").to_owned(), e))
+        .collect();
+    let mut jobs = Vec::new();
+    for case in load_corpus() {
+        let id = str_field(&case, "id").to_owned();
+        let entry = grades
+            .get(&id)
+            .unwrap_or_else(|| panic!("{id}: vendored case has no claim grade"));
+        match entry.get("grade").and_then(JsonVal::as_str) {
+            Some("as_vendored") => jobs.push((format!("as_vendored/{id}"), case)),
+            Some("refused") => {
+                if let Some(under) = entry.get("also_under") {
+                    jobs.push((
+                        format!("also_under/{id}"),
+                        set_field(&case, "profile", under.clone()),
+                    ));
+                }
+                jobs.push((
+                    format!("refused/{id}"),
+                    set_field(&case, "expected", refusal.clone()),
+                ));
+            }
+            other => panic!("{id}: unknown claim grade {other:?}"),
+        }
+    }
+    jobs
+}
+
+/// Grade every job natively, then require the skipped jobs to be exactly
+/// `expected` (with the same reasons) and every other job to have executed.
+fn run_jobs(jobs: &[(String, JsonVal)], expected: &BTreeMap<String, &'static str>) {
+    let mut skipped = BTreeMap::new();
+    let mut executed = BTreeSet::new();
+    for (key, case) in jobs {
+        if let Some(reason) = native_skip_reason(case) {
+            skipped.insert(key.clone(), reason);
+            continue;
+        }
+        let g = grade_native(case, &Fsprims);
+        assert!(g.ok(), "{key}: {g}");
+        executed.insert(key.clone());
+    }
+    assert_eq!(
+        &skipped,
+        expected,
+        "native skips on {}",
+        std::env::consts::OS
+    );
+    let want: BTreeSet<String> = jobs
+        .iter()
+        .map(|(k, _)| k.clone())
+        .filter(|k| !expected.contains_key(k))
+        .collect();
+    assert_eq!(executed, want, "natively executed jobs");
+}
+
+#[test]
+fn conformance_native_materialized() {
+    run_jobs(&claimed_vendored_jobs(), &expected_claim_skips());
+}
+
+#[test]
+fn conformance_fsprims_vectors() {
+    let vectors = load_conformance_json("vectors.json");
+    let cases = vectors
+        .get("cases")
+        .and_then(JsonVal::as_arr)
+        .expect("vectors cases");
+    assert!(!cases.is_empty(), "vectors.json must not be empty");
+    let jobs: Vec<(String, JsonVal)> = cases
+        .iter()
+        .map(|c| (format!("vector/{}", str_field(c, "id")), c.clone()))
+        .collect();
+    // fsprims vectors execute natively on every graded host.
+    run_jobs(&jobs, &BTreeMap::new());
+}
+
+#[test]
+fn capability_report_matches_claim() {
+    let claims = load_claims();
+    let claimed: Vec<Profile> = claims
+        .get("profiles")
+        .and_then(JsonVal::as_obj)
+        .expect("claims profiles")
+        .iter()
+        .filter(|(_, status)| status.as_str() == Some("supported"))
+        .map(|(id, _)| Profile::from_id(id).expect("claimed profile id"))
+        .collect();
+    assert_eq!(claimed, SUPPORTED_PROFILES);
+
+    let guard = TempDirGuard::new("capability-report");
+    fs::write(guard.path.join("file"), b"data").unwrap();
+    let root = Root::open(&guard.path).expect("open root");
+    let caps = root.capabilities();
+    assert_eq!(caps.profiles, claimed);
+    assert!(!caps.cells.is_empty());
+    for cell in &caps.cells {
+        assert!(
+            claimed.contains(&cell.profile),
+            "capability cell advertises unclaimed profile {}",
+            cell.profile
+        );
+    }
+
+    // A capability the claim refuses is neither advertised nor honoured.
+    let no_xdev = claims
+        .get("capabilities")
+        .and_then(|c| c.get("no_xdev"))
+        .and_then(JsonVal::as_str);
+    if no_xdev == Some("unsupported_capability") {
+        for cell in &caps.cells {
+            assert!(!cell.no_xdev, "capability cell advertises no_xdev");
+        }
+        let mut opts = ReadOptions::new(16);
+        opts.capabilities.no_xdev = true;
+        let err = root
+            .open_read_with(Profile::Containment, "file", &opts)
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnsupportedCapability);
+    }
+}
+
+fn lexical_clean(name: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for comp in name.split('/') {
+        match comp {
+            "" | "." => {}
+            ".." if matches!(out.last(), Some(c) if *c != "..") => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    if out.is_empty() {
+        ".".to_owned()
+    } else {
+        out.join("/")
+    }
+}
+
+#[cfg(unix)]
+fn raw_identity(meta: &fs::Metadata) -> Option<ObjectId> {
+    use std::os::unix::fs::MetadataExt;
+    Some(ObjectId::Unix {
+        device: meta.dev(),
+        inode: meta.ino(),
+    })
+}
+
+#[cfg(windows)]
+fn raw_identity(_: &fs::Metadata) -> Option<ObjectId> {
+    None
+}
+
+/// A plain read of a host path that follows every link.
+fn raw_read(p: &Path) -> fsprims_root::Result<(Vec<u8>, Option<ObjectId>)> {
+    let bytes = fs::read(p).map_err(|_| Error::new(ErrorKind::NotFound, "not found"))?;
+    let meta = fs::metadata(p).map_err(|_| Error::new(ErrorKind::Io, "stat failed"))?;
+    Ok((bytes, raw_identity(&meta)))
+}
+
+/// Lexical normalization plus a root-prefix check, then a plain read that
+/// follows any link out of the root.
+struct PrefixOnly;
+impl PathAdapter for PrefixOnly {
+    fn open_read(
+        &self,
+        _: &Root,
+        root_dir: &Path,
+        _: Profile,
+        name: &str,
+        _: &ReadOptions,
+    ) -> fsprims_root::Result<(Vec<u8>, Option<ObjectId>)> {
+        let cleaned = lexical_clean(name);
+        if cleaned == ".." || cleaned.starts_with("../") {
+            return Err(Error::policy_denied(PolicyReason::Escape, "prefix"));
+        }
+        raw_read(&root_dir.join(cleaned))
+    }
+}
+
+/// `lstat` of the joined path, then a plain read: the lstat checks only the
+/// leaf and the OS traverses intermediate links.
+struct CheckThenOpen;
+impl PathAdapter for CheckThenOpen {
+    fn open_read(
+        &self,
+        _: &Root,
+        root_dir: &Path,
+        _: Profile,
+        name: &str,
+        _: &ReadOptions,
+    ) -> fsprims_root::Result<(Vec<u8>, Option<ObjectId>)> {
+        let full = root_dir.join(name);
+        let meta =
+            fs::symlink_metadata(&full).map_err(|_| Error::new(ErrorKind::NotFound, "missing"))?;
+        if meta.file_type().is_symlink() {
+            return Err(Error::policy_denied(PolicyReason::LinkRefused, "leaf link"));
+        }
+        if !meta.is_file() {
+            return Err(Error::new(ErrorKind::WrongType, "not a file"));
+        }
+        raw_read(&full)
+    }
+}
+
+/// Delegates the rest of the name to a held root opened on its first
+/// component, so a link that climbs out of that child is refused.
+struct ChildRootDelegate;
+impl PathAdapter for ChildRootDelegate {
+    fn open_read(
+        &self,
+        root: &Root,
+        root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &ReadOptions,
+    ) -> fsprims_root::Result<(Vec<u8>, Option<ObjectId>)> {
+        let Some((first, rest)) = name.split_once('/') else {
+            return Fsprims.open_read(root, root_dir, prof, name, opts);
+        };
+        let child = Root::open(root_dir.join(first))?;
+        child
+            .open_read_with(prof, rest, opts)
+            .map(|(bytes, hf)| (bytes, Some(hf.identity())))
+    }
+}
+
+/// Normalizes the name lexically (`a/link/..` becomes `a`) and then calls fsprims.
+struct LexicalClean;
+impl PathAdapter for LexicalClean {
+    fn open_read(
+        &self,
+        root: &Root,
+        root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &ReadOptions,
+    ) -> fsprims_root::Result<(Vec<u8>, Option<ObjectId>)> {
+        Fsprims.open_read(root, root_dir, prof, &lexical_clean(name), opts)
+    }
+
+    fn create_exclusive(
+        &self,
+        root: &Root,
+        root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &CreateOptions,
+    ) -> fsprims_root::Result<Option<ObjectId>> {
+        Fsprims.create_exclusive(root, root_dir, prof, &lexical_clean(name), opts)
+    }
+
+    fn read_dir(
+        &self,
+        root: &Root,
+        root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &ReadDirOptions,
+    ) -> fsprims_root::Result<Vec<(String, String)>> {
+        Fsprims.read_dir(root, root_dir, prof, &lexical_clean(name), opts)
+    }
+}
+
+/// Rewrites an existing regular-file leaf (truncating it, or overwriting it
+/// with as many other bytes), then calls fsprims, which reports `already_exists`.
+struct ClobberExisting {
+    truncate: bool,
+}
+impl PathAdapter for ClobberExisting {
+    fn create_exclusive(
+        &self,
+        root: &Root,
+        root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &CreateOptions,
+    ) -> fsprims_root::Result<Option<ObjectId>> {
+        let p = root_dir.join(name);
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+            if self.truncate {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&p)
+                    .unwrap();
+            } else {
+                let len = fs::read(&p).unwrap().len();
+                fs::write(&p, vec![b'#'; len]).unwrap();
+            }
+        }
+        Fsprims.create_exclusive(root, root_dir, prof, name, opts)
+    }
+}
+
+/// Each broken adapter goes through the same grader as fsprims on a job it
+/// gets wrong; the grader must fail it at the named check while fsprims passes.
+#[test]
+fn negative_control_broken_adapters() {
+    let all_jobs: BTreeMap<String, JsonVal> = claimed_vendored_jobs().into_iter().collect();
+    let controls: [(&str, &str, &dyn PathAdapter, &str); 8] = [
+        (
+            "prefix_only",
+            "as_vendored/containment-escape-reentry",
+            &PrefixOnly,
+            "outcome",
+        ),
+        (
+            "check_then_open",
+            "refused/nolinks-intermediate-link",
+            &CheckThenOpen,
+            "outcome",
+        ),
+        (
+            "child_root_delegate",
+            "as_vendored/containment-sibling-link",
+            &ChildRootDelegate,
+            "outcome",
+        ),
+        (
+            "lexical_clean",
+            "as_vendored/containment-link-dotdot",
+            &LexicalClean,
+            "resolved_path",
+        ),
+        (
+            "truncate_existing_leaf",
+            "as_vendored/create-existing-file-containment",
+            &ClobberExisting { truncate: true },
+            "snapshot",
+        ),
+        (
+            "truncate_existing_leaf",
+            "also_under/create-existing-file-nolinks",
+            &ClobberExisting { truncate: true },
+            "snapshot",
+        ),
+        (
+            "overwrite_existing_leaf",
+            "as_vendored/create-existing-file-containment",
+            &ClobberExisting { truncate: false },
+            "snapshot",
+        ),
+        (
+            "overwrite_existing_leaf",
+            "also_under/create-existing-file-nolinks",
+            &ClobberExisting { truncate: false },
+            "snapshot",
+        ),
+    ];
+    for (name, job, adapter, check) in controls {
+        let case = &all_jobs[job];
+        let real = grade_native(case, &Fsprims);
+        assert!(real.ok(), "{name}: fsprims fails the control job: {real}");
+        let broken = grade_native(case, adapter);
+        assert!(!broken.ok(), "broken adapter {name} passed {job}");
+        assert!(
+            broken.caught_by(check),
+            "broken adapter {name} was not caught by the {check} check: {broken}"
+        );
+    }
+
+    // No silent downgrade: the exported API refuses no-links/v0 for a recipe
+    // that containment/v0 accepts, reaching a/b/file through the in-root link.
+    let refused = &all_jobs["refused/nolinks-intermediate-link"];
+    let downgraded = set_field(
+        &set_field(
+            refused,
+            "profile",
+            JsonVal::Str("containment/v0".to_owned()),
+        ),
+        "expected",
+        JsonVal::Obj(BTreeMap::from([
+            ("outcome".to_owned(), JsonVal::Str("accepted".to_owned())),
+            (
+                "resolved_path".to_owned(),
+                JsonVal::Str("a/b/file".to_owned()),
+            ),
+        ])),
+    );
+    let g = grade_native(&downgraded, &Fsprims);
+    assert!(g.ok(), "{g}");
+}

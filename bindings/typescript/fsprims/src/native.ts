@@ -3,9 +3,157 @@
 import fs from "node:fs";
 import path from "node:path";
 
+export interface NativeErrorDto {
+  category: string;
+  reason?: string;
+  detail: string;
+}
+
+export interface NativeObjectIdDto {
+  kind: string;
+  device?: string;
+  inode?: string;
+  volumeSerial?: string;
+  fileId128?: string;
+}
+
+export interface NativeCapabilitiesDto {
+  noXdev?: boolean;
+  adversary?: string;
+}
+
+export interface NativeRootOptionsDto {
+  capabilities?: NativeCapabilitiesDto;
+  expectedIdentity?: NativeObjectIdDto;
+}
+
+export interface NativeReadOptionsDto {
+  maxBytes?: number;
+  maxSymlinkHops?: number;
+  capabilities?: NativeCapabilitiesDto;
+}
+
+export interface NativeCreateOptionsDto {
+  maxSymlinkHops?: number;
+  capabilities?: NativeCapabilitiesDto;
+}
+
+export interface NativeReadDirOptionsDto {
+  maxEntries?: number;
+  maxSymlinkHops?: number;
+  capabilities?: NativeCapabilitiesDto;
+}
+
+export interface NativeDirEntryDto {
+  name: string;
+  kind: string;
+}
+
+export interface AdmittedComponentsOutcomeDto {
+  ok: boolean;
+  components?: string[];
+  error?: NativeErrorDto;
+}
+
+export interface SimpleOutcomeDto {
+  ok: boolean;
+  error?: NativeErrorDto;
+}
+
+export interface OpenRootOutcomeDto {
+  ok: boolean;
+  handleId?: number;
+  lifetimeGeneration?: number;
+  identity?: NativeObjectIdDto;
+  error?: NativeErrorDto;
+}
+
+export interface OpenReadOutcomeDto {
+  ok: boolean;
+  data?: Buffer;
+  byteLength?: number;
+  handleId?: number;
+  lifetimeGeneration?: number;
+  identity?: NativeObjectIdDto;
+  error?: NativeErrorDto;
+}
+
+export interface CreateExclusiveOutcomeDto {
+  ok: boolean;
+  handleId?: number;
+  lifetimeGeneration?: number;
+  identity?: NativeObjectIdDto;
+  error?: NativeErrorDto;
+}
+
+export interface ReadDirOutcomeDto {
+  ok: boolean;
+  entries?: NativeDirEntryDto[];
+  error?: NativeErrorDto;
+}
+
+export interface StatOutcomeDto {
+  ok: boolean;
+  kind?: string;
+  identity?: NativeObjectIdDto;
+  size?: number;
+  error?: NativeErrorDto;
+}
+
+export interface SameObjectOutcomeDto {
+  ok: boolean;
+  sameObject?: boolean;
+  error?: NativeErrorDto;
+}
+
 /** The functions the Node-API addon exports. */
 export interface NativeBinding {
   profileIds(): string[];
+  supportedProfileIds(): string[];
+  admittedComponentsNative(
+    value: string,
+    profile: string,
+    linkTarget: boolean,
+  ): AdmittedComponentsOutcomeDto;
+  validateObservedEntryNameNative(name: string): SimpleOutcomeDto;
+  openRootNative(path: string, opts?: NativeRootOptionsDto): OpenRootOutcomeDto;
+  closeRootNative(handleId: number): boolean;
+  statRootNative(
+    handleId: number,
+    generation: number,
+    caps?: NativeCapabilitiesDto,
+  ): StatOutcomeDto;
+  openReadNative(
+    rootId: number,
+    profile: string,
+    name: string,
+    opts?: NativeReadOptionsDto,
+  ): OpenReadOutcomeDto;
+  createExclusiveNative(
+    rootId: number,
+    profile: string,
+    name: string,
+    opts?: NativeCreateOptionsDto,
+  ): CreateExclusiveOutcomeDto;
+  readDirNative(
+    rootId: number,
+    profile: string,
+    name: string,
+    opts?: NativeReadDirOptionsDto,
+  ): ReadDirOutcomeDto;
+  statFileNative(
+    fileId: number,
+    generation: number,
+    caps?: NativeCapabilitiesDto,
+  ): StatOutcomeDto;
+  sameObjectNative(
+    leftId: number,
+    leftGen: number,
+    rightId: number,
+    rightGen: number,
+    caps?: NativeCapabilitiesDto,
+  ): SameObjectOutcomeDto;
+  closeFileNative(fileId: number): boolean;
 }
 
 function isMusl(): boolean {

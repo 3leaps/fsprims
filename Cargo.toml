@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.88.0"
 license = "MIT OR Apache-2.0"
@@ -17,7 +17,8 @@ authors = ["3leaps Architecture Council"]
 publish = false
 
 [workspace.dependencies]
-fsprims-core = { version = "0.0.1", path = "crates/fsprims-core" }
+fsprims-core = { version = "0.1.0", path = "crates/fsprims-core" }
+fsprims-root = { version = "0.1.0", path = "crates/fsprims-root" }
 # Per-OS system-call layers for fsprims-root (declared ahead of use).
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 windows-sys = "0.61"

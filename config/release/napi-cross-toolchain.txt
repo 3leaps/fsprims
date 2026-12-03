@@ -1,0 +1,5 @@
+# napi-rs cross toolchains used by `napi build --use-napi-cross` (glibc 2.17),
+# one per Linux release cell, pinned by the registry tarball's sha512.
+# Format: <host arch> <target triple> <package>@<version> <integrity>
+x64 x86_64-unknown-linux-gnu @napi-rs/cross-toolchain-x64-target-x86_64@1.0.5 sha512-xG2wh8a81OW9m43jTqFbfmsBNwRmnb/wjyvaleP6JXv2cbTQ5Ro7Di8H8xu444IrPUf6469P7sZr99sVXieShw==
+arm64 aarch64-unknown-linux-gnu @napi-rs/cross-toolchain-arm64-target-aarch64@1.0.5 sha512-+a+lHW+UQYga2828pfj3CpJ0YDzbrUbt/IzgXraKT9oXBAIyyXY1zcp9j195kgiBS+ni7BH4rQTPPwQeaXOhlg==

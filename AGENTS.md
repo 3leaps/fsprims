@@ -15,8 +15,15 @@ from the Rust tree.
 ## Current phase
 
 Bootstrapping (`profile_status: bootstrapping` in `.fulmen/repo.yaml`). Rust is
-the operating tree and the only one graded against `conformance/`. The Go tree,
-the TypeScript binding and the Python binding are scaffolded and planned.
+the operating tree, and the TypeScript binding ships from it. The Go tree is
+planned, with an importable preview. Python is planned. Every tree enforces
+`containment/v0` only and refuses `no-links/v0` with `unsupported_capability`.
+All three runners grade the claim in `conformance/`; the graded cells are
+listed in the README.
+
+- A change to what fsprims enforces changes `conformance/claims.json`,
+  `SUPPORTED_PROFILES`, `SupportedProfiles()` and the README together, and
+  `make claims-check` must pass.
 
 - Vector expectations are authored as data from the contract, never
   snapshotted from an implementation. Never change an expectation solely to

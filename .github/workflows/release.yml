@@ -1,0 +1,498 @@
+# fsprims read-only release artifacts
+#
+# On a v* tag: verify the release tag (vX.Y.Z) against the public pin
+# committed in the tagged commit, check the committed anchors with the
+# digest-pinned checker, then build the Node-API addon on the four claimed
+# native cells, pack the npm packages (scripts/npm-pack.sh), install them from
+# their tarballs and smoke-test them on each cell under Node 22,
+# check that the Go module builds, verify the first crate's
+# package, and keep the source archive, the SBOM and every package as workflow
+# artifacts.
+#
+# This workflow holds no signing, release or registry authority. It is defined
+# by the tagged commit, so a green run is a consistency signal, not release
+# authorization. The maintainer verifies the tag independently, creates the
+# draft locally from these artifacts, signs the manifests and publishes.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.88.0
+  GO_VERSION: 1.26.10
+  NODE_VERSION: 22.23.5
+
+jobs:
+  verify:
+    name: Verify tag and anchors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
+      object: ${{ steps.identity.outputs.object }}
+      commit: ${{ steps.identity.outputs.commit }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install the pinned checker
+        run: |
+          set -euo pipefail
+          tool_dir="$(mktemp -d "$RUNNER_TEMP/decernor.XXXXXX")"
+          name="$(awk '{print $2}' config/release/decernor-ci-sha256.txt)"
+          version="${name#decernor_}"
+          version="${version%%_*}"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            "https://github.com/3leaps/decernor/releases/download/v${version}/${name}" \
+            --output "$tool_dir/$name"
+          (cd "$tool_dir" && sha256sum --check "$GITHUB_WORKSPACE/config/release/decernor-ci-sha256.txt")
+          tar -xzf "$tool_dir/$name" -C "$tool_dir" decernor
+          echo "FSPRIMS_DECERNOR_BIN=$tool_dir/decernor" >> "$GITHUB_ENV"
+
+      - name: Restore the annotated tag and verify it against the committed pin
+        id: identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ./scripts/release-restore-tag-ref.sh
+          source scripts/release-decernor.sh
+          resolve_release_decernor
+          export RELEASE_DECERNOR_BIN
+          ./scripts/release-validate-pin.sh
+          ./scripts/verify-pinned-tag.sh
+          # Before any job builds it, the tagged source must be inert for Cargo.
+          python3 -I scripts/release-source-check.py "$(git rev-parse "refs/tags/$FSPRIMS_RELEASE_TAG^{commit}")"
+          version="$(tr -d '\r\n' < VERSION)"
+          object="$(git rev-parse "refs/tags/$FSPRIMS_RELEASE_TAG")"
+          commit="$(git rev-parse "refs/tags/$FSPRIMS_RELEASE_TAG^{}")"
+          {
+            echo "version=$version"
+            echo "object=$object"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+          printf '{"tag":"%s","object":"%s","commit":"%s"}\n' \
+            "$FSPRIMS_RELEASE_TAG" "$object" "$commit" > release-identity.json
+
+      - name: Upload artifact identity and licenses
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-identity
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            release-identity.json
+            LICENSE-MIT
+            LICENSE-APACHE
+
+  napi-prebuild:
+    # One Node-API addon per claimed target, built natively on its own cell.
+    # Both Linux cells link against napi-rs's glibc 2.17 cross toolchain,
+    # installed from a tarball pinned by sha512, and are checked against that
+    # floor; the other cells link against their runner's system libraries.
+    name: Build addon (${{ matrix.platform }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x64-gnu
+            napi_flags: --use-napi-cross
+          - runner: ubuntu-latest-arm64-s
+            target: aarch64-unknown-linux-gnu
+            platform: linux-arm64-gnu
+            napi_flags: --use-napi-cross
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            platform: darwin-arm64
+            napi_flags: ''
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            platform: win32-x64-msvc
+            napi_flags: ''
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          FSPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # reviewed 2026-11-30 commit
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Verify native host
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          host=$(rustc -vV | awk '/^host:/{print $2}')
+          test "$host" = "$TARGET"
+
+      - name: Install the binding's locked dependencies
+        working-directory: bindings/typescript/fsprims
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install the pinned cross toolchain
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: scripts/napi-cross-toolchain.sh "$TARGET"
+
+      - name: Build the addon
+        working-directory: bindings/typescript/fsprims
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          NAPI_FLAGS: ${{ matrix.napi_flags }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/prebuild"
+          # shellcheck disable=SC2086 # NAPI_FLAGS is empty or one flag.
+          npx --no-install napi build --manifest-path native/Cargo.toml --release --platform --no-js --strip \
+            --target "$TARGET" --output-dir "$out" $NAPI_FLAGS -- --locked
+          test -s "$out/fsprims.$PLATFORM.node"
+          if [ "$RUNNER_OS" = Linux ]; then
+            "$GITHUB_WORKSPACE/scripts/glibc-ceiling.sh" "$out/fsprims.$PLATFORM.node" 2.17
+          fi
+          mkdir -p "$RUNNER_TEMP/addon"
+          cp "$out/fsprims.$PLATFORM.node" "$RUNNER_TEMP/addon/"
+
+      - name: Upload addon
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: addon-${{ matrix.platform }}
+          if-no-files-found: error
+          retention-days: 30
+          path: ${{ runner.temp }}/addon/fsprims.${{ matrix.platform }}.node
+
+  npm-pack:
+    # The platform packages and @3leaps/fsprims (scripts/npm-pack.sh): the
+    # lock file's TypeScript compiler, the four addons, optionalDependencies
+    # written into the staged root manifest only, and an exact file list per
+    # tarball. The tarballs packed here are the artifacts.
+    name: Pack npm packages
+    needs: [verify, napi-prebuild]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          FSPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download addons
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: addon-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/addons
+
+      - name: Pack
+        run: |
+          set -euo pipefail
+          (cd bindings/typescript/fsprims && npm ci --ignore-scripts --no-audit --no-fund)
+          scripts/npm-pack.sh "$RUNNER_TEMP/addons" "$RUNNER_TEMP/npm"
+          ls -l "$RUNNER_TEMP/npm"
+
+      - name: Upload npm packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm
+          if-no-files-found: error
+          retention-days: 30
+          path: ${{ runner.temp }}/npm/*.tgz
+
+  npm-smoke:
+    # Each claimed cell installs @3leaps/fsprims and its own platform package
+    # from the packed tarballs (offline, no lifecycle scripts) and runs
+    # scripts/npm-smoke.cjs and the conformance claim under Node 22.
+    name: Smoke npm packages (${{ matrix.platform }})
+    needs: [verify, npm-pack]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x64-gnu
+          - runner: ubuntu-latest-arm64-s
+            platform: linux-arm64-gnu
+          - runner: macos-15
+            platform: darwin-arm64
+          - runner: windows-2025
+            platform: win32-x64-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          FSPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+
+      - name: Download npm packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm
+          path: ${{ runner.temp }}/npm
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Smoke the installed packages
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          node --version | grep -x "v${NODE_VERSION}"
+          scripts/npm-smoke.sh "$RUNNER_TEMP/npm" "$PLATFORM"
+
+  go-module:
+    # The tag also releases the root Go module (a preview tree): it builds,
+    # vets and tests on its own with cgo disabled.
+    name: Go module
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          FSPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build, vet and test with cgo disabled
+        env:
+          CGO_ENABLED: "0"
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          go version | grep "go${GO_VERSION} "
+          go build ./...
+          go vet ./...
+          go test ./...
+
+  source:
+    name: Source archive
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          FSPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+
+      - name: Build source archive
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git --version
+          git archive --format=tar.gz --prefix="fsprims-${VERSION}/" -o "fsprims-${VERSION}-src.tar.gz" "$COMMIT"
+
+      - name: Upload source archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source
+          if-no-files-found: error
+          retention-days: 30
+          path: fsprims-${{ needs.verify.outputs.version }}-src.tar.gz
+
+  crate-check:
+    name: Crate package check (fsprims-core)
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          FSPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # reviewed 2026-11-30 commit
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Verify the first crate's package (credential-free)
+        env:
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+        run: scripts/ci-crate-verify.sh fsprims-core "$RUNNER_TEMP/crate-verification"
+
+      - name: Upload the verified package and its record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crate-fsprims-core
+          if-no-files-found: error
+          retention-days: 30
+          path: ${{ runner.temp }}/crate-verification/
+
+  sbom:
+    name: Generate SBOM
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ghcr.io/fulmenhq/sbom-tools@sha256:b873d97b18f9b6b06faff990009e5198379fdab16c1fbc8c1fe4b0c0e351ac1b
+      options: --user 1001
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          FSPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+
+      - name: Generate SBOM (CycloneDX)
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          syft dir:. -o cyclonedx-json > sbom-raw.json
+          # Name the lockfiles and commit the SBOM was generated from.
+          cargo_lock="$(sha256sum Cargo.lock | cut -c1-64)"
+          npm_lock="$(sha256sum bindings/typescript/fsprims/package-lock.json | cut -c1-64)"
+          jq --arg cargo "$cargo_lock" --arg npm "$npm_lock" --arg commit "$COMMIT" \
+            '.metadata.properties = ((.metadata.properties // []) + [{name: "fsprims:cargo-lock-sha256", value: $cargo}, {name: "fsprims:npm-lock-sha256", value: $npm}, {name: "fsprims:source-commit", value: $commit}])' \
+            sbom-raw.json > "sbom-${VERSION}.cdx.json"
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          if-no-files-found: error
+          retention-days: 30
+          path: sbom-${{ needs.verify.outputs.version }}.cdx.json

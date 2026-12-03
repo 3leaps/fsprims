@@ -1,31 +1,161 @@
 # Conformance
 
-Every fsprims implementation (Rust, Go, and the bindings) is graded against
-the same declarative vectors in this directory.
+fsprims is graded against the pinned `filesystem-access/v0` declarative recipe
+corpus in
+[`contract/crucible/schemas/filesystem-access/v0/cases.json`](../contract/crucible/schemas/filesystem-access/v0/cases.json),
+through the claim in this directory. The vendored corpus is never edited.
+
+## The claim
+
+This release enforces `containment/v0` and refuses `no-links/v0` with
+`unsupported_capability`. [`claims.json`](claims.json) records that and gives
+every vendored case exactly one grade:
+
+| Grade | Meaning |
+| ----- | ------- |
+| `as_vendored` | Run as written; the vendored expectation holds. Every `containment/v0` case; every `open_root`, `stat` and `same_object` case (these operations take no profile); and `no-links/v0` cases refused by name validation, which precedes capability selection. |
+| `refused` | A `no-links/v0` path operation: refused with `unsupported_capability`, leaving the tree unchanged. |
+| `refused` + `also_under` | Also run with the profile replaced by `containment/v0`, where the vendored expectation does not depend on link policy (bounds, special files, mount boundaries, listing observations, existing-entry rules). |
+
+[`vectors.json`](vectors.json) adds fsprims-authored vectors, in the corpus's
+own case shape, with `fsprims-` ids: `no-links/v0` refusals that show
+capability selection comes before resolution (a missing name, an escaping
+link, a listing of a file, a create with a missing parent) and before mutation,
+paired with `containment/v0` controls that reach the later error, plus
+lexical refusals that win over capability selection.
+
+`make claims-check` (`scripts/claims-check.py`) checks the claim and the vectors
+with the vendored contract interpreter, never with an fsprims tree: the claim pin
+matches [`contract/PIN.md`](../contract/PIN.md), every vendored id is graded once
+with a grade allowed for its profile and operation, every grade and vector holds
+under the interpreter plus refusal of the unclaimed profile, and every
+`also_under` re-grade holds under the plain interpreter.
 
 ## Rules
 
 - A vector is a **recipe**: it builds a synthetic directory tree (directories,
-  regular files, symbolic links, including links that point outside the root),
-  opens a root under a named profile, performs one operation, and states the
-  expected outcome as data (success and content, or an error kind).
+  regular files, symbolic links, FIFOs, and mount boundaries, including links
+  that point outside the root), opens a root or exercises a relative path under
+  a named profile, performs one operation, and states the expected outcome as
+  data (accepted fields or error category and policy reason).
 - Expectations are **authored from the contract**, never snapshotted from an
   implementation's output. An implementation that disagrees with a vector is
   wrong until the contract says otherwise.
 - Vectors name profiles by their stable identifiers (`containment/v0`,
-  `no-links/v0`) and outcomes by error kind, never by host error text or path.
-- Platform-specific expectations are explicit in the vector (for example, a
-  case that a host cannot express is marked unsupported there, not skipped
-  silently).
+  `no-links/v0`) and outcomes by error category (`invalid_name`,
+  `policy_denied`, `unsupported_capability`, `not_found`, `already_exists`,
+  `wrong_type`, `bound_exceeded`, `io_error`, `unknown_mutation_outcome`) and
+  policy reason (`escape`, `link_refused`, `reparse_refused`, `special_file`,
+  `cross_device`, `hop_limit`), never by host error text or path.
 
-## Negative controls (planned)
+## Conformance Runners
 
-Each runner will also drive deliberately unsafe adapters (for example, one
-that checks a path string and then reopens it) and must observe them failing
-the escape vectors. A suite that cannot fail a known-bad adapter does not
-grade anything.
+- **Contract oracle (Python):** `make contract-oracle` runs
+  `contract/crucible/scripts/test-filesystem-access-controls.py` (233 schema
+  controls, 12 native Unix availability probes, 62 logical cases, and 56
+  mutation witnesses).
+- **Rust (`fsprims-root`):** `crates/fsprims-root/tests/conformance.rs`
+  (`cargo test -p fsprims-root --test conformance --locked`).
+- **Go (`github.com/3leaps/fsprims/root`, preview):** `root/root_test.go`
+  (`CGO_ENABLED=0 GOWORK=off go test ./root`).
+- **TypeScript (`@3leaps/fsprims`):** `bindings/typescript/fsprims/test/conformance.test.cjs`
+  under Node, Bun and Deno.
 
-## Status
+Each runner grades the vendored corpus as written with a logical model, then
+grades natively every claimed job (`as_vendored`, `refused` and `also_under`
+for each vendored case, as `<grade>/<case id>`) and every fsprims vector. The
+Go runner also grades the vendored `no-links/v0` path-operation cases as written
+(`walker/<case id>`) against its unexported no-links walker with both profiles
+enabled; a `no_xdev` request there expects the claim's refusal.
 
-While the repository is bootstrapping, only the Rust tree is graded. No
-vectors are checked in yet; they land with the first operations.
+### Native grading
+
+A native job is materialized in a fresh temporary directory: the root at
+`<work>/root`, outside-root nodes under `<work>`, and a `mount_boundary` as a
+plain directory. A regular file with a stated `byte_length` holds that many
+`x` bytes. Any other regular file holds a non-empty text unique to its path:
+no expectation depends on its length, and each runner checks that every case
+that bounds or reports a length states `byte_length` for its files. Every
+executed job calls the implementation; no runner counts an outcome it
+synthesized.
+
+After the operation, the grader checks:
+
+- **Outcome:** outcome, category, reason, `byte_length`, `mutation` and
+  `same_object` against the expectation, and `entries` order-insensitively
+  (read order is unspecified, F4).
+- **Object reached:** for an accepted path operation or `open_root`, the
+  object is the one at `<root>/<expected resolved_path>`, checked without
+  fsprims:
+  - `open_read`: the returned bytes equal an independent read of that path.
+    On Unix, the returned handle's device and inode equal an `lstat` of the
+    path in all three runners. Go also checks `os.SameFile` between the handle
+    and the path on every OS. On Windows, TypeScript compares
+    `fs.statSync(path, {bigint: true}).ino` with the low 64 bits of the
+    `FILE_ID_128`, and Rust relies on the contents.
+  - `read_dir`: the entries equal an independent listing of the path (names
+    and `lstat` kinds), order-insensitively, even when the expectation states
+    no `entries`.
+  - `create_exclusive`: the snapshot shows exactly one new empty regular file
+    at the path. The handle's identity is the path's on Unix in all three
+    runners, and on Windows in Go (`os.SameFile`) and TypeScript (`ino`).
+  - `open_root`: on Unix (and on Windows in TypeScript), the root's identity
+    is the bound path's.
+- **Held handles:** an accepted `stat` returns the held handle's identity,
+  which must equal an independent stat of the materialized object bound to
+  that handle (Unix in all runners, and Windows in TypeScript). Go also checks
+  `os.SameFile` on every OS. The vendored symbolic identity must be the object
+  bound to that handle. An accepted `same_object` must agree with an
+  independent comparison of the two bound objects: `os.SameFile` in Go, device
+  and inode from `lstat` in TypeScript and in Rust on Unix, and file contents
+  in Rust on Windows. Go and TypeScript pass a closed `HeldFile` for the
+  reference in `same-object-reopened-refused` that is not live.
+- **Snapshot:** a snapshot of the whole work directory is taken before and
+  after every native operation. It records each relative path, the root and
+  outside-root nodes alike, with its kind, size, full contents for regular
+  files, and link target. Reads, listings, `open_root`, `stat`,
+  `same_object`, and every refusal except `unknown_mutation_outcome` leave it
+  unchanged. An accepted create adds exactly one empty regular file at the
+  resolved path and changes nothing else.
+
+### Native skips
+
+Each runner asserts that the jobs it does not execute natively are exactly
+the set below for its OS, each with its reason, and that every other job
+executed. Go counts a job only when its subtest ran without skipping. When
+`-run` selects subtests or `-skip` is set, Go asserts only the skip set.
+
+| Job | Reason | darwin | linux | windows |
+| --- | ------ | ------ | ----- | ------- |
+| `as_vendored/create-unknown-mutation` | no post-create fault injection seam is reachable from integration tests | all | all | all |
+| `as_vendored/malformed-link-target` | a symbolic link target cannot contain NUL | all | all | all |
+| `as_vendored/root-unmapped-reference`, `as_vendored/root-unmapped-no-xdev`, `as_vendored/root-unmapped-concurrent` | `open_root` takes a path, and resolving a `root_ref` binding is the caller's job, so an unmapped reference has no native form | all | all | all |
+| `as_vendored/same-object-reopened-refused` | a Rust `HeldFile` closes only when it is dropped or consumed, so a closed handle cannot be passed | Rust | Rust | Rust |
+| `as_vendored/fifo-root`, `as_vendored/fifo-leaf-containment`, `refused/fifo-component`, `also_under/fifo-component`, `refused/read-dir-observes-fifo`, `also_under/read-dir-observes-fifo` | Windows has no FIFOs | | | all |
+| `walker/fifo-component`, `walker/read-dir-observes-fifo` | Windows has no FIFOs | | | Go |
+
+On darwin and linux, Go and TypeScript execute 68 of 73 claim jobs and Rust
+executes 67. On windows, Go and TypeScript execute 62 and Rust executes 61.
+Every fsprims vector executes on every OS. Jobs that request `no_xdev`, and
+recipes with a `mount_boundary`, run natively; `no_xdev` is refused with
+`unsupported_capability`.
+
+## Negative Controls
+
+Each runner sends deliberately broken adapters through the same native grader
+as fsprims, on a job that fsprims passes. The grader must fail each adapter at
+the named check:
+
+| Adapter | Behaviour | Job | Caught by | Runners |
+| ------- | --------- | --- | --------- | ------- |
+| `prefix_only` | normalizes the joined path lexically, checks the root prefix, then opens the path (following links) | `as_vendored/containment-escape-reentry` | outcome | all |
+| `check_then_open` | `lstat`s the joined path, then opens it, so intermediate links are traversed | `refused/nolinks-intermediate-link`; in Go also `walker/nolinks-intermediate-link` | outcome | all |
+| `final_component_only_nofollow` | opens the parent directory normally and refuses a link only at the final component | `walker/nolinks-intermediate-link` | outcome | Go |
+| `child_root_delegate` | opens a held root on the first component and delegates the rest to it, refusing the upward sibling link | `as_vendored/containment-sibling-link` | outcome | all |
+| `lexical_clean` | normalizes the name (`path.Clean`, `path.posix.normalize`, or an equivalent) before calling fsprims, so `a/link/..` becomes `a` | `as_vendored/containment-link-dotdot` | resolved_path | all |
+| `truncate_existing_leaf` | truncates an existing regular-file leaf, then calls fsprims, which reports `already_exists` | `as_vendored/create-existing-file-containment`, `also_under/create-existing-file-nolinks` | snapshot | all |
+| `overwrite_existing_leaf` | overwrites an existing leaf with as many other bytes, then calls fsprims | `as_vendored/create-existing-file-containment`, `also_under/create-existing-file-nolinks` | snapshot | all |
+
+Each runner also checks that there is no silent downgrade. The exported API
+refuses `nolinks-intermediate-link` with `unsupported_capability`. The same
+recipe under `containment/v0` is accepted and reaches `a/b/file`.

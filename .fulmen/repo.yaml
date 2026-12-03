@@ -4,16 +4,16 @@
 schema: "contract:taxonomy/v0/repo-declaration.schema.json"
 class: prims
 profile: B              # locked parallel pure-Go and Rust implementations
-profile_status: bootstrapping   # operating tree: Rust (named in README)
+profile_status: bootstrapping  # operating tree: Rust (named in README)
 leaf: true              # depends on no other prim; scripts/deps-check.sh enforces it
 category: library
 env_prefix: FSPRIMS_
 umbrella_prefix: null
 surfaces: [library]
 bindings:
-  rust: planned         # the operating tree (fsprims-core, fsprims-root on crates.io)
-  go: planned           # pure-Go twin (CGO_ENABLED=0), containment over os.Root
-  typescript: planned   # @3leaps/fsprims, napi-rs from the Rust tree
+  rust: shipped         # fsprims-core, fsprims-root (crates.io); containment/v0
+  go: planned           # github.com/3leaps/fsprims/root: importable preview, graded cells in README
+  typescript: shipped   # @3leaps/fsprims, napi-rs from the Rust tree
   python: planned       # fsprims (PyPI), PyO3/maturin from the Rust tree
 target_registries: [crates_io, go_proxy, npm, pypi]
 extensions: []
