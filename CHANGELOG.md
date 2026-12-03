@@ -33,8 +33,8 @@ capability are refused with `unsupported_capability`. The pinned
   `no-links/v0` requests and `no_xdev` are refused with
   `unsupported_capability` after name validation
 - Go preview (`github.com/3leaps/fsprims/root`, `CGO_ENABLED=0`, standard
-  library only; not graded in this release) implementing `OpenRoot`, `OpenRootWith`, `OpenRead`,
-  `OpenReadWith`, `CreateExclusive`, `CreateExclusiveWith`, `ReadDir`,
+  library only; graded in the README's CI cells, no compatibility promise)
+  implementing `OpenRoot`, `OpenRootWith`, `OpenRead`, `OpenReadWith`, `CreateExclusive`, `CreateExclusiveWith`, `ReadDir`,
   `ReadDirWith`, `Stat`, `StatWith`, `SameObject`, and `SameObjectWith` over a
   held `*os.Root` directory stack
 - TypeScript Node-API binding (`@3leaps/fsprims` in

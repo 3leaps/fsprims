@@ -252,7 +252,7 @@ jobs:
   npm-smoke:
     # Each claimed cell installs @3leaps/fsprims and its own platform package
     # from the packed tarballs (offline, no lifecycle scripts) and runs
-    # scripts/npm-smoke.cjs under Node 22.
+    # scripts/npm-smoke.cjs and the conformance claim under Node 22.
     name: Smoke npm packages (${{ matrix.platform }})
     needs: [verify, npm-pack]
     runs-on: ${{ matrix.runner }}
@@ -323,6 +323,16 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.verify.outputs.commit }}
+
+      - name: Confirm annotated tag identity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FSPRIMS_RELEASE_TAG: ${{ github.ref_name }}
+          FSPRIMS_EXPECTED_TAG_OBJECT: ${{ needs.verify.outputs.object }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          ./scripts/release-restore-tag-ref.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
 
       - name: Install Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0

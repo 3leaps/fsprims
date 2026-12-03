@@ -14,7 +14,7 @@ root, implementing the experimental `filesystem-access/v0` contract.
 - Profile status `bootstrapping`: Rust operating (`fsprims-core`,
   `fsprims-root`); TypeScript shipped (`@3leaps/fsprims`, a Node-API binding
   with four platform packages); Go planned, with the root module importable as
-  a preview at this tag.
+  a preview at this tag (graded in the listed cells, no compatibility promise).
 - Capability profiles: `containment/v0` only. `no-links/v0` is refused with
   `unsupported_capability`, as is the `no_xdev` request capability.
 - Contract pin: crucible `v0.2.11`, `schemas/filesystem-access/v0` tree

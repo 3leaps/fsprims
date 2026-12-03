@@ -140,7 +140,9 @@ pin is updated, and tag verification checks the pin in the tagged commit.
   the committed pin, the committed anchors checked by the pinned decernor, the
   source inert, the Node-API addon built on the four claimed cells
   (`linux-x64-gnu`, `linux-arm64-gnu`, `darwin-arm64`, `win32-x64-msvc`), the
-  five npm packages packed and smoke-tested from their tarballs on each cell,
+  five npm packages packed, and on each cell the root package and that cell's
+  platform package installed from their tarballs, smoke-tested and graded
+  against the conformance claim,
   the Go module built and tested with cgo disabled, the `fsprims-core` package
   verified, and the source archive, the SBOM, the npm packages and the release
   identity uploaded as workflow artifacts. `make release-download` rebuilds

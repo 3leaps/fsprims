@@ -69,6 +69,23 @@ sign_all "$scratch/other" "$other_subkey!"
 fail verify
 grep -q 'not by the committed signing subkey' "$scratch/out"
 
+# One signature file holding two signatures fails, whether the second is by
+# the committed subkey again or by another key.
+sign_two() {
+	local home="$1" manifest
+	shift
+	sign_all "$scratch/gpg" "$subkey!"
+	for manifest in SHA256SUMS SHA512SUMS; do
+		rm -f "$dir/$manifest.asc"
+		gpg --homedir "$home" --batch --armor --detach-sign "$@" \
+			--output "$dir/$manifest.asc" "$dir/$manifest" 2>/dev/null
+	done
+}
+sign_two "$scratch/gpg" --local-user "$subkey!" --local-user "$primary!"
+[ "$(gpg --homedir "$scratch/gpg" --batch --status-fd 1 --verify "$dir/SHA256SUMS.asc" "$dir/SHA256SUMS" 2>/dev/null | grep -c VALIDSIG)" = 2 ]
+fail verify
+grep -q 'SHA256SUMS PGP signature INVALID' "$scratch/out"
+
 # A missing OpenPGP signature fails; it is not optional.
 sign_all "$scratch/gpg" "$subkey!"
 rm "$dir/SHA512SUMS.asc"

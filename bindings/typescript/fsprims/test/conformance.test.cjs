@@ -15,7 +15,12 @@ const {
   sameObject,
   supportedProfileIds,
   validateObservedEntryName,
-} = require("../dist/index.js");
+} = require(
+  // The release smoke grades the installed package instead of the local build.
+  process.env.FSPRIMS_CONFORMANCE_PACKAGE
+    ? path.resolve(process.env.FSPRIMS_CONFORMANCE_PACKAGE)
+    : "../dist/index.js",
+);
 
 const CORPUS_PATH = path.resolve(
   __dirname,

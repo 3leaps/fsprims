@@ -198,7 +198,8 @@ release-preflight: ## Pre-tag gate on a clean main synced with origin
 	test -n "$$tag" && test -n "$$tree" || { echo "error: contract/PIN.md has no crucible tag or family tree row"; exit 1; }; \
 	grep -qF "$$tag" "docs/releases/$(NOTES_NAME).md" || { echo "error: release notes must record the contract pin crucible $$tag"; exit 1; }; \
 	grep -qF "$$tree" "docs/releases/$(NOTES_NAME).md" || { echo "error: release notes must record the schema tree $$tree"; exit 1; }
-	@grep -q '^## \[$(VERSION)\]' CHANGELOG.md || { echo "error: CHANGELOG.md has no [$(VERSION)] section"; exit 1; }
+	@grep -Eq '^## \[$(VERSION)\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$$' CHANGELOG.md || { echo "error: CHANGELOG.md needs a dated heading: ## [$(VERSION)] - YYYY-MM-DD"; exit 1; }
+	@! grep -n 'TODO' "docs/releases/$(NOTES_NAME).md" RELEASE_NOTES.md CHANGELOG.md || { echo "error: release notes and changelog must not contain TODO"; exit 1; }
 	@grep -q '^\[$(VERSION)\]: ' CHANGELOG.md || { echo "error: CHANGELOG.md has no [$(VERSION)] link"; exit 1; }
 	@echo "[ok] release preflight; next: make release-prepare-tag-message"
 

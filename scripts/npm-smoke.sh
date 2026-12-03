@@ -33,3 +33,6 @@ printf '{"name":"fsprims-smoke","version":"0.0.0","private":true}\n' >"$project/
 (cd "$project" && npm install --offline --ignore-scripts --no-audit --no-fund --no-save "$addon" "$main" >/dev/null)
 cp "$root/scripts/npm-smoke.cjs" "$project/"
 (cd "$project" && node npm-smoke.cjs "$platform")
+# Grade the conformance claim against the installed package: the shipped addon.
+FSPRIMS_CONFORMANCE_PACKAGE="$project/node_modules/@3leaps/fsprims" \
+	node "$root/bindings/typescript/fsprims/test/conformance.test.cjs"
