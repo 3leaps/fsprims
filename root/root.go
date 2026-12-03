@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -389,6 +390,28 @@ type Root struct {
 	generation uint64
 }
 
+// sanitizeRootPath trims trailing separators, so a symlinked root leaf spelled
+// "link/" is checked as the link itself and refused, and refuses a root path
+// whose last segment is "." or "..".
+func sanitizeRootPath(path string) (string, *Error) {
+	vol := filepath.VolumeName(path)
+	trimmed := path
+	for len(trimmed) > len(vol)+1 && os.IsPathSeparator(trimmed[len(trimmed)-1]) {
+		trimmed = trimmed[:len(trimmed)-1]
+	}
+	last := trimmed[len(vol):]
+	for i := len(last) - 1; i >= 0; i-- {
+		if os.IsPathSeparator(last[i]) {
+			last = last[i+1:]
+			break
+		}
+	}
+	if last == ".." || (last == "." && trimmed != ".") {
+		return "", newError(ErrInvalidName, "root path must not end with dot or dot-dot segments")
+	}
+	return trimmed, nil
+}
+
 // OpenRoot acquires a held root directory handle under F2.
 func OpenRoot(path string) (*Root, *Error) {
 	return OpenRootWith(path, RootOptions{})
@@ -398,6 +421,10 @@ func OpenRoot(path string) (*Root, *Error) {
 func OpenRootWith(path string, opts RootOptions) (*Root, *Error) {
 	if path == "" || strings.IndexByte(path, 0) >= 0 {
 		return nil, newError(ErrInvalidName, "root path must not be empty or contain NUL")
+	}
+	path, perr := sanitizeRootPath(path)
+	if perr != nil {
+		return nil, perr
 	}
 	if opts.Capabilities.NoXdev || opts.Capabilities.Adversary == AdversaryConcurrentRenameResistant {
 		return nil, newError(ErrUnsupportedCapability, "requested capability is unsupported for open_root")

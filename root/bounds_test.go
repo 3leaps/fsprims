@@ -98,3 +98,35 @@ func TestSameObjectRefusesClosedHandleAndRootOrder(t *testing.T) {
 		t.Fatalf("empty root path with no_xdev: got %v, want invalid_name", err)
 	}
 }
+
+// A symlinked root leaf is refused however it is spelled, and a root path
+// ending in a dot or dot-dot segment is invalid_name.
+func TestOpenRootSpellings(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "real")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	sep := string(os.PathSeparator)
+	for _, p := range []string{link, link + sep, link + sep + sep} {
+		if _, err := root.OpenRoot(p); err == nil || err.Kind != root.ErrPolicyDenied || err.Reason != root.ReasonLinkRefused {
+			t.Fatalf("OpenRoot(%q): got %v, want policy_denied/link_refused", p, err)
+		}
+	}
+	for _, p := range []string{"..", ".." + sep, dir + sep + "..", dir + sep + ".", dir + sep + ".." + sep} {
+		if _, err := root.OpenRoot(p); err == nil || err.Kind != root.ErrInvalidName {
+			t.Fatalf("OpenRoot(%q): got %v, want invalid_name", p, err)
+		}
+	}
+	for _, p := range []string{dir, dir + sep} {
+		r, err := root.OpenRoot(p)
+		if err != nil {
+			t.Fatalf("OpenRoot(%q): %v", p, err)
+		}
+		_ = r.Close()
+	}
+}
