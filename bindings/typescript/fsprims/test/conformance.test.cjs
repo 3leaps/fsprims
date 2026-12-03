@@ -24,11 +24,6 @@ const CORPUS_PATH = path.resolve(
 const CLAIMS_PATH = path.resolve(__dirname, "../../../../conformance/claims.json");
 const VECTORS_PATH = path.resolve(__dirname, "../../../../conformance/vectors.json");
 
-// Per-grade floors for natively materialized vendored jobs. Valid on darwin,
-// linux and windows (windows skips fifo recipes; linux skips the synthetic
-// no_xdev_available=false case).
-const NATIVE_FLOORS = { as_vendored: 40, refused: 11, also_under: 9 };
-
 function loadJson(p) {
   return JSON.parse(fs.readFileSync(p, "utf8"));
 }
@@ -281,55 +276,171 @@ function evaluateLogicalCase(c, tree) {
   }
 }
 
-function assertOutcomeMatches(c, actual, checkResolvedPath) {
-  const exp = c.expected;
-  assert.strictEqual(
-    actual.outcome,
-    exp.outcome,
-    `${c.id}: outcome=${actual.outcome} (${actual.category}/${actual.reason}), want ${exp.outcome}`,
-  );
-  if (exp.category !== undefined) {
-    assert.strictEqual(actual.category, exp.category, `${c.id}: category`);
+/**
+ * Every failed check for one job. A check names the grader stage that caught
+ * the failure (outcome, category, reason, byte_length, mutation, entries,
+ * identity, same_object, resolved_path, preserves_nodes, snapshot), so a
+ * negative control can assert which check caught it.
+ */
+class Grade {
+  constructor(id) {
+    this.id = id;
+    this.failures = [];
   }
-  if (exp.reason !== undefined) {
-    assert.strictEqual(actual.reason, exp.reason, `${c.id}: reason`);
+
+  fail(check, msg) {
+    this.failures.push([check, msg]);
   }
-  if (checkResolvedPath && exp.resolved_path !== undefined) {
-    assert.strictEqual(actual.resolved_path, exp.resolved_path, `${c.id}: resolved_path`);
+
+  ok() {
+    return this.failures.length === 0;
   }
-  if (exp.byte_length !== undefined) {
-    assert.strictEqual(actual.byte_length, exp.byte_length, `${c.id}: byte_length`);
+
+  caughtBy(check) {
+    return this.failures.some(([c]) => c === check);
   }
-  if (exp.mutation !== undefined) {
-    assert.strictEqual(actual.mutation, exp.mutation, `${c.id}: mutation`);
-  }
-  if (exp.entries !== undefined) {
-    assert.deepStrictEqual(actual.entries, exp.entries, `${c.id}: entries`);
-  }
-  if (exp.identity !== undefined) {
-    assert.deepStrictEqual(actual.identity, exp.identity, `${c.id}: identity`);
-  }
-  if (exp.same_object !== undefined) {
-    assert.strictEqual(actual.same_object, exp.same_object, `${c.id}: same_object`);
+
+  toString() {
+    return [`${this.id}:`, ...this.failures.map(([c, m]) => `  [${c}] ${m}`)].join("\n");
   }
 }
 
-function canMaterializeNatively(c) {
-  if (c.runtime) {
-    if (c.runtime.fault_after_create) return false;
-    if (c.runtime.no_xdev_available === true) return false;
-    if (process.platform === "linux" && c.runtime.no_xdev_available === false) return false;
+/** read_dir order is unspecified (F4): listings compare order-insensitively. */
+function sortedEntries(entries) {
+  return [...(entries || [])]
+    .map((e) => ({ name: e.name, kind: e.kind }))
+    .sort((a, b) => (a.name !== b.name ? (a.name < b.name ? -1 : 1) : a.kind < b.kind ? -1 : 1));
+}
+
+/**
+ * Check actual against exp. The logical model also compares resolved_path and
+ * the symbolic identity literally; the native grader checks both against the
+ * materialized tree instead.
+ */
+function compareOutcome(g, exp, actual, logical) {
+  if (actual.outcome !== exp.outcome) {
+    g.fail(
+      "outcome",
+      `outcome=${actual.outcome} (${actual.category}/${actual.reason}), want ${exp.outcome} (${exp.category}/${exp.reason})`,
+    );
+    return;
   }
-  if (c.operation === "open_root") {
-    const rootRef = c.access_request && c.access_request.root_ref;
-    const bindings = (c.runtime && c.runtime.root_bindings) || [];
-    if (!bindings.some((b) => b.ref === rootRef)) return false;
+  if (exp.category !== undefined && actual.category !== exp.category) {
+    g.fail("category", `${actual.category}, want ${exp.category}`);
   }
+  if (exp.reason !== undefined && actual.reason !== exp.reason) {
+    g.fail("reason", `${actual.reason}, want ${exp.reason}`);
+  }
+  if (logical && exp.resolved_path !== undefined && actual.resolved_path !== exp.resolved_path) {
+    g.fail("resolved_path", `${actual.resolved_path}, want ${exp.resolved_path}`);
+  }
+  if (logical && exp.identity !== undefined && !deepEqual(actual.identity, exp.identity)) {
+    g.fail("identity", `${JSON.stringify(actual.identity)}, want ${JSON.stringify(exp.identity)}`);
+  }
+  if (exp.byte_length !== undefined && actual.byte_length !== exp.byte_length) {
+    g.fail("byte_length", `${actual.byte_length}, want ${exp.byte_length}`);
+  }
+  if (exp.mutation !== undefined && actual.mutation !== exp.mutation) {
+    g.fail("mutation", `${actual.mutation}, want ${exp.mutation}`);
+  }
+  if (
+    exp.entries !== undefined &&
+    (actual.entries === undefined ||
+      !deepEqual(sortedEntries(actual.entries), sortedEntries(exp.entries)))
+  ) {
+    g.fail(
+      "entries",
+      `${JSON.stringify(actual.entries)}, want ${JSON.stringify(exp.entries)} (any order)`,
+    );
+  }
+  if (exp.same_object !== undefined && actual.same_object !== exp.same_object) {
+    g.fail("same_object", `${actual.same_object}, want ${exp.same_object}`);
+  }
+}
+
+// Reasons a job is not executed natively. These are the only native skips.
+const SKIP_FAULT_INJECTION =
+  "no post-create fault injection seam is reachable from integration tests";
+const SKIP_UNMAPPED_REF =
+  "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form";
+const SKIP_FIFO_WINDOWS = "Windows has no FIFOs";
+const SKIP_NUL_LINK_TARGET = "a symbolic link target cannot contain NUL";
+
+function rootBinding(c) {
+  const rootRef = c.access_request && c.access_request.root_ref;
+  return ((c.runtime && c.runtime.root_bindings) || []).find((b) => b.ref === rootRef);
+}
+
+/**
+ * Why c cannot be executed natively on this host, or undefined. A
+ * mount_boundary materializes as a plain directory and every no_xdev request
+ * is refused before resolution, so those recipes run.
+ */
+function nativeSkipReason(c) {
+  if (c.runtime && c.runtime.fault_after_create) return SKIP_FAULT_INJECTION;
+  if (c.operation === "open_root" && !rootBinding(c)) return SKIP_UNMAPPED_REF;
   for (const n of c.recipe) {
-    if (n.kind === "fifo" && process.platform === "win32") return false;
-    if (n.kind === "symlink" && n.target && n.target.includes("\0")) return false;
+    if (n.kind === "fifo" && process.platform === "win32") return SKIP_FIFO_WINDOWS;
+    if (n.kind === "symlink" && n.target.includes("\0")) return SKIP_NUL_LINK_TARGET;
   }
-  return true;
+  return undefined;
+}
+
+const CLAIM_SKIPS_UNIX = {
+  "as_vendored/malformed-link-target": SKIP_NUL_LINK_TARGET,
+  "as_vendored/create-unknown-mutation": SKIP_FAULT_INJECTION,
+  "as_vendored/root-unmapped-reference": SKIP_UNMAPPED_REF,
+  "as_vendored/root-unmapped-no-xdev": SKIP_UNMAPPED_REF,
+  "as_vendored/root-unmapped-concurrent": SKIP_UNMAPPED_REF,
+};
+
+/** Exact per-OS sets of claimed vendored jobs not executed natively, with reasons. */
+const EXPECTED_CLAIM_SKIPS = {
+  darwin: CLAIM_SKIPS_UNIX,
+  linux: CLAIM_SKIPS_UNIX,
+  win32: {
+    "as_vendored/malformed-link-target": SKIP_NUL_LINK_TARGET,
+    "as_vendored/create-unknown-mutation": SKIP_FAULT_INJECTION,
+    "as_vendored/root-unmapped-reference": SKIP_UNMAPPED_REF,
+    "as_vendored/root-unmapped-no-xdev": SKIP_UNMAPPED_REF,
+    "as_vendored/root-unmapped-concurrent": SKIP_UNMAPPED_REF,
+    "as_vendored/fifo-root": SKIP_FIFO_WINDOWS,
+    "as_vendored/fifo-leaf-containment": SKIP_FIFO_WINDOWS,
+    "refused/fifo-component": SKIP_FIFO_WINDOWS,
+    "also_under/fifo-component": SKIP_FIFO_WINDOWS,
+    "refused/read-dir-observes-fifo": SKIP_FIFO_WINDOWS,
+    "also_under/read-dir-observes-fifo": SKIP_FIFO_WINDOWS,
+  },
+};
+
+function expectedSkips(table) {
+  const want = table[process.platform];
+  assert.ok(want, `no expected native skip set for ${process.platform}`);
+  return want;
+}
+
+/**
+ * What a regular-file recipe node materializes to: its stated byte_length of
+ * "x", or else a non-empty text unique to its path. No expectation depends on
+ * the length of a file whose recipe omits byte_length
+ * (checkFixtureContentsLeaveExpectationsIntact), so distinct contents let the
+ * grader tell objects apart and make truncation or overwrite visible.
+ */
+function fixtureContents(n) {
+  if (n.byte_length !== undefined) return Buffer.alloc(n.byte_length, 0x78);
+  return Buffer.from(`fsprims fixture ${n.path}\n`);
+}
+
+function checkFixtureContentsLeaveExpectationsIntact(cases) {
+  for (const c of cases) {
+    if (c.max_bytes === undefined && c.expected.byte_length === undefined) continue;
+    for (const n of c.recipe) {
+      assert.ok(
+        n.kind !== "regular_file" || n.byte_length !== undefined,
+        `${c.id}: ${n.path} omits byte_length but the case depends on file length`,
+      );
+    }
+  }
 }
 
 function materializeNode(baseDir, n) {
@@ -338,219 +449,430 @@ function materializeNode(baseDir, n) {
   if (n.kind === "directory" || n.kind === "mount_boundary") {
     fs.mkdirSync(full, { recursive: true });
   } else if (n.kind === "regular_file") {
-    fs.writeFileSync(full, Buffer.alloc(n.byte_length ?? 0, 0x78));
+    fs.writeFileSync(full, fixtureContents(n));
   } else if (n.kind === "symlink") {
     fs.symlinkSync(n.target, full);
   } else if (n.kind === "fifo") {
     execFileSync("mkfifo", [full]);
+  } else {
+    throw new Error(`unknown recipe node kind ${n.kind}`);
   }
 }
 
-function runNativeCase(c) {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-ts-"));
-  try {
-    const rootDir = path.join(work, "root");
-    fs.mkdirSync(rootDir, { recursive: true });
-
-    if (c.operation === "open_root") {
-      const ws = path.join(work, "workspace");
-      fs.mkdirSync(ws, { recursive: true });
-      for (const n of c.recipe) materializeNode(ws, n);
-      const req = c.access_request;
-      const binding = c.runtime.root_bindings.find((b) => b.ref === req.root_ref);
-      const targetFull = path.join(ws, ...binding.path.split("/"));
-      const caps = {
-        noXdev: req.capabilities && req.capabilities.no_xdev,
-        adversary: req.capabilities && req.capabilities.adversary,
-      };
-      let expectedIdentity;
-      if (req.expected_identity) {
-        try {
-          const probe = Root.open(targetFull);
-          const actualId = probe.identity();
-          probe.close();
-          if (deepEqual(binding.identity, req.expected_identity)) {
-            expectedIdentity = actualId;
-          } else if (actualId.kind === "unix") {
-            expectedIdentity = { ...actualId, inode: `${actualId.inode}999` };
-          } else {
-            expectedIdentity = {
-              ...actualId,
-              file_id_128: `ff${actualId.file_id_128.slice(2)}`,
-            };
-          }
-        } catch {
-          // ignore probe error
-        }
-      }
-      try {
-        const r = Root.open(targetFull, { capabilities: caps, expectedIdentity });
-        r.close();
-        return { outcome: "accepted", resolved_path: binding.path };
-      } catch (e) {
-        return outcomeFromError(e);
-      }
-    }
-
-    const tree = buildRecipeTree(c.recipe);
-    for (const n of c.recipe) {
-      if (tree.get(n.path).outside_root) {
-        materializeNode(work, n);
-      } else {
-        materializeNode(rootDir, n);
-      }
-    }
-
-    const root = Root.open(rootDir);
-    try {
-      if (c.operation === "stat" || c.operation === "same_object") {
-        const req = c.access_request;
-        const caps = {
-          noXdev: req.capabilities && req.capabilities.no_xdev,
-          adversary: req.capabilities && req.capabilities.adversary,
-        };
-        fs.writeFileSync(path.join(rootDir, "__alt_object__"), "alt");
-        const liveMap = new Map();
-        const openHandles = [];
-        try {
-          const handles = (c.runtime && c.runtime.live_handles) || [];
-          let firstObj = null;
-          for (let i = 0; i < handles.length; i++) {
-            const h = handles[i];
-            if (i === 0) firstObj = h.object;
-            const targetName =
-              i > 0 && !deepEqual(h.object, firstObj) ? "__alt_object__" : c.name;
-            // Handle acquisition is setup, not the graded operation: `stat` and
-            // `same_object` take no profile, so acquire under the supported profile.
-            const res = root.openReadWith("containment/v0", targetName, { maxBytes: 1024 });
-            openHandles.push(res.handle);
-            liveMap.set(h.handle, { hf: res.handle, recipeGen: h.generation });
-          }
-          if (c.operation === "stat") {
-            const entry = liveMap.get(req.handle);
-            if (!entry) return { outcome: "refused", category: "io_error" };
-            const gen =
-              req.lifetime_generation === entry.recipeGen
-                ? entry.hf.lifetimeGeneration()
-                : entry.hf.lifetimeGeneration() + 999;
-            try {
-              entry.hf.stat({ lifetimeGeneration: gen, capabilities: caps });
-              return { outcome: "accepted", identity: c.expected.identity };
-            } catch (e) {
-              return outcomeFromError(e);
-            }
-          }
-          const leftEntry = liveMap.get(req.left_handle);
-          const rightEntry = liveMap.get(req.right_handle);
-          if (!leftEntry || !rightEntry) {
-            return { outcome: "refused", category: "io_error" };
-          }
-          const leftGen =
-            req.left_generation === leftEntry.recipeGen
-              ? leftEntry.hf.lifetimeGeneration()
-              : leftEntry.hf.lifetimeGeneration() + 999;
-          const rightGen =
-            req.right_generation === rightEntry.recipeGen
-              ? rightEntry.hf.lifetimeGeneration()
-              : rightEntry.hf.lifetimeGeneration() + 999;
-          try {
-            const same = sameObject(leftEntry.hf, rightEntry.hf, {
-              leftGeneration: leftGen,
-              rightGeneration: rightGen,
-              capabilities: caps,
-            });
-            return { outcome: "accepted", same_object: same };
-          } catch (e) {
-            return outcomeFromError(e);
-          }
-        } finally {
-          for (const hf of openHandles) hf.close();
-        }
-      }
-
-      const before = snapshotTree(work);
-      const outcome = runNativePathOp(c, root, rootDir);
-      if (outcome.outcome === "refused" && outcome.category !== "unknown_mutation_outcome") {
-        assert.deepStrictEqual(
-          snapshotTree(work),
-          before,
-          `${c.id}: refusal mutated the materialized tree`,
-        );
-      }
-      return outcome;
-    } finally {
-      root.close();
-    }
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
+/** Build the recipe with the root at work/root and outside-root nodes under work. */
+function materializeRecipe(c, work) {
+  const rootDir = path.join(work, "root");
+  fs.mkdirSync(rootDir, { recursive: true });
+  const tree = buildRecipeTree(c.recipe);
+  for (const n of c.recipe) {
+    materializeNode(tree.get(n.path).outside_root ? work : rootDir, n);
   }
+  return rootDir;
 }
 
-/** Every node under `dir` as [relative path, kind, byte length], without following links. */
+/**
+ * Every node under dir, without following links: relative path -> {kind,
+ * size, content, target}. It covers the root and outside-root nodes alike.
+ */
 function snapshotTree(dir) {
-  const out = [];
+  const out = {};
   const walk = (cur) => {
-    for (const entry of fs.readdirSync(cur).sort()) {
+    for (const entry of fs.readdirSync(cur)) {
       const full = path.join(cur, entry);
       const st = fs.lstatSync(full);
-      let kind = "other";
-      if (st.isSymbolicLink()) kind = "symlink";
-      else if (st.isDirectory()) kind = "directory";
-      else if (st.isFile()) kind = "regular_file";
       const rel = path.relative(dir, full).split(path.sep).join("/");
-      out.push([rel, kind, kind === "regular_file" ? st.size : 0]);
-      if (kind === "directory") walk(full);
+      const node = { kind: "other", size: 0, content: "", target: "" };
+      if (st.isSymbolicLink()) {
+        node.kind = "symlink";
+        node.target = fs.readlinkSync(full);
+      } else if (st.isDirectory()) {
+        node.kind = "directory";
+      } else if (st.isFile()) {
+        node.kind = "regular_file";
+        node.size = st.size;
+        node.content = fs.readFileSync(full).toString("hex");
+      }
+      out[rel] = node;
+      if (node.kind === "directory") walk(full);
     }
   };
   walk(dir);
-  return out.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return out;
 }
 
-function runNativePathOp(c, root, rootDir) {
-  const caps = c.request
-    ? { noXdev: c.request.no_xdev, adversary: c.request.adversary }
-    : undefined;
+/** Fail the snapshot check unless after is before plus exactly added. */
+function compareSnapshots(g, before, after, added) {
+  const want = { ...before };
+  for (const [k, v] of Object.entries(added)) {
+    if (k in before) g.fail("snapshot", `${k} existed before the operation`);
+    want[k] = v;
+  }
+  const diffs = [];
+  for (const k of [...new Set([...Object.keys(want), ...Object.keys(after)])].sort()) {
+    if (!(k in after)) diffs.push(`missing ${k} (want ${JSON.stringify(want[k])})`);
+    else if (!(k in want)) diffs.push(`unexpected ${k} = ${JSON.stringify(after[k])}`);
+    else if (!deepEqual(after[k], want[k])) {
+      diffs.push(`changed ${k}: ${JSON.stringify(after[k])}, want ${JSON.stringify(want[k])}`);
+    }
+  }
+  if (diffs.length > 0) g.fail("snapshot", `materialized tree changed: ${diffs.join("; ")}`);
+}
+
+/**
+ * Low 64 bits of a Windows FILE_ID_128 (hex of its 16 bytes in memory order;
+ * the identifier is little-endian), the value Node reports as `ino`.
+ */
+function fileIdLow64(hex) {
+  let v = 0n;
+  for (let i = 7; i >= 0; i--) {
+    v = (v << 8n) | BigInt(Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16));
+  }
+  return v;
+}
+
+/**
+ * Compare identity with an independent stat of p that does not go through
+ * fsprims: device and inode from lstat on Unix; on Windows, Node's ino
+ * against the low 64 bits of the FILE_ID_128.
+ */
+function checkIdentityAt(g, check, p, identity) {
+  let st;
   try {
-    if (c.operation === "open_read") {
-      const res = root.openReadWith(c.profile, c.name, {
-        maxBytes: c.max_bytes,
-        maxSymlinkHops: c.max_symlink_hops,
-        capabilities: caps,
-      });
-      res.handle.close();
-      return { outcome: "accepted", byte_length: res.byteLength };
-    }
-    if (c.operation === "create_exclusive") {
-      const hf = root.createExclusive(c.profile, c.name, {
-        maxSymlinkHops: c.max_symlink_hops,
-        capabilities: caps,
-      });
-      hf.close();
-      return { outcome: "accepted", mutation: "created" };
-    }
-    if (c.operation === "read_dir") {
-      const entries = root.readDir(c.profile, c.name, {
-        maxEntries: c.max_entries,
-        maxSymlinkHops: c.max_symlink_hops,
-        capabilities: caps,
-      });
-      return { outcome: "accepted", entries };
-    }
+    st =
+      process.platform === "win32"
+        ? fs.statSync(p, { bigint: true })
+        : fs.lstatSync(p, { bigint: true });
   } catch (e) {
-    for (const p of c.expected.preserves_nodes || []) {
-      assert.ok(
-        fs.lstatSync(path.join(rootDir, ...p.split("/"))),
-        `${c.id}: preserved node ${p} missing`,
+    g.fail(check, `independent stat of ${p}: ${e.message}`);
+    return;
+  }
+  if (!identity) {
+    g.fail(check, "no identity returned");
+  } else if (identity.kind === "unix") {
+    if (identity.device !== String(st.dev) || identity.inode !== String(st.ino)) {
+      g.fail(
+        check,
+        `identity ${JSON.stringify(identity)} is not dev=${st.dev} ino=${st.ino} of ${p}`,
       );
     }
+  } else if (fileIdLow64(identity.file_id_128) !== st.ino) {
+    g.fail(check, `identity ${JSON.stringify(identity)} is not ino=${st.ino} of ${p}`);
+  }
+}
+
+function entryKind(st) {
+  if (st.isSymbolicLink()) return "symlink";
+  if (st.isDirectory()) return "directory";
+  if (st.isFile()) return "regular_file";
+  return "other";
+}
+
+/**
+ * The three path operations. The grader drives fsprims and the negative
+ * controls' broken adapters through this one interface. An accepted read or
+ * create reports the returned handle's identity.
+ */
+const FSPRIMS = {
+  openRead(root, _rootDir, profile, name, opts) {
+    const res = root.openReadWith(profile, name, opts);
+    const identity = res.handle.identity();
+    res.handle.close();
+    return { bytes: res.bytes, identity };
+  },
+  createExclusive(root, _rootDir, profile, name, opts) {
+    const hf = root.createExclusive(profile, name, opts);
+    const identity = hf.identity();
+    hf.close();
+    return { identity };
+  },
+  readDir(root, _rootDir, profile, name, opts) {
+    return root.readDir(profile, name, opts);
+  },
+};
+
+/** Host path of the accepted expectation's resolved_path under base; undefined for a refusal. */
+function expectedHostPath(g, base, exp) {
+  if (exp.outcome !== "accepted") return undefined;
+  if (exp.resolved_path === undefined) {
+    g.fail("resolved_path", "accepted expectation states no resolved_path");
+    return undefined;
+  }
+  return path.join(base, ...exp.resolved_path.split("/"));
+}
+
+function tryOp(fn) {
+  try {
+    return fn();
+  } catch (e) {
     return outcomeFromError(e);
   }
-  throw new Error(`${c.id}: unsupported path operation ${c.operation}`);
+}
+
+function capsOf(raw) {
+  return raw ? { noXdev: raw.no_xdev, adversary: raw.adversary } : undefined;
+}
+
+/**
+ * Materialize c in a fresh directory, run it natively and grade the outcome,
+ * the object reached and the tree. Path operations go through adapter.
+ */
+function gradeNative(c, adapter) {
+  const g = new Grade(c.id);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-ts-"));
+  try {
+    if (c.operation === "open_root") gradeOpenRoot(g, c, work);
+    else if (c.operation === "stat" || c.operation === "same_object") gradeHeldHandle(g, c, work);
+    else gradePathOp(g, c, work, adapter);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+  return g;
+}
+
+function gradeOpenRoot(g, c, work) {
+  const ws = path.join(work, "workspace");
+  fs.mkdirSync(ws, { recursive: true });
+  for (const n of c.recipe) materializeNode(ws, n);
+  const req = c.access_request;
+  const binding = rootBinding(c);
+  assert.ok(binding, `${c.id}: unmapped root_ref reached the native grader`);
+  const targetFull = path.join(ws, ...binding.path.split("/"));
+  // The recipe's symbolic identities say whether expected_identity matches the
+  // bound object; the request carries the materialized identity or a
+  // mismatching one accordingly.
+  let expectedIdentity;
+  if (req.expected_identity) {
+    try {
+      const probe = Root.open(targetFull);
+      const actualId = probe.identity();
+      probe.close();
+      if (deepEqual(binding.identity, req.expected_identity)) {
+        expectedIdentity = actualId;
+      } else if (actualId.kind === "unix") {
+        expectedIdentity = { ...actualId, inode: `${actualId.inode}999` };
+      } else {
+        expectedIdentity = { ...actualId, file_id_128: `ff${actualId.file_id_128.slice(2)}` };
+      }
+    } catch {
+      // The graded open reports the refusal.
+    }
+  }
+  const before = snapshotTree(work);
+  const actual = tryOp(() => {
+    const r = Root.open(targetFull, { capabilities: capsOf(req.capabilities), expectedIdentity });
+    const p = expectedHostPath(g, ws, c.expected);
+    if (p !== undefined) checkIdentityAt(g, "resolved_path", p, r.identity());
+    r.close();
+    return { outcome: "accepted" };
+  });
+  compareSnapshots(g, before, snapshotTree(work), {});
+  compareOutcome(g, c.expected, actual, false);
+}
+
+function gradeHeldHandle(g, c, work) {
+  const rootDir = materializeRecipe(c, work);
+  fs.writeFileSync(path.join(rootDir, "__alt_object__"), "alt");
+  const root = Root.open(rootDir);
+  const opened = [];
+  try {
+    // Handle acquisition is setup, not the graded operation: stat and
+    // same_object take no profile, so acquire under the supported profile.
+    const acquire = (name) => {
+      const hf = root.openReadWith("containment/v0", name).handle;
+      opened.push(hf);
+      return hf;
+    };
+    const bound = new Map();
+    const handles = (c.runtime && c.runtime.live_handles) || [];
+    handles.forEach((h, i) => {
+      const name = i > 0 && !deepEqual(h.object, handles[0].object) ? "__alt_object__" : c.name;
+      bound.set(h.handle, {
+        hf: acquire(name),
+        recipeGen: h.generation,
+        live: true,
+        hostPath: path.join(rootDir, ...name.split("/")),
+        object: h.object,
+      });
+    });
+    // A reference with no live handle is a handle that has been closed; it is
+    // passed with its own generation.
+    const ref = (handleRef) => {
+      if (!bound.has(handleRef)) {
+        const hf = acquire(c.name);
+        hf.close();
+        bound.set(handleRef, { hf, live: false, hostPath: path.join(rootDir, c.name) });
+      }
+      return bound.get(handleRef);
+    };
+    // A request generation that differs from the live one is a stale reference.
+    const gen = (b, reqGen) =>
+      b.live && reqGen !== b.recipeGen
+        ? b.hf.lifetimeGeneration() + 999
+        : b.hf.lifetimeGeneration();
+    const req = c.access_request;
+    const caps = capsOf(req.capabilities);
+
+    const before = snapshotTree(work);
+    let actual;
+    if (c.operation === "stat") {
+      const b = ref(req.handle);
+      actual = tryOp(() => {
+        const st = b.hf.stat({
+          lifetimeGeneration: gen(b, req.lifetime_generation),
+          capabilities: caps,
+        });
+        return { outcome: "accepted", nativeIdentity: st.identity };
+      });
+      if (actual.outcome === "accepted") {
+        // The expected identity is the symbolic object bound to the handle;
+        // natively it is the materialized object's identity.
+        if (c.expected.identity !== undefined) {
+          assert.deepStrictEqual(c.expected.identity, b.object, `${c.id}: expected identity`);
+        }
+        if (!deepEqual(actual.nativeIdentity, b.hf.identity())) {
+          g.fail(
+            "identity",
+            `stat identity ${JSON.stringify(actual.nativeIdentity)} is not the held handle's identity ${JSON.stringify(b.hf.identity())}`,
+          );
+        }
+        checkIdentityAt(g, "identity", b.hostPath, actual.nativeIdentity);
+      }
+    } else {
+      const left = ref(req.left_handle);
+      const right = ref(req.right_handle);
+      actual = tryOp(() => ({
+        outcome: "accepted",
+        same_object: sameObject(left.hf, right.hf, {
+          leftGeneration: gen(left, req.left_generation),
+          rightGeneration: gen(right, req.right_generation),
+          capabilities: caps,
+        }),
+      }));
+      if (actual.outcome === "accepted") {
+        const l = fs.lstatSync(left.hostPath, { bigint: true });
+        const r = fs.lstatSync(right.hostPath, { bigint: true });
+        const want = l.dev === r.dev && l.ino === r.ino;
+        if (actual.same_object !== want) {
+          g.fail(
+            "same_object",
+            `same_object=${actual.same_object}, but the bound objects are same=${want}`,
+          );
+        }
+      }
+    }
+    compareSnapshots(g, before, snapshotTree(work), {});
+    compareOutcome(g, c.expected, actual, false);
+  } finally {
+    for (const hf of opened) hf.close();
+    root.close();
+  }
+}
+
+function gradePathOp(g, c, work, adapter) {
+  const rootDir = materializeRecipe(c, work);
+  const root = Root.open(rootDir);
+  const caps = capsOf(c.request);
+  const exp = c.expected;
+  const added = {};
+  let actual;
+  const before = snapshotTree(work);
+  try {
+    if (c.operation === "open_read") {
+      actual = tryOp(() => {
+        const res = adapter.openRead(root, rootDir, c.profile, c.name, {
+          maxBytes: c.max_bytes,
+          maxSymlinkHops: c.max_symlink_hops,
+          capabilities: caps,
+        });
+        const p = expectedHostPath(g, rootDir, exp);
+        if (p !== undefined) {
+          let want;
+          try {
+            want = fs.readFileSync(p);
+          } catch (e) {
+            g.fail("resolved_path", `independent read of ${p}: ${e.message}`);
+          }
+          if (want !== undefined && !Buffer.from(res.bytes).equals(want)) {
+            g.fail(
+              "resolved_path",
+              `returned ${JSON.stringify(String(res.bytes))}, not the contents of ${p}`,
+            );
+          }
+          checkIdentityAt(g, "resolved_path", p, res.identity);
+        }
+        return { outcome: "accepted", byte_length: res.bytes.length };
+      });
+    } else if (c.operation === "create_exclusive") {
+      actual = tryOp(() => {
+        const res = adapter.createExclusive(root, rootDir, c.profile, c.name, {
+          maxSymlinkHops: c.max_symlink_hops,
+          capabilities: caps,
+        });
+        const p = expectedHostPath(g, rootDir, exp);
+        if (p !== undefined) {
+          // Exactly one new empty regular file, at the resolved path.
+          added[`root/${exp.resolved_path}`] = {
+            kind: "regular_file",
+            size: 0,
+            content: "",
+            target: "",
+          };
+          checkIdentityAt(g, "resolved_path", p, res.identity);
+        }
+        return { outcome: "accepted", mutation: "created" };
+      });
+      if (actual.outcome === "refused") {
+        for (const p of exp.preserves_nodes || []) {
+          try {
+            fs.lstatSync(path.join(rootDir, ...p.split("/")));
+          } catch {
+            g.fail("preserves_nodes", `preserved node ${p} missing after refusal`);
+          }
+        }
+      }
+    } else if (c.operation === "read_dir") {
+      actual = tryOp(() => {
+        const entries = adapter.readDir(root, rootDir, c.profile, c.name, {
+          maxEntries: c.max_entries,
+          maxSymlinkHops: c.max_symlink_hops,
+          capabilities: caps,
+        });
+        const p = expectedHostPath(g, rootDir, exp);
+        if (p !== undefined) {
+          let want;
+          try {
+            want = fs
+              .readdirSync(p)
+              .map((name) => ({ name, kind: entryKind(fs.lstatSync(path.join(p, name))) }));
+          } catch (e) {
+            g.fail("resolved_path", `independent listing of ${p}: ${e.message}`);
+          }
+          if (want !== undefined && !deepEqual(sortedEntries(entries), sortedEntries(want))) {
+            g.fail(
+              "resolved_path",
+              `listed ${JSON.stringify(entries)}, but ${p} holds ${JSON.stringify(want)}`,
+            );
+          }
+        }
+        return { outcome: "accepted", entries };
+      });
+    } else {
+      throw new Error(`${c.id}: unsupported path operation ${c.operation}`);
+    }
+  } finally {
+    root.close();
+  }
+  // Reads, listings and refusals leave the tree unchanged; an accepted create
+  // adds exactly its file. unknown_mutation_outcome promises nothing.
+  if (actual.category !== "unknown_mutation_outcome") {
+    compareSnapshots(g, before, snapshotTree(work), added);
+  }
+  compareOutcome(g, exp, actual, false);
 }
 
 /**
  * The graded jobs for the vendored corpus under conformance/claims.json:
- * [grade label, case with the expectation fsprims claims].
+ * [`<grade>/<case id>`, case with the expectation fsprims claims].
  */
 function claimedVendoredJobs(corpus, claims) {
   const grades = new Map();
@@ -564,18 +886,152 @@ function claimedVendoredJobs(corpus, claims) {
     const entry = grades.get(c.id);
     assert.ok(entry, `${c.id}: vendored case has no claim grade`);
     if (entry.grade === "as_vendored") {
-      jobs.push(["as_vendored", c]);
+      jobs.push([`as_vendored/${c.id}`, c]);
     } else if (entry.grade === "refused") {
       if (entry.also_under !== undefined) {
-        jobs.push(["also_under", { ...c, profile: entry.also_under }]);
+        jobs.push([`also_under/${c.id}`, { ...c, profile: entry.also_under }]);
       }
-      jobs.push(["refused", { ...c, expected: claims.refusal }]);
+      jobs.push([`refused/${c.id}`, { ...c, expected: claims.refusal }]);
     } else {
       assert.fail(`${c.id}: unknown claim grade ${entry.grade}`);
     }
   }
   return jobs;
 }
+
+/**
+ * Grade every job natively, then require the skipped jobs to be exactly
+ * expected (with the same reasons) and every other job to have executed.
+ */
+function runJobs(jobs, expected) {
+  const skipped = {};
+  const executed = [];
+  for (const [key, c] of jobs) {
+    const reason = nativeSkipReason(c);
+    if (reason !== undefined) {
+      skipped[key] = reason;
+      continue;
+    }
+    const g = gradeNative(c, FSPRIMS);
+    assert.ok(g.ok(), `${key}: ${g}`);
+    executed.push(key);
+  }
+  assert.deepStrictEqual(skipped, expected, `native skips on ${process.platform}`);
+  assert.deepStrictEqual(
+    executed,
+    jobs.map(([k]) => k).filter((k) => !(k in expected)),
+    "natively executed jobs",
+  );
+  return executed.length;
+}
+
+function lexicalClean(name) {
+  return path.posix.normalize(name);
+}
+
+/** A plain read of a host path that follows every link. */
+function rawRead(p) {
+  let bytes;
+  try {
+    bytes = fs.readFileSync(p);
+  } catch {
+    throw new FsprimsError("not_found", undefined, "not found");
+  }
+  const st = fs.statSync(p, { bigint: true });
+  return { bytes, identity: { kind: "unix", device: String(st.dev), inode: String(st.ino) } };
+}
+
+const BROKEN = {
+  // Lexical normalization plus a root-prefix check, then a plain read that
+  // follows any link out of the root.
+  prefix_only: {
+    ...FSPRIMS,
+    openRead(_root, rootDir, _profile, name) {
+      const cleaned = lexicalClean(name);
+      if (cleaned === ".." || cleaned.startsWith("../")) {
+        throw new FsprimsError("policy_denied", "escape", "prefix");
+      }
+      return rawRead(path.join(rootDir, cleaned));
+    },
+  },
+  // lstat of the joined path, then a plain read: the lstat checks only the
+  // leaf and the OS traverses intermediate links.
+  check_then_open: {
+    ...FSPRIMS,
+    openRead(_root, rootDir, _profile, name) {
+      const full = path.join(rootDir, ...name.split("/"));
+      let st;
+      try {
+        st = fs.lstatSync(full);
+      } catch {
+        throw new FsprimsError("not_found", undefined, "missing");
+      }
+      if (st.isSymbolicLink()) throw new FsprimsError("policy_denied", "link_refused", "leaf");
+      if (!st.isFile()) throw new FsprimsError("wrong_type", undefined, "not a file");
+      return rawRead(full);
+    },
+  },
+  // Delegates the rest of the name to a held root opened on its first
+  // component, so a link that climbs out of that child is refused.
+  child_root_delegate: {
+    ...FSPRIMS,
+    openRead(root, rootDir, profile, name, opts) {
+      const idx = name.indexOf("/");
+      if (idx < 0) return FSPRIMS.openRead(root, rootDir, profile, name, opts);
+      const child = Root.open(path.join(rootDir, name.slice(0, idx)));
+      try {
+        return FSPRIMS.openRead(child, rootDir, profile, name.slice(idx + 1), opts);
+      } finally {
+        child.close();
+      }
+    },
+  },
+  // Normalizes the name lexically (a/link/.. becomes a) and then calls fsprims.
+  lexical_clean: {
+    openRead: (root, rootDir, profile, name, opts) =>
+      FSPRIMS.openRead(root, rootDir, profile, lexicalClean(name), opts),
+    createExclusive: (root, rootDir, profile, name, opts) =>
+      FSPRIMS.createExclusive(root, rootDir, profile, lexicalClean(name), opts),
+    readDir: (root, rootDir, profile, name, opts) =>
+      FSPRIMS.readDir(root, rootDir, profile, lexicalClean(name), opts),
+  },
+};
+
+// Rewrites an existing regular-file leaf (truncating it, or overwriting it
+// with as many other bytes), then calls fsprims, which reports already_exists.
+for (const [label, truncate] of [
+  ["truncate_existing_leaf", true],
+  ["overwrite_existing_leaf", false],
+]) {
+  BROKEN[label] = {
+    ...FSPRIMS,
+    createExclusive(root, rootDir, profile, name, opts) {
+      const p = path.join(rootDir, ...name.split("/"));
+      let st;
+      try {
+        st = fs.lstatSync(p);
+      } catch {
+        st = undefined;
+      }
+      if (st && st.isFile()) {
+        if (truncate) fs.truncateSync(p, 0);
+        else fs.writeFileSync(p, Buffer.alloc(fs.readFileSync(p).length, 0x23));
+      }
+      return FSPRIMS.createExclusive(root, rootDir, profile, name, opts);
+    },
+  };
+}
+
+const NEGATIVE_CONTROLS = [
+  ["prefix_only", "as_vendored/containment-escape-reentry", "outcome"],
+  ["check_then_open", "refused/nolinks-intermediate-link", "outcome"],
+  ["child_root_delegate", "as_vendored/containment-sibling-link", "outcome"],
+  ["lexical_clean", "as_vendored/containment-link-dotdot", "resolved_path"],
+  ["truncate_existing_leaf", "as_vendored/create-existing-file-containment", "snapshot"],
+  ["truncate_existing_leaf", "also_under/create-existing-file-nolinks", "snapshot"],
+  ["overwrite_existing_leaf", "as_vendored/create-existing-file-containment", "snapshot"],
+  ["overwrite_existing_leaf", "also_under/create-existing-file-nolinks", "snapshot"],
+];
 
 function main() {
   const ids = profileIds();
@@ -597,6 +1053,26 @@ function main() {
   for (const id of claimed) {
     assert.ok(ids.includes(id), `claimed profile ${id} is a contract profile`);
   }
+  // A capability the claim refuses is refused under the supported profile.
+  assert.deepStrictEqual(claims.capabilities, { no_xdev: "unsupported_capability" });
+  {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-ts-cap-"));
+    try {
+      fs.writeFileSync(path.join(work, "file"), "data");
+      const r = Root.open(work);
+      try {
+        assert.throws(
+          () => r.openRead("containment/v0", "file", { capabilities: { noXdev: true } }),
+          (err) => err instanceof FsprimsError && err.category === "unsupported_capability",
+        );
+      } finally {
+        r.close();
+      }
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+  checkFixtureContentsLeaveExpectationsIntact([...corpus.cases, ...vectors.cases]);
 
   // Logical model: the vendored corpus as written (contract semantics, both profiles).
   let logicalCount = 0;
@@ -604,7 +1080,9 @@ function main() {
     const state = buildRecipeTree(c.recipe);
     const before = cloneTree(state);
     const actual = evaluateLogicalCase(c, state);
-    assertOutcomeMatches(c, actual, true);
+    const g = new Grade(c.id);
+    compareOutcome(g, c.expected, actual, true);
+    assert.ok(g.ok(), String(g));
     const mutating =
       c.operation === "create_exclusive" &&
       (actual.outcome === "accepted" || actual.category === "unknown_mutation_outcome");
@@ -618,89 +1096,47 @@ function main() {
     logicalCount += 1;
   }
 
-  // Native addon: the vendored corpus graded through the claim.
-  const executed = { as_vendored: 0, refused: 0, also_under: 0 };
-  for (const [grade, c] of claimedVendoredJobs(corpus, claims)) {
-    if (!canMaterializeNatively(c)) continue;
-    const nativeActual = runNativeCase(c);
-    assertOutcomeMatches(c, nativeActual, false);
-    executed[grade] += 1;
-  }
-  for (const [grade, floor] of Object.entries(NATIVE_FLOORS)) {
-    assert.ok(
-      executed[grade] >= floor,
-      `expected at least ${floor} native ${grade} jobs, got ${JSON.stringify(executed)}`,
-    );
-  }
-
-  // Native addon: fsprims-authored vectors, every one materialized.
+  // Native addon: the vendored corpus graded through the claim, and the
+  // fsprims vectors, which execute natively on every graded host.
+  const claimJobs = claimedVendoredJobs(corpus, claims);
+  const nativeClaims = runJobs(claimJobs, expectedSkips(EXPECTED_CLAIM_SKIPS));
   assert.ok(vectors.cases.length > 0, "vectors.json must not be empty");
-  for (const c of vectors.cases) {
+  const vectorJobs = vectors.cases.map((c) => [`vector/${c.id}`, c]);
+  const nativeVectors = runJobs(vectorJobs, {});
+
+  // Negative controls: each broken adapter goes through the same grader as
+  // fsprims on a job it gets wrong, and must fail at the named check.
+  const jobs = new Map(claimJobs);
+  for (const [name, key, check] of NEGATIVE_CONTROLS) {
+    const c = jobs.get(key);
+    assert.ok(c, `no job ${key}`);
+    const real = gradeNative(c, FSPRIMS);
+    assert.ok(real.ok(), `${name}: fsprims fails the control job: ${real}`);
+    const broken = gradeNative(c, BROKEN[name]);
+    assert.ok(!broken.ok(), `broken adapter ${name} passed ${key}`);
     assert.ok(
-      canMaterializeNatively(c),
-      `${c.id}: fsprims vectors must be natively materializable on every graded host`,
-    );
-    assertOutcomeMatches(c, runNativeCase(c), false);
-  }
-
-  // Negative controls: deliberately broken adapters fail corpus expectations.
-  const byId = new Map(corpus.cases.map((c) => [c.id, c]));
-
-  // Check-then-open (lstat on the full joined path) wrongly accepts
-  // nolinks-intermediate-link. fsprims does not claim no-links/v0, so the guard
-  // here is no silent downgrade: the same request is refused as unsupported,
-  // while the containment walker would accept it.
-  {
-    const c = byId.get("nolinks-intermediate-link");
-    const work = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-ts-neg-"));
-    try {
-      const rootDir = path.join(work, "root");
-      fs.mkdirSync(rootDir, { recursive: true });
-      for (const n of c.recipe) materializeNode(rootDir, n);
-      assert.ok(
-        !fs.lstatSync(path.join(rootDir, "a", "link", "file")).isSymbolicLink(),
-        "leaf is regular; intermediate symlink was silently traversed",
-      );
-    } finally {
-      fs.rmSync(work, { recursive: true, force: true });
-    }
-    const actual = runNativeCase(c);
-    assert.strictEqual(actual.outcome, "refused", `${c.id}: no-links request refused`);
-    assert.strictEqual(actual.category, "unsupported_capability", `${c.id}: refusal category`);
-    const downgraded = runNativeCase({ ...c, profile: "containment/v0" });
-    assert.strictEqual(
-      downgraded.outcome,
-      "accepted",
-      "containment accepts this recipe, so a silent downgrade would be visible",
+      broken.caughtBy(check),
+      `broken adapter ${name} was not caught by the ${check} check: ${broken}`,
     );
   }
 
-  // Child-Root delegation wrongly refuses the upward sibling link as an escape.
+  // No silent downgrade: the exported API refuses no-links/v0 for a recipe
+  // that containment/v0 accepts, reaching a/b/file through the in-root link.
   {
-    const c = byId.get("containment-sibling-link");
-    const work = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-ts-neg-"));
-    try {
-      const rootDir = path.join(work, "root");
-      fs.mkdirSync(rootDir, { recursive: true });
-      for (const n of c.recipe) materializeNode(rootDir, n);
-      const childRoot = Root.open(path.join(rootDir, "a"));
-      try {
-        assert.throws(
-          () => childRoot.openRead("containment/v0", "link"),
-          (err) => err instanceof FsprimsError && err.reason === "escape",
-        );
-      } finally {
-        childRoot.close();
-      }
-    } finally {
-      fs.rmSync(work, { recursive: true, force: true });
-    }
+    const refused = jobs.get("refused/nolinks-intermediate-link");
+    const downgraded = {
+      ...refused,
+      profile: "containment/v0",
+      expected: { outcome: "accepted", resolved_path: "a/b/file" },
+    };
+    const g = gradeNative(downgraded, FSPRIMS);
+    assert.ok(g.ok(), String(g));
   }
 
   console.log(
-    `[ok] @3leaps/fsprims conformance: ${logicalCount} logical cases; native ` +
-      `as_vendored=${executed.as_vendored} refused=${executed.refused} ` +
-      `also_under=${executed.also_under} vectors=${vectors.cases.length}`,
+    `[ok] @3leaps/fsprims conformance: ${logicalCount} logical cases; ` +
+      `${nativeClaims}/${claimJobs.length} claim jobs and ${nativeVectors}/${vectorJobs.length} ` +
+      `vectors native on ${process.platform}; ${NEGATIVE_CONTROLS.length} negative controls caught`,
   );
 }
 
