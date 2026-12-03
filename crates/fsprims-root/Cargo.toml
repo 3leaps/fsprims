@@ -35,7 +35,8 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["process", "system"] }
 
-# NT and Win32 APIs used only by examples/capprobe (Windows body).
+# NT and Win32 APIs used only by examples/capprobe (Windows body) and by the
+# Windows backend tests (named-pipe server for the pipe-root refusal).
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = [
   "Wdk_Foundation",
@@ -44,6 +45,7 @@ windows-sys = { workspace = true, features = [
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",
+  "Win32_System_Pipes",
 ] }
 
 [lints]
