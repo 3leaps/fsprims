@@ -39,3 +39,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   across Rust, Go, and TypeScript
 - `DDR-0001-traversal-seed-and-os-handles.md` and the `capprobe` OS capability
   probe example across Linux, macOS, and Windows
+- Release tooling for one signed annotated tag `vX.Y.Z` on `main`: the tag
+  ceremony and committed public pins (OpenPGP signing subkey, minisign key,
+  fingerprint anchors), the tag-triggered `Release` workflow (Node-API
+  prebuilds for `linux-x64-gnu`, `linux-arm64-gnu`, `darwin-arm64` and
+  `win32-x64-msvc`, npm packing and smoke tests, Go module check, crate
+  package verification, source archive, SBOM), signed `SHA256SUMS` and
+  `SHA512SUMS` on the GitHub release, crate publication through a scoped Cargo
+  credential provider, and dispatch-only npm publication with OIDC Trusted
+  Publishing and Sigstore provenance verification (`RELEASE_CHECKLIST.md`)
+- npm platform packages `@3leaps/fsprims-<platform>` carrying the prebuilt
+  addon, named by `@3leaps/fsprims` as optional dependencies at pack time;
+  Node.js 22 or later is required
+
+[0.1.0]: https://github.com/3leaps/fsprims/releases/tag/v0.1.0

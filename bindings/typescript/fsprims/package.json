@@ -1,7 +1,6 @@
 {
   "name": "@3leaps/fsprims",
   "version": "0.1.0",
-  "private": true,
   "description": "Typed filesystem operations relative to a held root with explicit link and containment policy (TypeScript bindings via Node-API native addon)",
   "license": "MIT OR Apache-2.0",
   "type": "commonjs",
@@ -13,25 +12,27 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
-    "dist/",
+    "dist/*.js",
+    "dist/*.d.ts",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "NOTICE"
   ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "napi": {
     "binaryName": "fsprims",
     "targets": [
       "x86_64-unknown-linux-gnu",
-      "x86_64-unknown-linux-musl",
       "aarch64-unknown-linux-gnu",
-      "aarch64-unknown-linux-musl",
       "aarch64-apple-darwin",
-      "x86_64-pc-windows-msvc",
-      "aarch64-pc-windows-msvc"
+      "x86_64-pc-windows-msvc"
     ]
   },
   "scripts": {
