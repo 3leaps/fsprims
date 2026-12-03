@@ -754,10 +754,14 @@ fn probe_leaf(parent: &OwnedHandle, leaf: &str) -> LeafState {
 ///
 /// - `STATUS_OBJECT_NAME_COLLISION`: `already_exists` (the existing entry, even a
 ///   dangling link, is not followed or mutated);
-/// - not-found and delete-pending statuses: `not_found`;
+/// - not-found statuses: `not_found`;
+/// - `STATUS_DELETE_PENDING`: `io_error`; the name may still be held by an
+///   entry awaiting deletion, so `not_found` would misreport it;
 /// - `STATUS_ACCESS_DENIED` (the parent `FILE_ADD_FILE` check precedes
 ///   creation), name and path syntax statuses, `STATUS_INVALID_PARAMETER`, and
-///   type mismatches: their usual mapping.
+///   type mismatches: their usual mapping. A filesystem filter that denies
+///   after the entry was made is not distinguished; such a denial is reported
+///   as a definite `io_error`.
 ///
 /// Any other failure happened after the create was issued and may follow a
 /// creation (for example a filter failing the create after the filesystem made
@@ -770,9 +774,12 @@ fn classify_create_failure(status: i32, probe: impl FnOnce() -> LeafState) -> Er
         STATUS_OBJECT_NAME_COLLISION => {
             Error::new(ErrorKind::AlreadyExists, "target entry already exists")
         }
+        STATUS_DELETE_PENDING => Error::new(
+            ErrorKind::Io,
+            "target name is held by an entry pending deletion",
+        ),
         STATUS_OBJECT_NAME_NOT_FOUND
         | STATUS_OBJECT_PATH_NOT_FOUND
-        | STATUS_DELETE_PENDING
         | STATUS_ACCESS_DENIED
         | STATUS_OBJECT_NAME_INVALID
         | STATUS_OBJECT_PATH_INVALID
@@ -1620,11 +1627,11 @@ mod tests {
         let never = || -> LeafState { panic!("definite statuses must not probe") };
         let e = classify_create_failure(STATUS_OBJECT_NAME_COLLISION, never);
         assert_eq!(e.kind(), ErrorKind::AlreadyExists);
-        for st in [
-            STATUS_OBJECT_NAME_NOT_FOUND,
-            STATUS_OBJECT_PATH_NOT_FOUND,
-            STATUS_DELETE_PENDING,
-        ] {
+        assert_eq!(
+            classify_create_failure(STATUS_DELETE_PENDING, never).kind(),
+            ErrorKind::Io
+        );
+        for st in [STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND] {
             assert_eq!(
                 classify_create_failure(st, never).kind(),
                 ErrorKind::NotFound

@@ -87,7 +87,6 @@ pub(crate) fn validate_entry_bound(max_entries: usize) -> Result<()> {
 
 /// Shape validation for `max_bytes` (`0..=MAX_READ_BYTES`, the schema maximum
 /// `2^53-1`), before any resolution.
-// Called by the Unix backend; the Windows backend does not call it yet.
 pub(crate) fn validate_byte_bound(max_bytes: u64) -> Result<()> {
     if max_bytes <= MAX_READ_BYTES {
         Ok(())
@@ -237,6 +236,11 @@ impl HeldFile {
     }
 
     /// Inspect metadata and identity on this held handle (`stat`).
+    ///
+    /// Identity and size come from the live handle. The kind is the one
+    /// recorded at acquisition, like [`HeldFile::identity`]; it is not
+    /// refreshed if the caller replaces the file through
+    /// [`HeldFile::as_file_mut`].
     pub fn stat(&self) -> Result<Stat> {
         self.stat_with(self.lifetime_generation, RequestCapabilities::default())
     }
