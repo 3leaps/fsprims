@@ -108,9 +108,8 @@ After the operation, the grader checks:
   bound to that handle. An accepted `same_object` must agree with an
   independent comparison of the two bound objects: `os.SameFile` in Go, device
   and inode from `lstat` in TypeScript and in Rust on Unix, and file contents
-  in Rust on Windows. In Go,
-  `same-object-reopened-refused` passes a nil handle for the reference that is
-  not live. In TypeScript, it passes a closed `HeldFile`.
+  in Rust on Windows. Go and TypeScript pass a closed `HeldFile` for the
+  reference in `same-object-reopened-refused` that is not live.
 - **Snapshot:** a snapshot of the whole work directory is taken before and
   after every native operation. It records each relative path, the root and
   outside-root nodes alike, with its kind, size, full contents for regular

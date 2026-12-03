@@ -1131,21 +1131,20 @@ func gradeHeldHandle(t *testing.T, g *grade, c corpusCase, work string) {
 				hostPath: filepath.Join(rootDir, filepath.FromSlash(name)), object: h.Object}
 		}
 	}
-	// A reference with no live handle is passed as a nil handle.
+	// A reference with no live handle is a handle that has been closed.
 	ref := func(handleRef string) boundHandle {
 		if b, ok := bound[handleRef]; ok {
 			return b
 		}
-		if c.Operation == "stat" {
-			t.Fatalf("%s: stat of a handle that is not live reached the native grader", c.ID)
-		}
-		return boundHandle{hostPath: filepath.Join(rootDir, filepath.FromSlash(c.Name))}
+		hf := acquire(c.Name)
+		_ = hf.Close()
+		b := boundHandle{hf: hf, hostPath: filepath.Join(rootDir, filepath.FromSlash(c.Name))}
+		bound[handleRef] = b
+		return b
 	}
-	// A request generation that differs from the live one is a stale reference.
+	// A request generation that differs from the live one is a stale reference;
+	// a closed handle is passed with its own generation.
 	gen := func(b boundHandle, reqGen int) uint64 {
-		if b.hf == nil {
-			return 0
-		}
 		if b.live && reqGen != b.recipeGen {
 			return b.hf.LifetimeGeneration() + 999
 		}
