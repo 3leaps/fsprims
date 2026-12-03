@@ -5,7 +5,12 @@ All notable changes to this project are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - 2026-11-14
+## [0.1.0] - Unreleased
+
+Profile status `bootstrapping`: Rust operating, TypeScript shipped, Go a
+planned preview. `containment/v0` is supported; `no-links/v0` and the `no_xdev`
+capability are refused with `unsupported_capability`. The pinned
+`filesystem-access/v0` contract is experimental.
 
 ### Added
 
@@ -22,18 +27,22 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `read_dir`, `read_dir_with`, `stat`, `stat_with`, `HeldFile::stat`,
   `HeldFile::stat_with`, `same_object`, and `same_object_with`) across Unix
   (`rustix` handle-relative `openat`, `O_NOFOLLOW`, `O_NONBLOCK`, `O_CREAT |
-  O_EXCL`, and Linux `statx(STATX_MNT_ID)` for `no_xdev`) and Windows
+  O_EXCL`, and Linux `statx(STATX_MNT_ID)` mount identity) and Windows
   (`windows-sys` `NtCreateFile` with `FILE_OPEN_REPARSE_POINT`,
-  `FSCTL_GET_REPARSE_POINT`, `FileIdInfo`, and `FileIdBothDirectoryInfo`)
-- Pure-Go twin (`github.com/3leaps/fsprims/root`, `CGO_ENABLED=0`, standard
-  library only) implementing `OpenRoot`, `OpenRootWith`, `OpenRead`,
+  `FSCTL_GET_REPARSE_POINT`, `FileIdInfo`, and `FileIdBothDirectoryInfo`);
+  `no-links/v0` requests and `no_xdev` are refused with
+  `unsupported_capability` after name validation
+- Go preview (`github.com/3leaps/fsprims/root`, `CGO_ENABLED=0`, standard
+  library only; not graded in this release) implementing `OpenRoot`, `OpenRootWith`, `OpenRead`,
   `OpenReadWith`, `CreateExclusive`, `CreateExclusiveWith`, `ReadDir`,
   `ReadDirWith`, `Stat`, `StatWith`, `SameObject`, and `SameObjectWith` over a
   held `*os.Root` directory stack
 - TypeScript Node-API binding (`@3leaps/fsprims` in
   `bindings/typescript/fsprims`) exposing `Root`, `HeldFile`, `FsprimsError`,
   `sameObject`, `admittedComponents`, `validateObservedEntryName`, and
-  `profileIds`, verified across Node, Bun, and Deno
+  `profileIds`, `supportedProfileIds`, verified across Node, Bun, and Deno
+- `conformance/claims.json` grading every vendored case, fsprims-authored
+  vectors in `conformance/vectors.json`, and `make claims-check`
 - Conformance runners and negative-control adapters (`prefix_only`,
   `check_then_open`, `final_component_only_nofollow`, and `child_root_delegate`)
   across Rust, Go, and TypeScript

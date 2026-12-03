@@ -16,7 +16,7 @@ root, implementing the experimental `filesystem-access/v0` contract.
   with four platform packages); Go planned, with the root module importable as
   a preview at this tag.
 - Capability profiles: `containment/v0` only. `no-links/v0` is refused with
-  `unsupported_capability`.
+  `unsupported_capability`, as is the `no_xdev` request capability.
 - Contract pin: crucible `v0.2.11`, `schemas/filesystem-access/v0` tree
   `afb63003f5016e0aa9d57c7c1085d26494c8f005`. The contract is experimental;
   fsprims 0.x may change with it.
