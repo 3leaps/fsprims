@@ -307,6 +307,7 @@ impl OsRoot {
     ) -> Result<(Vec<u8>, HeldFile)> {
         let components = admitted_components(name, profile, false)?;
         validate_hop_budget(opts.max_symlink_hops)?;
+        crate::validate_byte_bound(opts.max_bytes)?;
         self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
 
         let mut stack = self.walk_stack()?;

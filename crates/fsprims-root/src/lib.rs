@@ -88,7 +88,6 @@ pub(crate) fn validate_entry_bound(max_entries: usize) -> Result<()> {
 /// Shape validation for `max_bytes` (`0..=MAX_READ_BYTES`, the schema maximum
 /// `2^53-1`), before any resolution.
 // Called by the Unix backend; the Windows backend does not call it yet.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn validate_byte_bound(max_bytes: u64) -> Result<()> {
     if max_bytes <= MAX_READ_BYTES {
         Ok(())
@@ -708,8 +707,6 @@ mod tests {
         );
     }
 
-    // Unix only until the Windows backend calls `validate_byte_bound`.
-    #[cfg(unix)]
     #[test]
     fn open_read_refuses_byte_bound_above_maximum_before_resolution() {
         let ws = TempWorkspace::new("byte-bound");
