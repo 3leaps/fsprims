@@ -31,7 +31,7 @@ func unixObjectID(fi os.FileInfo) (ObjectId, *Error) {
 	}
 	return ObjectId{
 		Kind:   "unix",
-		Device: strconv.FormatUint(uint64(st.Dev), 10),
+		Device: strconv.FormatUint(deviceNumber(st), 10),
 		Inode:  strconv.FormatUint(uint64(st.Ino), 10),
 	}, nil
 }

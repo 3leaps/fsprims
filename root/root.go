@@ -606,6 +606,9 @@ func (r *Root) openReadWith(profile Profile, name string, opts ReadOptions, enab
 	if shapeErr := checkProfileID(profile); shapeErr != nil {
 		return nil, nil, shapeErr
 	}
+	if opts.MaxBytes > DefaultMaxBytes {
+		return nil, nil, newError(ErrInvalidName, "max_bytes must be between 0 and 9007199254740991")
+	}
 	components, admErr := AdmittedComponents(name, profile, false)
 	if admErr != nil {
 		return nil, nil, admErr
