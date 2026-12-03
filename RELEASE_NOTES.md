@@ -20,6 +20,8 @@ root, implementing the experimental `filesystem-access/v0` contract.
 - Contract pin: crucible `v0.2.11`, `schemas/filesystem-access/v0` tree
   `afb63003f5016e0aa9d57c7c1085d26494c8f005`. The contract is experimental;
   fsprims 0.x may change with it.
-- Graded cells: TODO, listed before tagging.
+- Graded cells: Linux x86_64 and arm64 (glibc), macOS arm64 and Windows
+  x86_64, each for Rust, TypeScript (Node 22, Bun, Deno) and the Go preview;
+  all pass.
 
 Details: [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md).
