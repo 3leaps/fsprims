@@ -32,8 +32,8 @@ pub use caps::{BackendId, Capabilities, CapabilityCell, EnforcementMode, Observa
 pub use error::{Error, ErrorKind, PolicyReason, Result};
 pub use name::{
     admitted_components, is_rooted_spelling, is_windows_reserved_device,
-    validate_observed_entry_name, DEFAULT_MAX_SYMLINK_HOPS, MAX_NAME_BYTES, MAX_READ_DIR_ENTRIES,
-    MAX_SYMLINK_HOPS,
+    validate_observed_entry_name, DEFAULT_MAX_SYMLINK_HOPS, MAX_NAME_BYTES, MAX_READ_BYTES,
+    MAX_READ_DIR_ENTRIES, MAX_SYMLINK_HOPS,
 };
 pub use op::Operation;
 pub use profile::{AdversaryLevel, Profile, RequestCapabilities};

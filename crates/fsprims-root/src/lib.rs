@@ -3,9 +3,13 @@
 //! Typed local filesystem operations relative to a held root.
 //!
 //! A held root is an open directory handle. Every operation resolves its
-//! relative name component by component from that handle and enforces the
-//! requested [`Profile`] on the directory objects actually visited, so there
-//! is no window between checking a path and using it.
+//! relative name component by component from that handle, and the requested
+//! [`Profile`] is enforced on handles to the objects actually visited rather
+//! than on a path spelling that is checked once and reopened later. These
+//! guarantees are qualified for the `stable_tree` adversary
+//! ([`AdversaryLevel::StableTree`]): directory ancestry, links and mount
+//! topology must not change during the operation. Concurrent-rename
+//! resistance is not claimed and is refused as unsupported.
 //!
 //! Operations defined by `filesystem-access/v0`:
 //!
@@ -23,7 +27,8 @@ pub use fsprims_core::{
     admitted_components, validate_observed_entry_name, AdversaryLevel, BackendId, Capabilities,
     CapabilityCell, DirEntry, EnforcementMode, Error, ErrorKind, FileKind, ObjectId,
     ObservationPoint, Operation, PolicyReason, Profile, RequestCapabilities, Result, Stat,
-    DEFAULT_MAX_SYMLINK_HOPS, MAX_NAME_BYTES, MAX_READ_DIR_ENTRIES, MAX_SYMLINK_HOPS,
+    DEFAULT_MAX_SYMLINK_HOPS, MAX_NAME_BYTES, MAX_READ_BYTES, MAX_READ_DIR_ENTRIES,
+    MAX_SYMLINK_HOPS,
 };
 
 #[cfg(unix)]
@@ -51,6 +56,8 @@ pub const SUPPORTED_PROFILES: &[Profile] = &[Profile::Containment];
 /// `false`: no release cell has a graded same-device bind-mount negative control
 /// yet, so a `no_xdev` request fails with [`ErrorKind::UnsupportedCapability`] and
 /// capability reports advertise `no_xdev: false`.
+// Read by the Unix backend; the Windows backend refuses `no_xdev` unconditionally.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) const NO_XDEV_QUALIFIED: bool = false;
 
 /// Capability selection for the requested profile (`F5`/`F7`): refuse a profile
@@ -78,6 +85,21 @@ pub(crate) fn validate_entry_bound(max_entries: usize) -> Result<()> {
     }
 }
 
+/// Shape validation for `max_bytes` (`0..=MAX_READ_BYTES`, the schema maximum
+/// `2^53-1`), before any resolution.
+// Called by the Unix backend; the Windows backend does not call it yet.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn validate_byte_bound(max_bytes: u64) -> Result<()> {
+    if max_bytes <= MAX_READ_BYTES {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorKind::InvalidName,
+            "max_bytes must be between 0 and 9007199254740991",
+        ))
+    }
+}
+
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn next_generation() -> u64 {
@@ -96,7 +118,8 @@ pub struct RootOptions {
 /// Options for [`Root::open_read_with`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOptions {
-    /// Maximum number of bytes to read before failing with [`ErrorKind::BoundExceeded`].
+    /// Maximum number of bytes to read before failing with [`ErrorKind::BoundExceeded`]
+    /// (`0..=`[`MAX_READ_BYTES`]; a larger value fails with [`ErrorKind::InvalidName`]).
     pub max_bytes: u64,
     /// Symlink hop budget under [`Profile::Containment`] (`1..=40`, default `40`).
     pub max_symlink_hops: u8,
@@ -182,7 +205,11 @@ impl HeldFile {
         }
     }
 
-    /// The raw object identity captured when this handle was opened.
+    /// The raw object identity captured when this handle was acquired.
+    ///
+    /// This is acquisition-time identity. It is not refreshed if the caller
+    /// replaces the underlying [`File`] through [`HeldFile::as_file_mut`];
+    /// [`HeldFile::stat`] and [`same_object`] query the live handle instead.
     pub fn identity(&self) -> ObjectId {
         self.inner.identity()
     }
@@ -198,6 +225,9 @@ impl HeldFile {
     }
 
     /// Mutably borrow the underlying [`std::fs::File`].
+    ///
+    /// Replacing the file through this borrow does not change
+    /// [`HeldFile::identity`]; identity comparison uses the live handle.
     pub fn as_file_mut(&mut self) -> &mut File {
         self.inner.as_file_mut()
     }
@@ -235,6 +265,9 @@ impl HeldFile {
 }
 
 /// Compare raw object identities of two held handles (`same_object`).
+///
+/// Both identities are read from the live handles at comparison time, not from
+/// the identities cached at acquisition.
 pub fn same_object(left: &HeldFile, right: &HeldFile) -> Result<bool> {
     same_object_with(
         left,
@@ -269,8 +302,10 @@ pub fn same_object_with(
             "requested capability is unsupported for same_object",
         ));
     }
-    let left_id = left.identity();
-    let right_id = right.identity();
+    // Query the live handles: `as_file_mut` lets a caller replace the file
+    // after acquisition, so the cached `identity()` may describe another object.
+    let left_id = left.inner.stat()?.identity;
+    let right_id = right.inner.stat()?.identity;
     if !left_id.is_compatible_with(&right_id) {
         return Err(Error::new(
             ErrorKind::UnsupportedCapability,
@@ -657,5 +692,67 @@ mod tests {
             .read_dir(Profile::Containment, "a", MAX_READ_DIR_ENTRIES)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn validate_byte_bound_accepts_schema_range_only() {
+        assert!(validate_byte_bound(0).is_ok());
+        assert!(validate_byte_bound(MAX_READ_BYTES).is_ok());
+        assert_eq!(
+            validate_byte_bound(MAX_READ_BYTES + 1).unwrap_err().kind(),
+            ErrorKind::InvalidName
+        );
+        assert_eq!(
+            validate_byte_bound(u64::MAX).unwrap_err().kind(),
+            ErrorKind::InvalidName
+        );
+    }
+
+    // Unix only until the Windows backend calls `validate_byte_bound`.
+    #[cfg(unix)]
+    #[test]
+    fn open_read_refuses_byte_bound_above_maximum_before_resolution() {
+        let ws = TempWorkspace::new("byte-bound");
+        fs::write(ws.root.join("f"), b"data").unwrap();
+        let root = Root::open(&ws.root).unwrap();
+        for name in ["missing", "f"] {
+            let err = root
+                .open_read(Profile::Containment, name, MAX_READ_BYTES + 1)
+                .unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidName, "{name}");
+        }
+        assert_eq!(
+            root.open_read(Profile::Containment, "f", MAX_READ_BYTES)
+                .unwrap(),
+            b"data"
+        );
+    }
+
+    #[test]
+    fn same_object_compares_live_handles_not_cached_identity() {
+        let ws = TempWorkspace::new("live-identity");
+        fs::write(ws.root.join("a"), b"a").unwrap();
+        fs::write(ws.root.join("b"), b"b").unwrap();
+        let root = Root::open(&ws.root).unwrap();
+        let (_, a1) = root
+            .open_read_with(Profile::Containment, "a", &ReadOptions::new(8))
+            .unwrap();
+        let (_, mut a2) = root
+            .open_read_with(Profile::Containment, "a", &ReadOptions::new(8))
+            .unwrap();
+        let (_, b) = root
+            .open_read_with(Profile::Containment, "b", &ReadOptions::new(8))
+            .unwrap();
+        assert!(same_object(&a1, &a2).unwrap());
+        assert!(!same_object(&a2, &b).unwrap());
+
+        let acquired = a2.identity();
+        *a2.as_file_mut() = File::open(ws.root.join("b")).unwrap();
+
+        // Acquisition-time identity is unchanged; comparison follows the live handle.
+        assert_eq!(a2.identity(), acquired);
+        assert_eq!(a2.identity(), a1.identity());
+        assert!(!same_object(&a1, &a2).unwrap());
+        assert!(same_object(&a2, &b).unwrap());
     }
 }

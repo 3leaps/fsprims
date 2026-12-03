@@ -77,6 +77,8 @@ impl OsHeldFile {
 
 impl OsRoot {
     pub(crate) fn open(path: &Path, opts: &RootOptions) -> Result<Self> {
+        // F7: path validation precedes capability selection.
+        let sanitized = sanitize_root_path(path)?;
         if opts.capabilities.no_xdev
             || opts.capabilities.adversary == AdversaryLevel::ConcurrentRenameResistant
         {
@@ -86,11 +88,11 @@ impl OsRoot {
             ));
         }
 
-        let sanitized = sanitize_root_path(path)?;
         let open_flags = OFlags::RDONLY
             | OFlags::DIRECTORY
             | OFlags::NOFOLLOW
             | OFlags::NONBLOCK
+            | OFlags::NOCTTY
             | OFlags::CLOEXEC;
         let fd = match fs::openat(CWD, sanitized, open_flags, Mode::empty()) {
             Ok(fd) => fd,
@@ -201,7 +203,7 @@ impl OsRoot {
                     observation_point: obs,
                     adversary_level: AdversaryLevel::StableTree,
                     enforcement: EnforcementMode::ManualStepwise,
-                    kernel_mechanism: "openat(O_NOFOLLOW|O_CLOEXEC) handle stack".to_owned(),
+                    kernel_mechanism: kernel_mechanism(operation),
                     evidence_refs: vec!["evidence:ddr-0001-capprobe".to_owned()],
                     no_xdev: crate::NO_XDEV_QUALIFIED && self.mount_id.is_some(),
                 });
@@ -256,6 +258,7 @@ impl OsRoot {
     ) -> Result<(Vec<u8>, HeldFile)> {
         let components = admitted_components(name, profile, false)?;
         validate_hop_budget(opts.max_symlink_hops)?;
+        crate::validate_byte_bound(opts.max_bytes)?;
         let required_mnt_id =
             self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
 
@@ -300,14 +303,7 @@ impl OsRoot {
             match fs::openat(current_fd, &component, leaf_flags, Mode::empty()) {
                 Ok(fd) => {
                     if let Some(want_mnt) = required_mnt_id {
-                        if let Some(actual_mnt) = query_fd_mount_id(&fd) {
-                            if actual_mnt != want_mnt {
-                                return Err(Error::policy_denied(
-                                    PolicyReason::CrossDevice,
-                                    "crossed mount boundary under no_xdev",
-                                ));
-                            }
-                        }
+                        check_fd_mount_id(&fd, want_mnt)?;
                     }
                     let st = fs::fstat(&fd).map_err(map_errno)?;
                     match FileType::from_raw_mode(st.st_mode) {
@@ -348,17 +344,14 @@ impl OsRoot {
                         }
                     }
                 }
-                Err(Errno::ISDIR) => {
-                    return Err(Error::new(
-                        ErrorKind::WrongType,
-                        "expected regular file, found directory",
-                    ));
-                }
                 Err(Errno::NOENT) => {
                     return Err(Error::new(ErrorKind::NotFound, "file not found"));
                 }
                 Err(e) => {
-                    expand_or_refuse_non_dir(
+                    // Any other leaf-open failure is classified by a no-follow
+                    // stat of the entry: a socket gives ENXIO (Linux) or
+                    // EOPNOTSUPP (macOS), not a type-specific errno.
+                    classify_open_failure(
                         current_fd,
                         &component,
                         e,
@@ -421,18 +414,12 @@ impl OsRoot {
         let (parent_fd, _) = stack.last().expect("root handle stays on stack");
         let create_flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let fd = match fs::openat(parent_fd, *leaf, create_flags, Mode::from_raw_mode(0o600)) {
+        let fd = match create_leaf(parent_fd, leaf, create_flags) {
             Ok(fd) => fd,
-            Err(Errno::EXIST) => {
-                return Err(Error::new(
-                    ErrorKind::AlreadyExists,
-                    "target entry already exists",
-                ));
-            }
-            Err(e) => return Err(map_errno(e)),
+            Err(e) => return Err(classify_create_failure(parent_fd, leaf, e)),
         };
 
-        let st = match fs::fstat(&fd) {
+        let st = match post_create_fstat(&fd) {
             Ok(st) => st,
             Err(_) => {
                 return Err(Error::new(
@@ -536,6 +523,160 @@ impl OsRoot {
     }
 }
 
+/// Directory-step open used by the walker (see [`traverse_dir_flags`]).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const WALK_DIR_OPEN: &str = "openat(O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)";
+#[cfg(target_vendor = "apple")]
+const WALK_DIR_OPEN: &str = "openat(O_EXEC|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) (O_SEARCH)";
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+const WALK_DIR_OPEN: &str = "openat(O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC)";
+
+/// Directory-stream read used by `read_dir` (rustix `Dir`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const DIR_STREAM_READ: &str = "getdents64";
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const DIR_STREAM_READ: &str = "fdopendir/readdir";
+
+/// The syscall sequence this backend actually issues for `operation`.
+fn kernel_mechanism(operation: Operation) -> String {
+    let walk = format!(
+        "walk: dirs {WALK_DIR_OPEN}, '..' fstatat(AT_SYMLINK_NOFOLLOW) parent identity check"
+    );
+    match operation {
+        Operation::OpenRoot => {
+            "openat(AT_FDCWD, O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC) + fstat"
+                .to_owned()
+        }
+        Operation::OpenRead => format!(
+            "{walk}; leaf openat(O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC) + fstat"
+        ),
+        Operation::CreateExclusive => {
+            format!("{walk}; leaf openat(O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC) + fstat")
+        }
+        Operation::ReadDir => format!(
+            "{walk}; list openat('.', O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) + {DIR_STREAM_READ}"
+        ),
+        Operation::Stat => "fstat on the held handle".to_owned(),
+        Operation::SameObject => "fstat on both live held handles; (st_dev, st_ino)".to_owned(),
+        _ => "openat handle walk".to_owned(),
+    }
+}
+
+/// The exclusive-create open. Under `cfg(test)` a fault hook can replace the
+/// outcome; release builds compile to the plain `openat`.
+fn create_leaf(parent_fd: &OwnedFd, leaf: &str, flags: OFlags) -> rustix::io::Result<OwnedFd> {
+    #[cfg(test)]
+    match fault::take(|f| {
+        matches!(
+            f,
+            fault::CreateFault::ErrnoWithoutCreate(_) | fault::CreateFault::ErrnoAfterCreate(_)
+        )
+    }) {
+        Some(fault::CreateFault::ErrnoWithoutCreate(e)) => return Err(e),
+        Some(fault::CreateFault::ErrnoAfterCreate(e)) => {
+            drop(fs::openat(
+                parent_fd,
+                leaf,
+                flags,
+                Mode::from_raw_mode(0o600),
+            )?);
+            return Err(e);
+        }
+        _ => {}
+    }
+    fs::openat(parent_fd, leaf, flags, Mode::from_raw_mode(0o600))
+}
+
+/// The post-create `fstat`. Under `cfg(test)` a fault hook can force a failure.
+fn post_create_fstat(fd: &OwnedFd) -> rustix::io::Result<fs::Stat> {
+    #[cfg(test)]
+    if fault::take(|f| matches!(f, fault::CreateFault::PostCreateFstat)).is_some() {
+        return Err(Errno::IO);
+    }
+    fs::fstat(fd)
+}
+
+/// Map a failed `openat(O_CREAT|O_EXCL|O_NOFOLLOW)` to a result category (F4).
+///
+/// `unknown_mutation_outcome` is reserved for failures that cannot establish
+/// whether the entry was created. Errnos the kernel returns before creating
+/// anything (existence, lookup, permission, read-only, space, quota and
+/// descriptor-limit failures) keep their definite category. Any other errno
+/// (`EIO`, `EINTR`, `ETIMEDOUT`, `ESTALE`, ...) can follow a create that
+/// happened, notably on network filesystems, so the leaf is inspected without
+/// following links: absent means nothing was created (`io_error`); present, or
+/// not inspectable, means the outcome is unknown. Blind retry is forbidden.
+fn classify_create_failure(parent_fd: &OwnedFd, leaf: &str, err: Errno) -> Error {
+    match err {
+        Errno::EXIST => Error::new(ErrorKind::AlreadyExists, "target entry already exists"),
+        Errno::NOENT
+        | Errno::NOTDIR
+        | Errno::LOOP
+        | Errno::ISDIR
+        | Errno::NAMETOOLONG
+        | Errno::ACCESS
+        | Errno::PERM
+        | Errno::ROFS
+        | Errno::INVAL
+        | Errno::NOSPC
+        | Errno::DQUOT
+        | Errno::MFILE
+        | Errno::NFILE => map_errno(err),
+        _ => match fs::statat(parent_fd, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => Error::new(
+                ErrorKind::Io,
+                "exclusive create failed and no entry was created",
+            ),
+            _ => Error::new(
+                ErrorKind::UnknownMutationOutcome,
+                "exclusive create failed and the entry may have been created",
+            ),
+        },
+    }
+}
+
+/// Test-only fault injection for `create_exclusive` (absent from release builds).
+#[cfg(test)]
+pub(crate) mod fault {
+    use std::cell::Cell;
+
+    use rustix::io::Errno;
+
+    /// One-shot fault armed on the current thread.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum CreateFault {
+        /// The create succeeds, then the post-create `fstat` fails.
+        PostCreateFstat,
+        /// The create happens, then the open reports this errno.
+        ErrnoAfterCreate(Errno),
+        /// The open reports this errno without creating anything.
+        ErrnoWithoutCreate(Errno),
+    }
+
+    thread_local! {
+        static ARMED: Cell<Option<CreateFault>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn arm(fault: CreateFault) {
+        ARMED.with(|c| c.set(Some(fault)));
+    }
+
+    pub(crate) fn disarm() {
+        ARMED.with(|c| c.set(None));
+    }
+
+    /// Consume the armed fault if `want` matches it.
+    pub(crate) fn take(want: impl Fn(CreateFault) -> bool) -> Option<CreateFault> {
+        ARMED.with(|c| match c.get() {
+            Some(f) if want(f) => {
+                c.set(None);
+                Some(f)
+            }
+            _ => None,
+        })
+    }
+}
+
 fn validate_hop_budget(max_hops: u8) -> Result<()> {
     if (1..=fsprims_core::MAX_SYMLINK_HOPS).contains(&max_hops) {
         Ok(())
@@ -621,14 +762,7 @@ fn step_directory(
     match fs::openat(current_fd, component, traverse_dir_flags(), Mode::empty()) {
         Ok(child_fd) => {
             if let Some(want_mnt) = required_mnt_id {
-                if let Some(actual_mnt) = query_fd_mount_id(&child_fd) {
-                    if actual_mnt != want_mnt {
-                        return Err(Error::policy_denied(
-                            PolicyReason::CrossDevice,
-                            "crossed mount boundary under no_xdev",
-                        ));
-                    }
-                }
+                check_fd_mount_id(&child_fd, want_mnt)?;
             }
             let st = fs::fstat(&child_fd).map_err(map_errno)?;
             match FileType::from_raw_mode(st.st_mode) {
@@ -654,14 +788,22 @@ fn step_directory(
             }
         }
         Err(Errno::NOENT) => Err(Error::new(ErrorKind::NotFound, "component not found")),
-        Err(e) => expand_or_refuse_non_dir(
+        Err(e) => classify_open_failure(
             current_fd, component, e, profile, pending, hops, max_hops, true,
         ),
     }
 }
 
+/// Classify a failed no-follow open (other than `ENOENT`) of `component` by a
+/// no-follow stat of the entry.
+///
+/// A symlink is expanded (or refused) only when the errno is one the no-follow
+/// guard produces (`ELOOP`, `ENOTDIR`, `EMLINK`); any other errno on a link is
+/// not proof that guard fired. A special file, or an object of the wrong type
+/// for the position, is refused by type. Otherwise the open errno is mapped,
+/// which yields `io_error` when nothing above explains it.
 #[allow(clippy::too_many_arguments)]
-fn expand_or_refuse_non_dir(
+fn classify_open_failure(
     current_fd: &OwnedFd,
     component: &str,
     open_err: Errno,
@@ -671,62 +813,61 @@ fn expand_or_refuse_non_dir(
     max_hops: u8,
     require_directory: bool,
 ) -> Result<()> {
-    if matches!(open_err, Errno::LOOP | Errno::NOTDIR | Errno::MLINK) {
-        match fs::statat(current_fd, component, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => match FileType::from_raw_mode(st.st_mode) {
-                FileType::Symlink => {
-                    if profile == Profile::NoLinks {
-                        return Err(Error::policy_denied(
-                            PolicyReason::LinkRefused,
-                            "symbolic link refused under no-links/v0",
-                        ));
-                    }
-                    if *hops >= max_hops {
-                        return Err(Error::policy_denied(
-                            PolicyReason::HopLimit,
-                            "symlink hop limit exceeded",
-                        ));
-                    }
-                    *hops += 1;
-                    let raw_target =
-                        fs::readlinkat(current_fd, component, Vec::new()).map_err(map_errno)?;
-                    let target_str = std::str::from_utf8(raw_target.to_bytes()).map_err(|_| {
-                        Error::new(ErrorKind::InvalidName, "non-UTF-8 symlink target")
-                    })?;
-                    let target_parts = admitted_components(target_str, profile, true)?;
-                    for part in target_parts.into_iter().rev() {
-                        pending.push_front(part.to_owned());
-                    }
-                    return Ok(());
-                }
-                FileType::Fifo
-                | FileType::Socket
-                | FileType::CharacterDevice
-                | FileType::BlockDevice => {
+    let link_guard_errno = matches!(open_err, Errno::LOOP | Errno::NOTDIR | Errno::MLINK);
+    match fs::statat(current_fd, component, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => match FileType::from_raw_mode(st.st_mode) {
+            FileType::Symlink if link_guard_errno => {
+                if profile == Profile::NoLinks {
                     return Err(Error::policy_denied(
-                        PolicyReason::SpecialFile,
-                        "special file refused",
+                        PolicyReason::LinkRefused,
+                        "symbolic link refused under no-links/v0",
                     ));
                 }
-                FileType::RegularFile => {
-                    return Err(Error::new(
-                        ErrorKind::WrongType,
-                        "expected directory, found regular file",
+                if *hops >= max_hops {
+                    return Err(Error::policy_denied(
+                        PolicyReason::HopLimit,
+                        "symlink hop limit exceeded",
                     ));
                 }
-                FileType::Directory if !require_directory => {
-                    return Err(Error::new(
-                        ErrorKind::WrongType,
-                        "expected regular file, found directory",
-                    ));
+                *hops += 1;
+                let raw_target =
+                    fs::readlinkat(current_fd, component, Vec::new()).map_err(map_errno)?;
+                let target_str = std::str::from_utf8(raw_target.to_bytes())
+                    .map_err(|_| Error::new(ErrorKind::InvalidName, "non-UTF-8 symlink target"))?;
+                let target_parts = admitted_components(target_str, profile, true)?;
+                for part in target_parts.into_iter().rev() {
+                    pending.push_front(part.to_owned());
                 }
-                _ => {}
-            },
-            Err(Errno::NOENT) => {
-                return Err(Error::new(ErrorKind::NotFound, "component not found"));
+                return Ok(());
             }
-            Err(other) => return Err(map_errno(other)),
+            FileType::Fifo
+            | FileType::Socket
+            | FileType::CharacterDevice
+            | FileType::BlockDevice => {
+                return Err(Error::policy_denied(
+                    PolicyReason::SpecialFile,
+                    "special file refused",
+                ));
+            }
+            FileType::RegularFile if require_directory => {
+                return Err(Error::new(
+                    ErrorKind::WrongType,
+                    "expected directory, found regular file",
+                ));
+            }
+            FileType::Directory if !require_directory => {
+                return Err(Error::new(
+                    ErrorKind::WrongType,
+                    "expected regular file, found directory",
+                ));
+            }
+            _ => {}
+        },
+        Err(Errno::NOENT) if link_guard_errno => {
+            return Err(Error::new(ErrorKind::NotFound, "component not found"));
         }
+        Err(other) if link_guard_errno => return Err(map_errno(other)),
+        Err(_) => {}
     }
     Err(map_errno(open_err))
 }
@@ -734,9 +875,28 @@ fn expand_or_refuse_non_dir(
 #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
 fn stat_object_id(st: &fs::Stat) -> ObjectId {
     ObjectId::Unix {
-        device: st.st_dev as u64,
+        device: stat_device(st),
         inode: st.st_ino as u64,
     }
+}
+
+/// Darwin `st_dev` is a signed 32-bit `dev_t`; widen it unsigned so a high-bit
+/// device number is not sign-extended into the 64-bit identity.
+#[cfg(target_vendor = "apple")]
+fn stat_device(st: &fs::Stat) -> u64 {
+    widen_darwin_dev(st.st_dev)
+}
+
+#[cfg(target_vendor = "apple")]
+#[allow(clippy::cast_sign_loss)]
+const fn widen_darwin_dev(raw: i32) -> u64 {
+    raw as u32 as u64
+}
+
+#[cfg(not(target_vendor = "apple"))]
+#[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+fn stat_device(st: &fs::Stat) -> u64 {
+    st.st_dev as u64
 }
 
 fn sanitize_root_path(path: &Path) -> Result<&OsStr> {
@@ -799,6 +959,8 @@ fn map_errno(err: Errno) -> Error {
     }
 }
 
+/// Mount id of the held root, used only to decide whether `no_xdev` is
+/// available. `None` makes every `no_xdev` request `unsupported_capability`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn query_fd_mount_id(fd: &OwnedFd) -> Option<u64> {
     use rustix::fs::{statx, StatxFlags};
@@ -812,28 +974,70 @@ fn query_fd_mount_id(_fd: &OwnedFd) -> Option<u64> {
     None
 }
 
+/// Compare a statx result's mount id with the held root's (`no_xdev`).
+///
+/// Fails closed: a result without `STATX_MNT_ID` is `io_error`, never a pass.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn check_child_mount_id(parent_fd: &OwnedFd, name: &str, want_mnt: u64) -> Result<()> {
-    use rustix::fs::{statx, StatxFlags};
-    if let Ok(s) = statx(
-        parent_fd,
-        name,
-        AtFlags::SYMLINK_NOFOLLOW,
-        StatxFlags::MNT_ID,
-    ) {
-        if (s.stx_mask & StatxFlags::MNT_ID.bits() != 0) && s.stx_mnt_id != want_mnt {
-            return Err(Error::policy_denied(
-                PolicyReason::CrossDevice,
-                "crossed mount boundary under no_xdev",
-            ));
-        }
+fn compare_mount_id(stx: &rustix::fs::Statx, want_mnt: u64) -> Result<()> {
+    use rustix::fs::StatxFlags;
+    if stx.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+        return Err(Error::new(
+            ErrorKind::Io,
+            "mount id unavailable under no_xdev",
+        ));
+    }
+    if stx.stx_mnt_id != want_mnt {
+        return Err(Error::policy_denied(
+            PolicyReason::CrossDevice,
+            "crossed mount boundary under no_xdev",
+        ));
     }
     Ok(())
 }
 
+/// Post-open `no_xdev` check on an opened handle. Any statx failure is `io_error`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn check_fd_mount_id(fd: &OwnedFd, want_mnt: u64) -> Result<()> {
+    use rustix::fs::{statx, StatxFlags};
+    let stx = statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
+        .map_err(|_| Error::new(ErrorKind::Io, "mount id query failed under no_xdev"))?;
+    compare_mount_id(&stx, want_mnt)
+}
+
+/// Pre-open `no_xdev` check on a child entry. An absent entry is `not_found`;
+/// any other statx failure is `io_error`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn check_child_mount_id(parent_fd: &OwnedFd, name: &str, want_mnt: u64) -> Result<()> {
+    use rustix::fs::{statx, StatxFlags};
+    let stx = statx(
+        parent_fd,
+        name,
+        AtFlags::SYMLINK_NOFOLLOW,
+        StatxFlags::MNT_ID,
+    )
+    .map_err(|e| match e {
+        Errno::NOENT => Error::new(ErrorKind::NotFound, "component not found"),
+        _ => Error::new(ErrorKind::Io, "mount id query failed under no_xdev"),
+    })?;
+    compare_mount_id(&stx, want_mnt)
+}
+
+// Without a mount-id mechanism the root reports no mount id, so `no_xdev` is
+// refused before any walk; if a mount id were ever required here, fail closed.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn check_fd_mount_id(_fd: &OwnedFd, _want_mnt: u64) -> Result<()> {
+    Err(Error::new(
+        ErrorKind::Io,
+        "mount id unavailable under no_xdev",
+    ))
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn check_child_mount_id(_parent_fd: &OwnedFd, _name: &str, _want_mnt: u64) -> Result<()> {
-    Ok(())
+    Err(Error::new(
+        ErrorKind::Io,
+        "mount id unavailable under no_xdev",
+    ))
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -874,4 +1078,208 @@ fn detect_filesystem_name(fd: &OwnedFd) -> String {
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
 fn detect_filesystem_name(_fd: &OwnedFd) -> String {
     "unix".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fault;
+    use crate::{
+        AdversaryLevel, ErrorKind, Operation, PolicyReason, Profile, RequestCapabilities, Root,
+        RootOptions,
+    };
+    use rustix::io::Errno;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Short temp root: Unix socket paths are limited to ~104 bytes on macOS.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(1);
+            let dir = std::env::temp_dir().join(format!(
+                "fsp-u-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn socket_leaf_and_intermediate_are_special_file() {
+        let s = Scratch::new();
+        let _listener = std::os::unix::net::UnixListener::bind(s.0.join("sock")).unwrap();
+        let root = Root::open(&s.0).unwrap();
+
+        let leaf = root
+            .open_read(Profile::Containment, "sock", 16)
+            .unwrap_err();
+        assert_eq!(leaf.kind(), ErrorKind::PolicyDenied);
+        assert_eq!(leaf.reason(), Some(PolicyReason::SpecialFile));
+
+        let mid = root
+            .open_read(Profile::Containment, "sock/x", 16)
+            .unwrap_err();
+        assert_eq!(mid.kind(), ErrorKind::PolicyDenied);
+        assert_eq!(mid.reason(), Some(PolicyReason::SpecialFile));
+    }
+
+    #[test]
+    fn root_path_validation_precedes_capability_selection() {
+        let no_xdev = RootOptions {
+            capabilities: RequestCapabilities {
+                no_xdev: true,
+                adversary: AdversaryLevel::StableTree,
+            },
+            expected_identity: None,
+        };
+        for bad in ["", "a/..", "a/.", ".."] {
+            let err = Root::open_with(bad, &no_xdev).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidName, "{bad:?}");
+        }
+        let s = Scratch::new();
+        let err = Root::open_with(&s.0, &no_xdev).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnsupportedCapability);
+    }
+
+    #[test]
+    fn create_post_fstat_failure_is_unknown_mutation_outcome() {
+        let s = Scratch::new();
+        let root = Root::open(&s.0).unwrap();
+        fault::arm(fault::CreateFault::PostCreateFstat);
+        let err = root
+            .create_exclusive(Profile::Containment, "f")
+            .unwrap_err();
+        fault::disarm();
+        assert_eq!(err.kind(), ErrorKind::UnknownMutationOutcome);
+        assert!(s.0.join("f").exists());
+    }
+
+    #[test]
+    fn create_nondefinite_errno_after_create_is_unknown_mutation_outcome() {
+        let s = Scratch::new();
+        let root = Root::open(&s.0).unwrap();
+        for (i, errno) in [Errno::IO, Errno::INTR, Errno::TIMEDOUT, Errno::STALE]
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("f{i}");
+            fault::arm(fault::CreateFault::ErrnoAfterCreate(errno));
+            let err = root
+                .create_exclusive(Profile::Containment, &name)
+                .unwrap_err();
+            fault::disarm();
+            assert_eq!(err.kind(), ErrorKind::UnknownMutationOutcome, "{errno:?}");
+            assert!(s.0.join(&name).exists());
+        }
+    }
+
+    #[test]
+    fn create_nondefinite_errno_without_create_is_io_error() {
+        let s = Scratch::new();
+        let root = Root::open(&s.0).unwrap();
+        fault::arm(fault::CreateFault::ErrnoWithoutCreate(Errno::IO));
+        let err = root
+            .create_exclusive(Profile::Containment, "f")
+            .unwrap_err();
+        fault::disarm();
+        assert_eq!(err.kind(), ErrorKind::Io);
+        assert!(!s.0.join("f").exists());
+    }
+
+    #[test]
+    fn create_definite_errno_keeps_its_category() {
+        let s = Scratch::new();
+        let root = Root::open(&s.0).unwrap();
+        // Definite errnos are not re-inspected even if the entry is present.
+        for (errno, want) in [
+            (Errno::EXIST, ErrorKind::AlreadyExists),
+            (Errno::NOSPC, ErrorKind::Io),
+            (Errno::ACCESS, ErrorKind::Io),
+            (Errno::NOENT, ErrorKind::NotFound),
+        ] {
+            let name = format!("d{}", errno.raw_os_error());
+            fault::arm(fault::CreateFault::ErrnoAfterCreate(errno));
+            let err = root
+                .create_exclusive(Profile::Containment, &name)
+                .unwrap_err();
+            fault::disarm();
+            assert_eq!(err.kind(), want, "{errno:?}");
+        }
+    }
+
+    #[test]
+    fn capability_cells_name_the_issued_flags() {
+        let s = Scratch::new();
+        let root = Root::open(&s.0).unwrap();
+        let caps = root.capabilities();
+        let mech = |op: Operation| {
+            caps.cells
+                .iter()
+                .find(|c| c.operation == op)
+                .unwrap()
+                .kernel_mechanism
+                .clone()
+        };
+        assert!(mech(Operation::OpenRoot).contains("O_NOCTTY"));
+        let read = mech(Operation::OpenRead);
+        assert!(read.contains("O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC"));
+        if cfg!(target_os = "linux") {
+            assert!(read.contains("O_PATH|O_DIRECTORY|O_NOFOLLOW"));
+        }
+        if cfg!(target_vendor = "apple") {
+            assert!(read.contains("O_EXEC|O_DIRECTORY|O_NOFOLLOW"));
+        }
+        assert!(mech(Operation::CreateExclusive).contains("O_CREAT|O_EXCL|O_NOFOLLOW"));
+        for cell in &caps.cells {
+            assert!(!cell.kernel_mechanism.is_empty() && cell.kernel_mechanism.len() <= 256);
+        }
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn darwin_device_widens_unsigned() {
+        assert_eq!(super::widen_darwin_dev(-1), 0xFFFF_FFFF);
+        assert_eq!(super::widen_darwin_dev(i32::MIN), 0x8000_0000);
+        assert_eq!(super::widen_darwin_dev(0x0100_0004), 0x0100_0004);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn mount_id_checks_fail_closed() {
+        let s = Scratch::new();
+        let fd = rustix::fs::open(
+            &s.0,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
+            rustix::fs::Mode::empty(),
+        )
+        .unwrap();
+        let Some(mnt) = super::query_fd_mount_id(&fd) else {
+            return;
+        };
+        assert!(super::check_fd_mount_id(&fd, mnt).is_ok());
+        let cross = super::check_fd_mount_id(&fd, mnt.wrapping_add(1)).unwrap_err();
+        assert_eq!(cross.reason(), Some(PolicyReason::CrossDevice));
+        let missing = super::check_child_mount_id(&fd, "absent", mnt).unwrap_err();
+        assert_eq!(missing.kind(), ErrorKind::NotFound);
+        // A statx result without STATX_MNT_ID never passes.
+        let mut stx = rustix::fs::statx(
+            &fd,
+            "",
+            rustix::fs::AtFlags::EMPTY_PATH,
+            rustix::fs::StatxFlags::MNT_ID,
+        )
+        .unwrap();
+        stx.stx_mask &= !rustix::fs::StatxFlags::MNT_ID.bits();
+        let err = super::compare_mount_id(&stx, mnt).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io);
+    }
 }

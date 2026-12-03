@@ -18,6 +18,9 @@ pub const MAX_SYMLINK_HOPS: u8 = 40;
 /// Maximum configurable `read_dir` entry bound (`0..=65536`).
 pub const MAX_READ_DIR_ENTRIES: usize = 65_536;
 
+/// Maximum configurable `open_read` byte bound (`0..=2^53-1`, the schema maximum).
+pub const MAX_READ_BYTES: u64 = 9_007_199_254_740_991;
+
 /// Returns `true` if `value` begins with `/`, `\`, or an ASCII drive prefix `X:`.
 pub fn is_rooted_spelling(value: &str) -> bool {
     let bytes = value.as_bytes();
