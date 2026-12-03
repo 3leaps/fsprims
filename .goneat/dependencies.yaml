@@ -1,0 +1,49 @@
+# goneat Dependencies Policy Configuration
+# fsprims - typed filesystem operations relative to a held root
+#
+# goneat supplies Rust and Go cooling metadata; it is not a required CI gate
+# here. deny.toml is the Rust license/source gate and scripts/deps-check.sh
+# the leaf guard. goneat license results cover Go modules only; npm packages
+# are outside goneat's analyzers.
+version: v1
+# License compliance policy (Go modules; Rust licenses are gated by deny.toml)
+# Mirrors deny.toml. ISC is deny.toml's binding-only libloading exception;
+# BSD-3-Clause covers golang.org/x/sys, the one Go module deps-check allows.
+licenses:
+  forbidden:
+    - GPL-2.0
+    - GPL-3.0
+    - AGPL-3.0
+    - LGPL-2.1
+    - LGPL-3.0
+  allowed:
+    - MIT
+    - Apache-2.0
+    - Apache-2.0 WITH LLVM-exception
+    - Unicode-3.0
+    - ISC
+    - BSD-3-Clause
+# Supply chain security (cooling policy)
+# Do not set min_downloads_recent: crates.io "recent" is per-version
+# lifetime downloads and footguns a fresh version of a popular crate.
+# fsprims is a leaf prim with no internal dependencies, so no exceptions.
+cooling:
+  enabled: true
+  min_age_days: 7
+  min_downloads: 100
+  alert_only: false
+  grace_period_days: 3
+# Policy engine configuration
+policy_engine:
+  type: embedded
+# Language-specific settings
+languages:
+  - language: rust
+    paths:
+      - Cargo.toml
+      - crates/fsprims-core/Cargo.toml
+      - crates/fsprims-root/Cargo.toml
+      - bindings/typescript/fsprims/native/Cargo.toml
+  - language: go
+    paths:
+      - go.mod
