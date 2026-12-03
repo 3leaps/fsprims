@@ -59,6 +59,18 @@ pub(crate) fn select_profile(profile: Profile, enabled: &[Profile]) -> Result<()
     }
 }
 
+/// Shape validation for `max_entries` (`0..=MAX_READ_DIR_ENTRIES`), before any resolution.
+pub(crate) fn validate_entry_bound(max_entries: usize) -> Result<()> {
+    if max_entries <= MAX_READ_DIR_ENTRIES {
+        Ok(())
+    } else {
+        Err(Error::new(
+            ErrorKind::InvalidName,
+            "max_entries must be between 0 and 65536",
+        ))
+    }
+}
+
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn next_generation() -> u64 {
@@ -619,5 +631,24 @@ mod tests {
         assert_eq!(dotdot.kind(), ErrorKind::InvalidName);
         let empty = root.read_dir(Profile::NoLinks, "", 16).unwrap_err();
         assert_eq!(empty.kind(), ErrorKind::InvalidName);
+    }
+
+    #[test]
+    fn read_dir_refuses_entry_bound_above_maximum() {
+        let ws = TempWorkspace::new("entry-bound");
+        fs::create_dir_all(ws.root.join("a")).unwrap();
+        let root = Root::open(&ws.root).unwrap();
+        let err = root
+            .read_dir(Profile::Containment, "missing", MAX_READ_DIR_ENTRIES + 1)
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidName);
+        let err = root
+            .read_dir(Profile::Containment, "missing", usize::MAX)
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidName);
+        assert!(root
+            .read_dir(Profile::Containment, "a", MAX_READ_DIR_ENTRIES)
+            .unwrap()
+            .is_empty());
     }
 }

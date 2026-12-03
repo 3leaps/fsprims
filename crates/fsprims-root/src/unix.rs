@@ -286,7 +286,11 @@ impl OsRoot {
                 check_child_mount_id(current_fd, &component, want_mnt)?;
             }
 
-            let leaf_flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let leaf_flags = OFlags::RDONLY
+                | OFlags::NOFOLLOW
+                | OFlags::NONBLOCK
+                | OFlags::NOCTTY
+                | OFlags::CLOEXEC;
             match fs::openat(current_fd, &component, leaf_flags, Mode::empty()) {
                 Ok(fd) => {
                     if let Some(want_mnt) = required_mnt_id {
@@ -447,6 +451,7 @@ impl OsRoot {
     ) -> Result<Vec<DirEntry>> {
         let components = admitted_components(name, profile, false)?;
         validate_hop_budget(opts.max_symlink_hops)?;
+        crate::validate_entry_bound(opts.max_entries)?;
         let required_mnt_id =
             self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
 

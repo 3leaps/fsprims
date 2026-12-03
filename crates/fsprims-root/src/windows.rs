@@ -396,6 +396,7 @@ impl OsRoot {
     ) -> Result<Vec<DirEntry>> {
         let components = admitted_components(name, profile, false)?;
         validate_hop_budget(opts.max_symlink_hops)?;
+        crate::validate_entry_bound(opts.max_entries)?;
         self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
 
         let root_dup = self
