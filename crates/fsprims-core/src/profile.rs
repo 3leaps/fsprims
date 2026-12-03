@@ -16,7 +16,8 @@ pub enum Profile {
     /// held root.
     Containment,
     /// `no-links/v0`: no symbolic link or Windows reparse point is followed on
-    /// any traversed component, including the last.
+    /// any traversed component, including the last. Defined by the contract;
+    /// `fsprims-root` 0.1 refuses it with `unsupported_capability`.
     NoLinks,
 }
 

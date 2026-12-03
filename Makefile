@@ -40,7 +40,7 @@ test: test-rust test-go ## Run all tests
 test-rust: ## Rust tests (the operating tree)
 	cargo test --workspace --locked
 
-test-go: ## Go tests (planned tree; builds the scaffold)
+test-go: ## Go tests (planned tree; importable preview)
 	CGO_ENABLED=0 GOWORK=off go test ./...
 
 go-check: ## Go tree builds and vets with cgo disabled

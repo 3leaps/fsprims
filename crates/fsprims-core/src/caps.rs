@@ -88,7 +88,7 @@ impl ObservationPoint {
     }
 }
 
-/// One qualified cell in a [`CapabilityReport`].
+/// One qualified cell in a [`Capabilities`] report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityCell {
     /// Operating system (`"linux"`, `"darwin"`, `"windows"`, `"other"`).

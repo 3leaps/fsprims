@@ -20,6 +20,12 @@ is claimed beyond what the conformance evidence qualifies.
 | `containment/v0` | Links and `..` may be followed only while every visited directory object and every link target stays within the held root. Leaving and re-entering the root is an escape. |
 | `no-links/v0` | True no-follow: no symbolic link or Windows reparse point is followed on any traversed component, including directories and the final component. |
 
+This release enforces `containment/v0` only. A request under `no-links/v0`
+fails with `unsupported_capability` after name validation and before any
+resolution or mutation, in every tree. Capability reports list only the
+enforced profile (`SUPPORTED_PROFILES` in Rust, `SupportedProfiles()` in Go,
+`supportedProfileIds()` in TypeScript).
+
 ## Operations (`filesystem-access/v0`)
 
 - `open_root`: acquire a held directory handle, refusing a root-leaf symlink, reparse point, or special file;
@@ -33,16 +39,46 @@ operation families and are not built.
 
 ## Status
 
-**Profile B (`v0.1.0`).** Parallel Rust and pure-Go implementations plus
-TypeScript (`napi-rs`) bindings graded against the pinned
-`contract/crucible/schemas/filesystem-access/v0/cases.json` conformance corpus.
+**`v0.1.0`, Profile B, `bootstrapping`.** Rust is the operating tree;
+TypeScript is shipped from it; Go is a planned tree with an importable preview.
 
 | Surface | Package | Status |
 | ------- | ------- | ------ |
-| Rust | `fsprims-core`, `fsprims-root` (crates.io) | shipped (`0.1.0`) |
-| Go | `github.com/3leaps/fsprims/root` | shipped (`0.1.0`, pure Go, `CGO_ENABLED=0`, standard library only) |
-| TypeScript | `@3leaps/fsprims` (npm) | shipped (`0.1.0`, Node-API addon via napi-rs, qualified on Node, Bun, and Deno) |
+| Rust | `fsprims-core`, `fsprims-root` (crates.io) | shipped: `containment/v0` |
+| TypeScript | `@3leaps/fsprims` (npm) | shipped: Node-API addon built from the Rust tree (napi-rs) |
+| Go | `github.com/3leaps/fsprims/root` | planned: importable preview (pure Go, `CGO_ENABLED=0`, standard library only) |
 | Python | `fsprims` (PyPI) | planned (PyO3/maturin, from the Rust tree) |
+
+### Graded cells
+
+CI runs the conformance claim ([conformance/](conformance/README.md)) in these
+cells, and nothing is claimed outside them:
+
+| Cell | Rust | TypeScript (Node, Bun, Deno) | Go preview |
+| ---- | ---- | ---------------------------- | ---------- |
+| Linux x86_64 (glibc) | graded | graded (Node 20 and 22) | graded |
+| Linux arm64 (glibc) | graded | graded | graded |
+| macOS arm64 | graded | graded | graded |
+| Windows x86_64 | graded | graded | graded |
+
+The TypeScript package ships prebuilt addons for exactly these four targets.
+
+**Go preview.** The Go module is importable from the `v0.1.0` tag, but it
+carries no compatibility promise until the repository reaches `locked`.
+Containment is graded in Go only in the cells above; it is not verified in Go
+on any other OS or architecture and must not be relied on there. `no-links/v0`
+is refused with `unsupported_capability`.
+
+**Not claimed:** `no-links/v0`; the `concurrent_rename_resistant` adversary
+(every cell is `stable_tree`); `no_xdev` outside Linux; network, FUSE, or other
+remote filesystems; Linux musl and Windows arm64.
+
+### Contract
+
+fsprims implements `filesystem-access/v0`, pinned to `3leaps/crucible`
+`v0.2.11` (schema tree `afb63003f5016e0aa9d57c7c1085d26494c8f005`; see
+[contract/PIN.md](contract/PIN.md)). The contract is experimental upstream,
+and fsprims 0.x may change with it.
 
 `VERSION` is the single source of truth for the version.
 fsprims is a leaf: it depends on no other prim (`scripts/deps-check.sh`).
@@ -55,14 +91,14 @@ fsprims is a leaf: it depends on no other prim (`scripts/deps-check.sh`).
 | `crates/fsprims-root` | Held root and per-OS backends (`rustix` on Unix, `windows-sys` `NtCreateFile` on Windows) |
 | `root/` | Pure-Go twin (`github.com/3leaps/fsprims/root`, `CGO_ENABLED=0`) |
 | `bindings/typescript/fsprims` | `@3leaps/fsprims` Node-API binding |
-| `conformance/` | Conformance runner documentation and negative-control specifications |
+| `conformance/` | The conformance claim (`claims.json`), fsprims-authored vectors (`vectors.json`), and runner documentation |
 | `contract/` | Pinned `crucible v0.2.11` `filesystem-access/v0` contract, schemas, and oracle |
 | `docs/decisions/` | Design decision records (`DDR-0001`) |
 
 ## Development
 
 ```sh
-make check   # fmt, clippy, Rust & Go tests, contract-check, contract-oracle, deps-check, cargo-deny, version-check
+make check   # fmt, clippy, Rust & Go tests, contract-check, contract-oracle, claims-check, deps-check, cargo-deny, version-check
 make help    # every target
 ```
 
