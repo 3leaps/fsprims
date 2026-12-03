@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Package root provides typed local filesystem operations relative to a held
-// root under the filesystem-access/v0 contract (containment/v0 and no-links/v0).
+// root under the filesystem-access/v0 contract. This release enforces the
+// containment/v0 profile only; see SupportedProfiles.
 package root
 
 import (
@@ -22,8 +23,36 @@ const (
 	// every visited directory object and link target stays within the held root.
 	ProfileContainment Profile = "containment/v0"
 	// ProfileNoLinks refuses symbolic links and reparse points on every component.
+	// The contract defines it; this release does not enforce it, and a request
+	// under it fails with ErrUnsupportedCapability.
 	ProfileNoLinks Profile = "no-links/v0"
 )
+
+// supportedProfiles lists the profiles this release enforces.
+var supportedProfiles = []Profile{ProfileContainment}
+
+// SupportedProfiles returns the profiles this release enforces, as a new slice.
+//
+// filesystem-access/v0 defines both ProfileContainment and ProfileNoLinks. This
+// release enforces containment/v0 only: OpenRead, CreateExclusive and ReadDir
+// (and their With variants) requested under any other profile, including
+// no-links/v0 and any unrecognized profile string, fail with
+// ErrUnsupportedCapability after name validation and before any resolution or
+// mutation.
+func SupportedProfiles() []Profile {
+	return append([]Profile(nil), supportedProfiles...)
+}
+
+// selectProfile is capability selection for the requested profile (F5/F7): a
+// profile outside enabled is refused before acting. No silent downgrade.
+func selectProfile(profile Profile, enabled []Profile) *Error {
+	for _, p := range enabled {
+		if p == profile {
+			return nil
+		}
+	}
+	return newError(ErrUnsupportedCapability, "requested profile is not supported by this release")
+}
 
 // Operation identifies a filesystem-access/v0 operation.
 type Operation string
@@ -445,7 +474,10 @@ func closeStack(stack []dirFrame) {
 	}
 }
 
-func checkCaps(caps RequestCapabilities) *Error {
+func checkCaps(profile Profile, enabled []Profile, caps RequestCapabilities) *Error {
+	if err := selectProfile(profile, enabled); err != nil {
+		return err
+	}
 	if caps.NoXdev || caps.Adversary == AdversaryConcurrentRenameResistant {
 		return newError(ErrUnsupportedCapability, "requested capability is unsupported")
 	}
@@ -554,7 +586,12 @@ func (r *Root) OpenRead(profile Profile, name string, maxBytes uint64) ([]byte, 
 }
 
 // OpenReadWith resolves name under profile with explicit ReadOptions, returning the bytes and HeldFile.
+// A profile outside SupportedProfiles fails with ErrUnsupportedCapability.
 func (r *Root) OpenReadWith(profile Profile, name string, opts ReadOptions) ([]byte, *HeldFile, *Error) {
+	return r.openReadWith(profile, name, opts, supportedProfiles)
+}
+
+func (r *Root) openReadWith(profile Profile, name string, opts ReadOptions, enabled []Profile) ([]byte, *HeldFile, *Error) {
 	components, admErr := AdmittedComponents(name, profile, false)
 	if admErr != nil {
 		return nil, nil, admErr
@@ -563,7 +600,7 @@ func (r *Root) OpenReadWith(profile Profile, name string, opts ReadOptions) ([]b
 	if hopErr != nil {
 		return nil, nil, hopErr
 	}
-	if capErr := checkCaps(opts.Capabilities); capErr != nil {
+	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
 		return nil, nil, capErr
 	}
 
@@ -671,7 +708,12 @@ func (r *Root) CreateExclusive(profile Profile, name string) (*HeldFile, *Error)
 }
 
 // CreateExclusiveWith resolves the parent of name with explicit CreateOptions and creates a new regular file exclusively.
+// A profile outside SupportedProfiles fails with ErrUnsupportedCapability before any mutation.
 func (r *Root) CreateExclusiveWith(profile Profile, name string, opts CreateOptions) (*HeldFile, *Error) {
+	return r.createExclusiveWith(profile, name, opts, supportedProfiles)
+}
+
+func (r *Root) createExclusiveWith(profile Profile, name string, opts CreateOptions, enabled []Profile) (*HeldFile, *Error) {
 	components, admErr := AdmittedComponents(name, profile, false)
 	if admErr != nil {
 		return nil, admErr
@@ -680,7 +722,7 @@ func (r *Root) CreateExclusiveWith(profile Profile, name string, opts CreateOpti
 	if hopErr != nil {
 		return nil, hopErr
 	}
-	if capErr := checkCaps(opts.Capabilities); capErr != nil {
+	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
 		return nil, capErr
 	}
 
@@ -740,7 +782,12 @@ func (r *Root) ReadDir(profile Profile, name string, maxEntries int) ([]DirEntry
 }
 
 // ReadDirWith resolves name under profile with explicit ReadDirOptions.
+// A profile outside SupportedProfiles fails with ErrUnsupportedCapability.
 func (r *Root) ReadDirWith(profile Profile, name string, opts ReadDirOptions) ([]DirEntry, *Error) {
+	return r.readDirWith(profile, name, opts, supportedProfiles)
+}
+
+func (r *Root) readDirWith(profile Profile, name string, opts ReadDirOptions, enabled []Profile) ([]DirEntry, *Error) {
 	components, admErr := AdmittedComponents(name, profile, false)
 	if admErr != nil {
 		return nil, admErr
@@ -749,7 +796,7 @@ func (r *Root) ReadDirWith(profile Profile, name string, opts ReadDirOptions) ([
 	if hopErr != nil {
 		return nil, hopErr
 	}
-	if capErr := checkCaps(opts.Capabilities); capErr != nil {
+	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
 		return nil, capErr
 	}
 

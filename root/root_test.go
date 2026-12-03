@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -576,7 +577,10 @@ func materializeNode(t *testing.T, baseDir string, n recipeNode) {
 	}
 }
 
-func runNativeCase(t *testing.T, c corpusCase) evalOutcome {
+// runNativeCase materializes c and runs it against root.Root. A nil enabled
+// grades the exported API (which enforces root.SupportedProfiles); a non-nil
+// enabled drives the unexported implementations with that profile set.
+func runNativeCase(t *testing.T, c corpusCase, enabled []root.Profile) evalOutcome {
 	t.Helper()
 	work := t.TempDir()
 	rootDir := filepath.Join(work, "root")
@@ -671,7 +675,9 @@ func runNativeCase(t *testing.T, c corpusCase) evalOutcome {
 				if i > 0 && !reflect.DeepEqual(h.Object, firstObj) {
 					targetName = "__alt_object__"
 				}
-				_, hf, oerr := r.OpenReadWith(root.Profile(c.Profile), targetName, root.ReadOptions{MaxBytes: root.DefaultMaxBytes})
+				// Handle acquisition is setup, not the graded operation: stat and
+				// same_object take no profile, so acquire under the supported profile.
+				_, hf, oerr := r.OpenReadWith(root.ProfileContainment, targetName, root.ReadOptions{MaxBytes: root.DefaultMaxBytes})
 				if oerr != nil {
 					t.Fatalf("open held handle for %s: %v", h.Handle, oerr)
 				}
@@ -729,6 +735,62 @@ func runNativeCase(t *testing.T, c corpusCase) evalOutcome {
 		return evalOutcome{Outcome: "accepted", SameObject: &same}
 	}
 
+	before := snapshotTree(t, work)
+	actual := runNativePathOp(t, c, r, rootDir, enabled)
+	if actual.Outcome == "refused" && actual.Category != string(root.ErrUnknownMutationOutcome) {
+		if after := snapshotTree(t, work); !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s: refusal mutated the materialized tree:\nbefore %v\nafter  %v", c.ID, before, after)
+		}
+	}
+	return actual
+}
+
+type snapshotNode struct {
+	Kind   string
+	Length int64
+}
+
+// snapshotTree records every node under dir as relative path -> (kind, byte
+// length), without following links.
+func snapshotTree(t *testing.T, dir string) map[string]snapshotNode {
+	t.Helper()
+	out := make(map[string]snapshotNode)
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == dir {
+			return nil
+		}
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		node := snapshotNode{Kind: "other"}
+		switch mode := fi.Mode(); {
+		case mode&os.ModeSymlink != 0:
+			node.Kind = "symlink"
+		case mode.IsDir():
+			node.Kind = "directory"
+		case mode.IsRegular():
+			node.Kind = "regular_file"
+			node.Length = fi.Size()
+		}
+		out[filepath.ToSlash(rel)] = node
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot materialized tree: %v", err)
+	}
+	return out
+}
+
+func runNativePathOp(t *testing.T, c corpusCase, r *root.Root, rootDir string, enabled []root.Profile) evalOutcome {
+	t.Helper()
 	var reqCaps root.RequestCapabilities
 	if c.Request != nil {
 		reqCaps = root.RequestCapabilities{
@@ -748,11 +810,21 @@ func runNativeCase(t *testing.T, c corpusCase) evalOutcome {
 		if c.MaxBytes != nil {
 			maxBytes = *c.MaxBytes
 		}
-		data, hf, err := r.OpenReadWith(prof, c.Name, root.ReadOptions{
+		opts := root.ReadOptions{
 			MaxBytes:       maxBytes,
 			MaxSymlinkHops: maxHops,
 			Capabilities:   reqCaps,
-		})
+		}
+		var (
+			data []byte
+			hf   *root.HeldFile
+			err  *root.Error
+		)
+		if enabled == nil {
+			data, hf, err = r.OpenReadWith(prof, c.Name, opts)
+		} else {
+			data, hf, err = root.OpenReadWithEnabled(r, prof, c.Name, opts, enabled)
+		}
 		if err != nil {
 			return outcomeFromError(err)
 		}
@@ -761,10 +833,19 @@ func runNativeCase(t *testing.T, c corpusCase) evalOutcome {
 		return evalOutcome{Outcome: "accepted", ByteLength: &n}
 
 	case root.OpCreateExclusive:
-		hf, err := r.CreateExclusiveWith(prof, c.Name, root.CreateOptions{
+		opts := root.CreateOptions{
 			MaxSymlinkHops: maxHops,
 			Capabilities:   reqCaps,
-		})
+		}
+		var (
+			hf  *root.HeldFile
+			err *root.Error
+		)
+		if enabled == nil {
+			hf, err = r.CreateExclusiveWith(prof, c.Name, opts)
+		} else {
+			hf, err = root.CreateExclusiveWithEnabled(r, prof, c.Name, opts, enabled)
+		}
 		if err != nil {
 			for _, preserved := range c.Expected.PreservesNodes {
 				p := filepath.Join(rootDir, filepath.FromSlash(preserved))
@@ -782,11 +863,20 @@ func runNativeCase(t *testing.T, c corpusCase) evalOutcome {
 		if c.MaxEntries != nil {
 			maxEntries = *c.MaxEntries
 		}
-		entries, err := r.ReadDirWith(prof, c.Name, root.ReadDirOptions{
+		opts := root.ReadDirOptions{
 			MaxEntries:     maxEntries,
 			MaxSymlinkHops: maxHops,
 			Capabilities:   reqCaps,
-		})
+		}
+		var (
+			entries []root.DirEntry
+			err     *root.Error
+		)
+		if enabled == nil {
+			entries, err = r.ReadDirWith(prof, c.Name, opts)
+		} else {
+			entries, err = root.ReadDirWithEnabled(r, prof, c.Name, opts, enabled)
+		}
 		if err != nil {
 			return outcomeFromError(err)
 		}
@@ -802,26 +892,324 @@ func runNativeCase(t *testing.T, c corpusCase) evalOutcome {
 	}
 }
 
+type claimsFile struct {
+	Claims   string            `json:"claims"`
+	Contract string            `json:"contract"`
+	Pin      map[string]string `json:"pin"`
+	Profiles map[string]string `json:"profiles"`
+	Refusal  expectedRaw       `json:"refusal"`
+	Vendored []claimGrade      `json:"vendored"`
+}
+
+type claimGrade struct {
+	ID        string `json:"id"`
+	Grade     string `json:"grade"`
+	AlsoUnder string `json:"also_under,omitempty"`
+}
+
+type vectorsFile struct {
+	Capabilities []string     `json:"capabilities"`
+	Cases        []corpusCase `json:"cases"`
+}
+
+// loadConformanceJSON decodes conformance/<rel> into v, refusing unknown fields
+// and trailing data.
+func loadConformanceJSON(t *testing.T, rel string, v interface{}) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "conformance", rel))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		t.Fatalf("parse %s strictly: %v", rel, err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		t.Fatalf("parse %s strictly: trailing data after the top-level value", rel)
+	}
+}
+
+type claimedJob struct {
+	grade string
+	c     corpusCase
+}
+
+// claimedVendoredJobs grades the vendored corpus under conformance/claims.json:
+// as_vendored keeps the case; refused replaces the expectation with the claim's
+// refusal; also_under adds the case with its profile replaced and the vendored
+// expectation kept.
+func claimedVendoredJobs(t *testing.T) []claimedJob {
+	t.Helper()
+	var claims claimsFile
+	loadConformanceJSON(t, "claims.json", &claims)
+	if claims.Refusal.Outcome != "refused" || claims.Refusal.Category != string(root.ErrUnsupportedCapability) {
+		t.Fatalf("claims refusal = %+v, want refused/unsupported_capability", claims.Refusal)
+	}
+	grades := make(map[string]claimGrade, len(claims.Vendored))
+	for _, g := range claims.Vendored {
+		if _, dup := grades[g.ID]; dup {
+			t.Fatalf("%s: graded more than once in claims.json", g.ID)
+		}
+		grades[g.ID] = g
+	}
+	corpus := loadCorpus(t)
+	if len(grades) != len(corpus.Cases) {
+		t.Fatalf("claims.json grades %d cases, vendored corpus has %d", len(grades), len(corpus.Cases))
+	}
+	var jobs []claimedJob
+	for _, c := range corpus.Cases {
+		g, ok := grades[c.ID]
+		if !ok {
+			t.Fatalf("%s: vendored case has no claim grade", c.ID)
+		}
+		switch g.Grade {
+		case "as_vendored":
+			if g.AlsoUnder != "" {
+				t.Fatalf("%s: also_under on an as_vendored grade", c.ID)
+			}
+			jobs = append(jobs, claimedJob{grade: "as_vendored", c: c})
+		case "refused":
+			if g.AlsoUnder != "" {
+				under := c
+				under.Profile = g.AlsoUnder
+				jobs = append(jobs, claimedJob{grade: "also_under", c: under})
+			}
+			refused := c
+			refused.Expected = claims.Refusal
+			jobs = append(jobs, claimedJob{grade: "refused", c: refused})
+		default:
+			t.Fatalf("%s: unknown claim grade %q", c.ID, g.Grade)
+		}
+	}
+	return jobs
+}
+
+// Floors for natively executed jobs. Materialization skips are
+// host-independent except FIFO recipes, which Windows skips; these are the
+// Windows counts. Darwin and Linux execute two more of each claim grade.
+const (
+	minNativeAsVendored    = 41
+	minNativeRefused       = 11
+	minNativeAlsoUnder     = 9
+	minRetainedWalkerCases = 15
+)
+
 func TestConformanceNativeMaterialized(t *testing.T) {
+	executed := make(map[string]int)
+	for _, j := range claimedVendoredJobs(t) {
+		j := j
+		ok, reason := canMaterializeNatively(j.c)
+		t.Run(j.grade+"/"+j.c.ID, func(t *testing.T) {
+			if !ok {
+				t.Skipf("logical-only case (%s)", reason)
+			}
+			actual := runNativeCase(t, j.c, nil)
+			assertOutcomeMatches(t, j.c, actual, false)
+		})
+		if ok {
+			executed[j.grade]++
+		}
+	}
+	t.Logf("natively executed claim jobs by grade: %v", executed)
+	if executed["as_vendored"] < minNativeAsVendored {
+		t.Errorf("expected at least %d natively materialized as_vendored cases, got %v", minNativeAsVendored, executed)
+	}
+	if executed["refused"] < minNativeRefused {
+		t.Errorf("expected at least %d natively materialized no-links refusals, got %v", minNativeRefused, executed)
+	}
+	if executed["also_under"] < minNativeAlsoUnder {
+		t.Errorf("expected at least %d natively materialized containment re-grades, got %v", minNativeAlsoUnder, executed)
+	}
+}
+
+// TestRetainedNoLinksWalker grades the vendored no-links/v0 path-operation
+// cases as written against the unexported implementations with every contract
+// profile enabled. The exported API refuses no-links/v0; this keeps the walker
+// under test.
+func TestRetainedNoLinksWalker(t *testing.T) {
 	corpus := loadCorpus(t)
 	executed := 0
 	for _, c := range corpus.Cases {
 		c := c
+		if root.Profile(c.Profile) != root.ProfileNoLinks {
+			continue
+		}
+		switch root.Operation(c.Operation) {
+		case root.OpOpenRead, root.OpCreateExclusive, root.OpReadDir:
+		default:
+			continue
+		}
 		ok, reason := canMaterializeNatively(c)
 		t.Run(c.ID, func(t *testing.T) {
 			if !ok {
 				t.Skipf("logical-only case (%s)", reason)
 			}
-			actual := runNativeCase(t, c)
+			actual := runNativeCase(t, c, root.AllContractProfiles)
 			assertOutcomeMatches(t, c, actual, false)
 		})
 		if ok {
 			executed++
 		}
 	}
-	if executed < 35 {
-		t.Fatalf("expected at least 35 natively materialized conformance cases, got %d", executed)
+	t.Logf("natively executed no-links walker cases: %d", executed)
+	if executed < minRetainedWalkerCases {
+		t.Fatalf("expected at least %d natively materialized no-links walker cases, got %d", minRetainedWalkerCases, executed)
 	}
+}
+
+func TestConformanceFsprimsVectors(t *testing.T) {
+	var vectors vectorsFile
+	loadConformanceJSON(t, "vectors.json", &vectors)
+	if len(vectors.Cases) == 0 {
+		t.Fatal("vectors.json must not be empty")
+	}
+	for _, c := range vectors.Cases {
+		c := c
+		if ok, reason := canMaterializeNatively(c); !ok {
+			t.Fatalf("%s: fsprims vectors must be natively materializable on every graded host (%s)", c.ID, reason)
+		}
+		t.Run(c.ID, func(t *testing.T) {
+			actual := runNativeCase(t, c, nil)
+			assertOutcomeMatches(t, c, actual, false)
+		})
+	}
+}
+
+func TestSupportedProfilesMatchClaim(t *testing.T) {
+	var claims claimsFile
+	loadConformanceJSON(t, "claims.json", &claims)
+	var claimed []string
+	for id, status := range claims.Profiles {
+		switch status {
+		case "supported":
+			claimed = append(claimed, id)
+		case string(root.ErrUnsupportedCapability):
+		default:
+			t.Fatalf("claims profile %q has unknown status %q", id, status)
+		}
+	}
+	sort.Strings(claimed)
+
+	supported := root.SupportedProfiles()
+	var got []string
+	for _, p := range supported {
+		got = append(got, string(p))
+	}
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, claimed) {
+		t.Fatalf("SupportedProfiles() = %v, claims.json supported = %v", got, claimed)
+	}
+
+	// The returned slice is a copy.
+	supported[0] = "tampered/v0"
+	if again := root.SupportedProfiles(); again[0] == "tampered/v0" {
+		t.Fatal("SupportedProfiles() returned shared backing storage")
+	}
+
+	// The exported API accepts exactly the claimed profiles.
+	tmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmp, "file"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := root.OpenRoot(tmp)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer r.Close()
+	for id, status := range claims.Profiles {
+		_, rerr := r.OpenRead(root.Profile(id), "file", 16)
+		if status == "supported" {
+			if rerr != nil {
+				t.Fatalf("%s: claimed supported, OpenRead refused: %v", id, rerr)
+			}
+			continue
+		}
+		if rerr == nil || rerr.Kind != root.ErrUnsupportedCapability {
+			t.Fatalf("%s: claimed %s, OpenRead returned %v", id, status, rerr)
+		}
+	}
+}
+
+func TestUnsupportedProfileRefusedAfterNameValidationBeforeActing(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tmp, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "a", "file"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := root.OpenRoot(tmp)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer r.Close()
+
+	wantUnsupported := func(t *testing.T, what string, err *root.Error) {
+		t.Helper()
+		if err == nil || err.Kind != root.ErrUnsupportedCapability || err.Reason != "" {
+			t.Fatalf("%s: got %v, want unsupported_capability with no reason", what, err)
+		}
+	}
+	wantInvalidName := func(t *testing.T, what string, err *root.Error) {
+		t.Helper()
+		if err == nil || err.Kind != root.ErrInvalidName {
+			t.Fatalf("%s: got %v, want invalid_name", what, err)
+		}
+	}
+
+	profiles := []root.Profile{root.ProfileNoLinks, "", "bogus/v0", "Containment/v0", "containment/v1", "containment/v0 "}
+	for _, prof := range profiles {
+		prof := prof
+		t.Run(string(prof), func(t *testing.T) {
+			// Capability selection precedes resolution: a missing name is not probed.
+			_, err := r.OpenRead(prof, "a/missing", 16)
+			wantUnsupported(t, "open_read missing", err)
+			_, err = r.OpenRead(prof, "a/file", 16)
+			wantUnsupported(t, "open_read existing", err)
+			_, err = r.ReadDir(prof, "a", 16)
+			wantUnsupported(t, "read_dir", err)
+			_, err = r.ReadDir(prof, "a/file", 16)
+			wantUnsupported(t, "read_dir on file", err)
+
+			// Capability selection precedes mutation.
+			_, err = r.CreateExclusive(prof, "a/new")
+			wantUnsupported(t, "create_exclusive", err)
+			if _, statErr := os.Lstat(filepath.Join(tmp, "a", "new")); !os.IsNotExist(statErr) {
+				t.Fatalf("create_exclusive under %q mutated the tree (lstat: %v)", prof, statErr)
+			}
+
+			// The retained walker refuses unknown profile strings too.
+			_, held, err := root.OpenReadWithEnabled(r, prof, "a/file", root.ReadOptions{MaxBytes: 16}, root.AllContractProfiles)
+			if held != nil {
+				_ = held.Close()
+			}
+			if prof == root.ProfileNoLinks {
+				if err != nil {
+					t.Fatalf("walker open_read under no-links/v0: %v", err)
+				}
+			} else {
+				wantUnsupported(t, "walker open_read", err)
+			}
+
+			// Name and shape validation precede capability selection (F7).
+			_, err = r.OpenRead(prof, "", 16)
+			wantInvalidName(t, "empty name", err)
+			_, err = r.ReadDir(prof, "a//b", 16)
+			wantInvalidName(t, "empty segment", err)
+			_, err = r.CreateExclusive(prof, "a\\new")
+			wantInvalidName(t, "backslash", err)
+			_, _, err = r.OpenReadWith(prof, "a/file", root.ReadOptions{MaxBytes: 16, MaxSymlinkHops: root.MaxSymlinkHops + 1})
+			wantInvalidName(t, "max_symlink_hops out of range", err)
+		})
+	}
+
+	// Under no-links/v0 dot segments are a lexical error, which wins over the
+	// profile refusal.
+	_, err = r.OpenRead(root.ProfileNoLinks, "a/../a/file", 16)
+	wantInvalidName(t, "no-links dot-dot", err)
+	_, err = r.CreateExclusive(root.ProfileNoLinks, "a/./new")
+	wantInvalidName(t, "no-links dot", err)
 }
 
 func TestNativeStatAndSameObject(t *testing.T) {
@@ -938,7 +1326,7 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		}
 		_ = f.Close()
 		// Real root.Root refuses with policy_denied(escape):
-		actual := runNativeCase(t, c)
+		actual := runNativeCase(t, c, nil)
 		assertOutcomeMatches(t, c, actual, false)
 	})
 
@@ -962,9 +1350,21 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		if st.Mode()&os.ModeSymlink != 0 {
 			t.Fatal("leaf is not a symlink; intermediate component is")
 		}
-		// Real root.Root refuses with policy_denied(link_refused):
-		actual := runNativeCase(t, c)
-		assertOutcomeMatches(t, c, actual, false)
+		// fsprims does not claim no-links/v0, so the exported API's guard is no
+		// silent downgrade: the request is refused as unsupported, while the same
+		// recipe under containment/v0 is accepted.
+		actual := runNativeCase(t, c, nil)
+		if actual.Outcome != "refused" || actual.Category != string(root.ErrUnsupportedCapability) {
+			t.Fatalf("exported API: got %+v, want refused/unsupported_capability", actual)
+		}
+		downgraded := c
+		downgraded.Profile = string(root.ProfileContainment)
+		if got := runNativeCase(t, downgraded, nil); got.Outcome != "accepted" {
+			t.Fatalf("containment/v0 accepts this recipe, so a silent downgrade would be visible; got %+v", got)
+		}
+		// The retained no-links walker refuses with policy_denied(link_refused).
+		walker := runNativeCase(t, c, root.AllContractProfiles)
+		assertOutcomeMatches(t, c, walker, false)
 	})
 
 	// 3. Broken adapter: final-component-only O_NOFOLLOW (walks parent with os.Open/Join, checks only leaf).
@@ -1008,7 +1408,7 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 			t.Fatal("expected childA.Open(\"link\") to fail on ../b/file, but it succeeded")
 		}
 		// Meanwhile, our root.Root maintains the parent stack and succeeds!
-		actual := runNativeCase(t, c)
+		actual := runNativeCase(t, c, nil)
 		assertOutcomeMatches(t, c, actual, false)
 	})
 }
