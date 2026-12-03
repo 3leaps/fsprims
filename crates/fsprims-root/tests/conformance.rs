@@ -1075,7 +1075,49 @@ fn create_symlink_any(target: &str, link_path: &Path) -> std::io::Result<()> {
     }
     #[cfg(windows)]
     {
-        std::os::windows::fs::symlink_file(target.replace('/', "\\"), link_path)
+        // A Windows link is typed when it is made: a directory link if its
+        // target is a directory by then, else a file link.
+        let target = target.replace('/', "\\");
+        let resolved = link_path
+            .parent()
+            .map_or_else(|| PathBuf::from(&target), |p| p.join(&target));
+        if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+            std::os::windows::fs::symlink_dir(target, link_path)
+        } else {
+            std::os::windows::fs::symlink_file(target, link_path)
+        }
+    }
+}
+
+/// Materialize recipe nodes, links last. On Windows a link is made once its
+/// target exists where it can (so a chain of links to a directory is all
+/// directory links); links whose targets never appear are made last.
+fn materialize_all<'a>(nodes: &'a [JsonVal], base_of: impl Fn(&JsonVal) -> &'a Path) {
+    let mut pending: Vec<&JsonVal> = Vec::new();
+    for raw in nodes {
+        if str_field(raw, "kind") == "symlink" {
+            pending.push(raw);
+        } else {
+            materialize_node(base_of(raw), raw);
+        }
+    }
+    let target_exists = |raw: &JsonVal| {
+        let full = base_of(raw).join(str_field(raw, "path"));
+        let target = str_field(raw, "target").replace('/', std::path::MAIN_SEPARATOR_STR);
+        full.parent()
+            .is_some_and(|p| fs::metadata(p.join(target)).is_ok())
+    };
+    while !pending.is_empty() {
+        let (mut batch, mut rest): (Vec<&JsonVal>, Vec<&JsonVal>) = pending
+            .iter()
+            .partition(|raw| cfg!(not(windows)) || target_exists(raw));
+        if batch.is_empty() {
+            std::mem::swap(&mut batch, &mut rest);
+        }
+        for raw in batch {
+            materialize_node(base_of(raw), raw);
+        }
+        pending = rest;
     }
 }
 
@@ -1117,13 +1159,14 @@ fn materialize_recipe(case: &JsonVal, work: &Path) -> PathBuf {
     let root_dir = work.join("root");
     fs::create_dir_all(&root_dir).unwrap();
     let tree = build_recipe_tree(case);
-    for raw in case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]) {
+    let nodes = case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]);
+    materialize_all(nodes, |raw| {
         if tree[str_field(raw, "path")].outside_root {
-            materialize_node(work, raw);
+            work
         } else {
-            materialize_node(&root_dir, raw);
+            &root_dir
         }
-    }
+    });
     root_dir
 }
 
@@ -1345,9 +1388,10 @@ fn expected_host_path(g: &mut Grade, base: &Path, exp: &JsonVal) -> Option<PathB
 fn grade_open_root(g: &mut Grade, case: &JsonVal, work: &Path) {
     let ws = work.join("workspace");
     fs::create_dir_all(&ws).unwrap();
-    for raw in case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]) {
-        materialize_node(&ws, raw);
-    }
+    materialize_all(
+        case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]),
+        |_| &ws,
+    );
     let req = case.get("access_request").unwrap();
     let binding = root_binding(case).expect("unmapped root_ref reached the native grader");
     let target_full = ws.join(str_field(binding, "path"));

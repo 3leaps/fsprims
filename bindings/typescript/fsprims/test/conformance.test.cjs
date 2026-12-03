@@ -456,11 +456,53 @@ function materializeNode(baseDir, n) {
   } else if (n.kind === "regular_file") {
     fs.writeFileSync(full, fixtureContents(n));
   } else if (n.kind === "symlink") {
-    fs.symlinkSync(n.target, full);
+    if (process.platform === "win32") {
+      // A Windows link is typed when it is made: a directory link if its
+      // target is a directory by then, else a file link (Deno does not
+      // detect the type itself).
+      let isDir = false;
+      try {
+        isDir = fs.statSync(path.resolve(path.dirname(full), n.target)).isDirectory();
+      } catch {
+        // Dangling for now: a file link.
+      }
+      fs.symlinkSync(n.target, full, isDir ? "dir" : "file");
+    } else {
+      fs.symlinkSync(n.target, full);
+    }
   } else if (n.kind === "fifo") {
     execFileSync("mkfifo", [full]);
   } else {
     throw new Error(`unknown recipe node kind ${n.kind}`);
+  }
+}
+
+/**
+ * Materialize recipe nodes, links last. On Windows a link is made only once
+ * its target exists where it can (so a chain of links to a directory is all
+ * directory links); links whose targets never appear are made last.
+ */
+function materializeAll(nodes, baseOf) {
+  let pending = [];
+  for (const n of nodes) {
+    if (n.kind === "symlink") pending.push(n);
+    else materializeNode(baseOf(n), n);
+  }
+  const targetExists = (n) => {
+    const full = path.join(baseOf(n), ...n.path.split("/"));
+    try {
+      fs.statSync(path.resolve(path.dirname(full), n.target));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  while (pending.length > 0) {
+    const ready =
+      process.platform === "win32" ? pending.filter(targetExists) : pending.slice();
+    const batch = ready.length > 0 ? ready : pending;
+    for (const n of batch) materializeNode(baseOf(n), n);
+    pending = pending.filter((n) => !batch.includes(n));
   }
 }
 
@@ -469,9 +511,7 @@ function materializeRecipe(c, work) {
   const rootDir = path.join(work, "root");
   fs.mkdirSync(rootDir, { recursive: true });
   const tree = buildRecipeTree(c.recipe);
-  for (const n of c.recipe) {
-    materializeNode(tree.get(n.path).outside_root ? work : rootDir, n);
-  }
+  materializeAll(c.recipe, (n) => (tree.get(n.path).outside_root ? work : rootDir));
   return rootDir;
 }
 
@@ -665,7 +705,7 @@ function gradeNative(c, adapter) {
 function gradeOpenRoot(g, c, work) {
   const ws = path.join(work, "workspace");
   fs.mkdirSync(ws, { recursive: true });
-  for (const n of c.recipe) materializeNode(ws, n);
+  materializeAll(c.recipe, () => ws);
   const req = c.access_request;
   const binding = rootBinding(c);
   assert.ok(binding, `${c.id}: unmapped root_ref reached the native grader`);

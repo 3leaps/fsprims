@@ -761,14 +761,55 @@ func materializeRecipe(t *testing.T, c corpusCase, work string) string {
 		t.Fatalf("mkdir rootDir: %v", err)
 	}
 	tree := buildRecipeTree(c.Recipe)
-	for _, n := range c.Recipe {
+	materializeAll(t, c.Recipe, func(n recipeNode) string {
 		if tree[n.Path].OutsideRoot {
-			materializeNode(t, work, n)
+			return work
+		}
+		return rootDir
+	})
+	return rootDir
+}
+
+// materializeAll makes the recipe nodes, links last. On Windows os.Symlink
+// types a link by its target when it is made, so a link is made once its
+// target exists where it can (a chain of links to a directory is then all
+// directory links); links whose targets never appear are made last.
+func materializeAll(t *testing.T, nodes []recipeNode, baseOf func(recipeNode) string) {
+	t.Helper()
+	var pending []recipeNode
+	for _, n := range nodes {
+		if n.Kind == "symlink" {
+			pending = append(pending, n)
 		} else {
-			materializeNode(t, rootDir, n)
+			materializeNode(t, baseOf(n), n)
 		}
 	}
-	return rootDir
+	targetExists := func(n recipeNode) bool {
+		full := filepath.Join(baseOf(n), filepath.FromSlash(n.Path))
+		target := filepath.FromSlash(n.Target)
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(full), target)
+		}
+		_, err := os.Stat(target)
+		return err == nil
+	}
+	for len(pending) > 0 {
+		var batch, rest []recipeNode
+		for _, n := range pending {
+			if runtime.GOOS != "windows" || targetExists(n) {
+				batch = append(batch, n)
+			} else {
+				rest = append(rest, n)
+			}
+		}
+		if len(batch) == 0 {
+			batch, rest = rest, nil
+		}
+		for _, n := range batch {
+			materializeNode(t, baseOf(n), n)
+		}
+		pending = rest
+	}
 }
 
 type snapshotNode struct {
@@ -1035,9 +1076,7 @@ func gradeOpenRoot(t *testing.T, g *grade, c corpusCase, work string) {
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatalf("mkdir workspace: %v", err)
 	}
-	for _, n := range c.Recipe {
-		materializeNode(t, ws, n)
-	}
+	materializeAll(t, c.Recipe, func(recipeNode) string { return ws })
 	binding, ok := rootBinding(c)
 	if !ok {
 		t.Fatalf("%s: unmapped root_ref reached the native grader", c.ID)
