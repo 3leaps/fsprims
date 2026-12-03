@@ -5,14 +5,21 @@ local filesystem operations relative to a held root, with explicit link and
 containment policy enforced at the operation.
 
 **Status:** planned, not published. The package is built from the Rust tree as
-a Node-API addon (napi-rs). It currently exports a smoke surface only
-(`profileIds()`), which proves the addon builds and links the Rust crates.
+a Node-API addon (napi-rs) over `fsprims-root`.
+
+## Profiles
+
+The `filesystem-access/v0` contract defines `containment/v0` and
+`no-links/v0` (`profileIds()`). This release enforces `containment/v0` only:
+a request under `no-links/v0` fails with `unsupported_capability` after name
+validation and before any resolution or mutation. `supportedProfileIds()`
+returns the enforced profiles.
 
 ## Build from a checkout
 
 ```sh
 npm install
-npm test   # tsc, then napi build, then a smoke check
+npm test   # tsc, then napi build, then the conformance runner
 ```
 
 ## Platforms

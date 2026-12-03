@@ -109,6 +109,7 @@ export interface SameObjectOutcomeDto {
 /** The functions the Node-API addon exports. */
 export interface NativeBinding {
   profileIds(): string[];
+  supportedProfileIds(): string[];
   admittedComponentsNative(
     value: string,
     profile: string,

@@ -16,6 +16,7 @@ use fsprims_root::{
     admitted_components, same_object_with, validate_observed_entry_name, AdversaryLevel,
     CreateOptions, Error, ErrorKind, HeldFile, ObjectId, Profile, ReadDirOptions, ReadOptions,
     RequestCapabilities, Root, RootOptions, DEFAULT_MAX_SYMLINK_HOPS, MAX_READ_DIR_ENTRIES,
+    SUPPORTED_PROFILES,
 };
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
@@ -287,6 +288,18 @@ pub struct SameObjectOutcome {
 #[napi]
 pub fn profile_ids() -> Vec<String> {
     Profile::ALL.iter().map(|p| p.id().to_owned()).collect()
+}
+
+/// The identifiers of the profiles this release enforces.
+///
+/// A request under any other v0 profile is refused with
+/// `unsupported_capability` after name validation and before acting.
+#[napi]
+pub fn supported_profile_ids() -> Vec<String> {
+    SUPPORTED_PROFILES
+        .iter()
+        .map(|p| p.id().to_owned())
+        .collect()
 }
 
 /// Validate and split a relative path or symlink target into physical components (`F1`/`F3`).

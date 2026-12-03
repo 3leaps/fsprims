@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // @3leaps/fsprims: typed filesystem operations relative to a held root
-// implementing the filesystem-access/v0 contract (containment/v0 and no-links/v0).
+// implementing the filesystem-access/v0 contract. This release enforces
+// containment/v0 only; requests under no-links/v0 are refused with
+// unsupported_capability (see `supportedProfileIds()`).
 
 import path from "node:path";
 
@@ -21,6 +23,14 @@ function native(): NativeBinding {
   return cached;
 }
 
+/**
+ * A `filesystem-access/v0` policy profile identifier.
+ *
+ * The contract defines both profiles. This release enforces `containment/v0`
+ * only: an operation requested under `no-links/v0` fails with
+ * `unsupported_capability` after name validation and before any resolution or
+ * mutation. `supportedProfileIds()` lists the enforced profiles.
+ */
 export type ProfileId = "containment/v0" | "no-links/v0";
 export type AdversaryLevel = "stable_tree" | "concurrent_rename_resistant";
 export type ErrorCategory =
@@ -162,9 +172,17 @@ function toNativeCaps(caps?: RequestCapabilities): NativeCapabilitiesDto | undef
   };
 }
 
-/** The stable identifiers of every v0 policy profile. */
+/** The stable identifiers of every v0 policy profile the contract defines. */
 export function profileIds(): string[] {
   return native().profileIds();
+}
+
+/**
+ * The identifiers of the profiles this release enforces (`containment/v0`).
+ * Operations under any other profile fail with `unsupported_capability`.
+ */
+export function supportedProfileIds(): string[] {
+  return native().supportedProfileIds();
 }
 
 /** Validate and split a relative path or symlink target into physical components (`F1`/`F3`). */
