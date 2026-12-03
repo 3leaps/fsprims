@@ -58,6 +58,8 @@ STUB_SYMS="$(sym 2.2.5 2.17 2.28)" expect_fail "$root/scripts/glibc-ceiling.sh" 
 grep -q 'needs glibc 2.28' "$fixture_dir/last.out"
 # 2.9 is older than 2.17: the comparison is numeric, not lexical.
 STUB_SYMS="$(sym 2.9 2.17)" "$root/scripts/glibc-ceiling.sh" "$addon" 2.17 >/dev/null
+STUB_SYMS="$(sym 2.2.5 2.9)" "$root/scripts/glibc-ceiling.sh" "$addon" 2.17 >/dev/null
+STUB_SYMS="$(sym 2.17 2.9 2.18)" expect_fail "$root/scripts/glibc-ceiling.sh" "$addon" 2.17
 STUB_SYMS="$(sym 2.17.1)" expect_fail "$root/scripts/glibc-ceiling.sh" "$addon" 2.17
 STUB_SYMS='no versions here' expect_fail "$root/scripts/glibc-ceiling.sh" "$addon" 2.17
 echo '[ok] pinned build-input controls'
