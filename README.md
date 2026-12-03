@@ -56,7 +56,7 @@ cells, and nothing is claimed outside them:
 
 | Cell | Rust | TypeScript (Node, Bun, Deno) | Go preview |
 | ---- | ---- | ---------------------------- | ---------- |
-| Linux x86_64 (glibc) | graded | graded (Node 20 and 22) | graded |
+| Linux x86_64 (glibc) | graded | graded | graded |
 | Linux arm64 (glibc) | graded | graded | graded |
 | macOS arm64 | graded | graded | graded |
 | Windows x86_64 | graded | graded | graded |
@@ -73,7 +73,9 @@ but a concurrent swap can make an open block. It meets the `stable_tree`
 adversary only; the open-time guarantees above describe the Rust tree.
 
 **Not claimed:** `no-links/v0`; the `concurrent_rename_resistant` adversary
-(every cell is `stable_tree`); `no_xdev` outside Linux; network, FUSE, or other
+(every cell is `stable_tree`); `no_xdev` (refused with `unsupported_capability`
+until a mount-boundary control is graded); native fault injection for
+`unknown_mutation_outcome`; network, FUSE, or other
 remote filesystems; Linux musl and Windows arm64.
 
 ### Contract

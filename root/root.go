@@ -8,6 +8,7 @@ package root
 import (
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -41,6 +42,16 @@ var supportedProfiles = []Profile{ProfileContainment}
 // mutation.
 func SupportedProfiles() []Profile {
 	return append([]Profile(nil), supportedProfiles...)
+}
+
+// checkProfileID is shape validation: a string that is not a filesystem-access/v0
+// profile identifier is refused as invalid_name before anything else, as the
+// TypeScript binding does. A defined but unsupported profile reaches selectProfile.
+func checkProfileID(profile Profile) *Error {
+	if profile == ProfileContainment || profile == ProfileNoLinks {
+		return nil
+	}
+	return newError(ErrInvalidName, "unknown profile identifier")
 }
 
 // selectProfile is capability selection for the requested profile (F5/F7): a
@@ -592,6 +603,9 @@ func (r *Root) OpenReadWith(profile Profile, name string, opts ReadOptions) ([]b
 }
 
 func (r *Root) openReadWith(profile Profile, name string, opts ReadOptions, enabled []Profile) ([]byte, *HeldFile, *Error) {
+	if shapeErr := checkProfileID(profile); shapeErr != nil {
+		return nil, nil, shapeErr
+	}
 	components, admErr := AdmittedComponents(name, profile, false)
 	if admErr != nil {
 		return nil, nil, admErr
@@ -678,11 +692,13 @@ func (r *Root) openReadWith(profile Profile, name string, opts ReadOptions, enab
 			_ = f.Close()
 			return nil, nil, idErr
 		}
-		limit := opts.MaxBytes + 1
-		if limit == 0 {
-			limit = opts.MaxBytes
+		// Read at most max_bytes plus one overflow byte. The limit saturates at
+		// math.MaxInt64 so a huge max_bytes never wraps to a negative limit.
+		limit := int64(math.MaxInt64)
+		if opts.MaxBytes < math.MaxInt64 {
+			limit = int64(opts.MaxBytes) + 1
 		}
-		data, err := io.ReadAll(io.LimitReader(f, int64(limit)))
+		data, err := io.ReadAll(io.LimitReader(f, limit))
 		if err != nil {
 			_ = f.Close()
 			return nil, nil, newError(ErrIo, "failed reading regular file")
@@ -715,6 +731,9 @@ func (r *Root) CreateExclusiveWith(profile Profile, name string, opts CreateOpti
 }
 
 func (r *Root) createExclusiveWith(profile Profile, name string, opts CreateOptions, enabled []Profile) (*HeldFile, *Error) {
+	if shapeErr := checkProfileID(profile); shapeErr != nil {
+		return nil, shapeErr
+	}
 	components, admErr := AdmittedComponents(name, profile, false)
 	if admErr != nil {
 		return nil, admErr
@@ -790,6 +809,9 @@ func (r *Root) ReadDirWith(profile Profile, name string, opts ReadDirOptions) ([
 }
 
 func (r *Root) readDirWith(profile Profile, name string, opts ReadDirOptions, enabled []Profile) ([]DirEntry, *Error) {
+	if shapeErr := checkProfileID(profile); shapeErr != nil {
+		return nil, shapeErr
+	}
 	components, admErr := AdmittedComponents(name, profile, false)
 	if admErr != nil {
 		return nil, admErr

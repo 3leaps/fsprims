@@ -179,7 +179,8 @@ export function profileIds(): string[] {
 
 /**
  * The identifiers of the profiles this release enforces (`containment/v0`).
- * Operations under any other profile fail with `unsupported_capability`.
+ * Operations under `no-links/v0` fail with `unsupported_capability`; a string
+ * that is not a profile identifier fails with `invalid_name`.
  */
 export function supportedProfileIds(): string[] {
   return native().supportedProfileIds();

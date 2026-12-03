@@ -1158,7 +1158,29 @@ func TestUnsupportedProfileRefusedAfterNameValidationBeforeActing(t *testing.T) 
 		}
 	}
 
-	profiles := []root.Profile{root.ProfileNoLinks, "", "bogus/v0", "Containment/v0", "containment/v1", "containment/v0 "}
+	// A string that is not a profile identifier is a shape error, refused as
+	// invalid_name before name validation, resolution or mutation.
+	for _, prof := range []root.Profile{"", "bogus/v0", "Containment/v0", "containment/v1", "containment/v0 "} {
+		prof := prof
+		t.Run("unknown/"+string(prof), func(t *testing.T) {
+			_, err := r.OpenRead(prof, "a/missing", 16)
+			wantInvalidName(t, "open_read missing", err)
+			_, err = r.ReadDir(prof, "a", 16)
+			wantInvalidName(t, "read_dir", err)
+			_, err = r.CreateExclusive(prof, "a/new")
+			wantInvalidName(t, "create_exclusive", err)
+			if _, statErr := os.Lstat(filepath.Join(tmp, "a", "new")); !os.IsNotExist(statErr) {
+				t.Fatalf("create_exclusive under %q mutated the tree (lstat: %v)", prof, statErr)
+			}
+			_, held, err := root.OpenReadWithEnabled(r, prof, "a/file", root.ReadOptions{MaxBytes: 16}, root.AllContractProfiles)
+			if held != nil {
+				_ = held.Close()
+			}
+			wantInvalidName(t, "walker open_read", err)
+		})
+	}
+
+	profiles := []root.Profile{root.ProfileNoLinks}
 	for _, prof := range profiles {
 		prof := prof
 		t.Run(string(prof), func(t *testing.T) {
@@ -1184,12 +1206,8 @@ func TestUnsupportedProfileRefusedAfterNameValidationBeforeActing(t *testing.T) 
 			if held != nil {
 				_ = held.Close()
 			}
-			if prof == root.ProfileNoLinks {
-				if err != nil {
-					t.Fatalf("walker open_read under no-links/v0: %v", err)
-				}
-			} else {
-				wantUnsupported(t, "walker open_read", err)
+			if err != nil {
+				t.Fatalf("walker open_read under no-links/v0: %v", err)
 			}
 
 			// Name and shape validation precede capability selection (F7).

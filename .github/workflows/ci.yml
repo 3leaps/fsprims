@@ -8,8 +8,7 @@
 #   tests at the MSRV and the Go tests with cgo disabled (Linux x86_64 runs
 #   both inside check-linux).
 # typescript: the four claimed napi targets build the Node-API addon and run
-#   the conformance runner under Node (pinned current, plus the floor on one
-#   cell), Bun and Deno.
+#   the conformance runner under Node, Bun and Deno.
 # capprobe: runs the OS capability probe example on Windows, macOS and Linux
 #   runners and uploads its JSON-lines output as an artifact.
 # go-standalone: the Go module builds and vets on its own with cgo disabled.
@@ -131,9 +130,6 @@ jobs:
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             node: "22.23.5"
-          - runner: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            node: "20.20.2"
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             node: "22.23.5"
