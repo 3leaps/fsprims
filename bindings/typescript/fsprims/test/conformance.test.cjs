@@ -466,7 +466,9 @@ function materializeNode(baseDir, n) {
       } catch {
         // Dangling for now: a file link.
       }
-      fs.symlinkSync(n.target, full, isDir ? "dir" : "file");
+      // Windows reads a link's stored target with backslash separators;
+      // Node converts, Deno stores the string as given.
+      fs.symlinkSync(n.target.replace(/\//g, "\\"), full, isDir ? "dir" : "file");
     } else {
       fs.symlinkSync(n.target, full);
     }
