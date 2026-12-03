@@ -15,8 +15,8 @@ use std::sync::{Mutex, OnceLock};
 use fsprims_root::{
     admitted_components, same_object_with, validate_observed_entry_name, AdversaryLevel,
     CreateOptions, Error, ErrorKind, HeldFile, ObjectId, Profile, ReadDirOptions, ReadOptions,
-    RequestCapabilities, Root, RootOptions, DEFAULT_MAX_SYMLINK_HOPS, MAX_READ_DIR_ENTRIES,
-    SUPPORTED_PROFILES,
+    RequestCapabilities, Root, RootOptions, DEFAULT_MAX_SYMLINK_HOPS, MAX_READ_BYTES,
+    MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
 };
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
@@ -165,6 +165,39 @@ fn parse_capabilities(
     Ok(RequestCapabilities { no_xdev, adversary })
 }
 
+/// Parse `max_bytes` from a JS number: an integer in `0..=2^53-1`, else
+/// `invalid_name`. Never clamps or truncates.
+fn parse_max_bytes(raw: Option<f64>) -> std::result::Result<u64, NativeError> {
+    match raw {
+        None => Ok(MAX_READ_BYTES),
+        Some(n) => js_safe_integer(n).ok_or_else(|| {
+            NativeError::invalid_name("max_bytes must be an integer between 0 and 9007199254740991")
+        }),
+    }
+}
+
+/// An exact integer in `0..=2^53-1` (`Number.MAX_SAFE_INTEGER`), else `None`.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn js_safe_integer(n: f64) -> Option<u64> {
+    // `MAX_READ_BYTES` is 2^53-1, exactly representable as f64.
+    #[allow(clippy::cast_precision_loss)]
+    let max = MAX_READ_BYTES as f64;
+    (n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= max).then_some(n as u64)
+}
+
+/// A lifetime generation from JS. A value that is not a safe integer cannot
+/// name an issued generation, so it maps to `0`, which is never issued
+/// (generations start at 1) and is refused as stale (`io_error`).
+fn generation_from_js(n: f64) -> u64 {
+    js_safe_integer(n).unwrap_or(0)
+}
+
+/// A lifetime generation for JS, exact up to 2^53-1.
+#[allow(clippy::cast_precision_loss)]
+fn generation_to_js(generation: u64) -> Option<f64> {
+    (generation <= MAX_READ_BYTES).then_some(generation as f64)
+}
+
 fn parse_profile(id: &str) -> std::result::Result<Profile, NativeError> {
     Profile::from_id(id).ok_or_else(|| NativeError::invalid_name("unknown profile identifier"))
 }
@@ -231,7 +264,7 @@ pub struct SimpleOutcome {
 pub struct OpenRootOutcome {
     pub ok: bool,
     pub handle_id: Option<u32>,
-    pub lifetime_generation: Option<u32>,
+    pub lifetime_generation: Option<f64>,
     pub identity: Option<NativeObjectId>,
     pub error: Option<NativeError>,
 }
@@ -243,7 +276,7 @@ pub struct OpenReadOutcome {
     pub data: Option<Buffer>,
     pub byte_length: Option<f64>,
     pub handle_id: Option<u32>,
-    pub lifetime_generation: Option<u32>,
+    pub lifetime_generation: Option<f64>,
     pub identity: Option<NativeObjectId>,
     pub error: Option<NativeError>,
 }
@@ -253,7 +286,7 @@ pub struct OpenReadOutcome {
 pub struct CreateExclusiveOutcome {
     pub ok: bool,
     pub handle_id: Option<u32>,
-    pub lifetime_generation: Option<u32>,
+    pub lifetime_generation: Option<f64>,
     pub identity: Option<NativeObjectId>,
     pub error: Option<NativeError>,
 }
@@ -388,7 +421,17 @@ pub fn open_root_native(path: String, opts: Option<NativeRootOptions>) -> OpenRo
         },
     ) {
         Ok(root) => {
-            let gen = root.lifetime_generation() as u32;
+            let Some(gen) = generation_to_js(root.lifetime_generation()) else {
+                return OpenRootOutcome {
+                    ok: false,
+                    handle_id: None,
+                    lifetime_generation: None,
+                    identity: None,
+                    error: Some(NativeError::io(
+                        "lifetime_generation exceeds the JS safe range",
+                    )),
+                };
+            };
             let id = NativeObjectId::from_core(&root.identity());
             let hid = alloc_handle_id();
             root_table().lock().unwrap().insert(hid, root);
@@ -420,7 +463,7 @@ pub fn close_root_native(handle_id: u32) -> bool {
 #[napi]
 pub fn stat_root_native(
     handle_id: u32,
-    generation: u32,
+    generation: f64,
     caps: Option<NativeCapabilities>,
 ) -> StatOutcome {
     let table = root_table().lock().unwrap();
@@ -445,7 +488,7 @@ pub fn stat_root_native(
             }
         }
     };
-    match root.stat_with(u64::from(generation), capabilities) {
+    match root.stat_with(generation_from_js(generation), capabilities) {
         Ok(st) => StatOutcome {
             ok: true,
             kind: Some(st.kind.id().to_owned()),
@@ -500,10 +543,20 @@ pub fn open_read_native(
             }
         }
     };
-    let max_bytes = raw_opts
-        .max_bytes
-        .map(|n| n as u64)
-        .unwrap_or(9_007_199_254_740_991);
+    let max_bytes = match parse_max_bytes(raw_opts.max_bytes) {
+        Ok(n) => n,
+        Err(e) => {
+            return OpenReadOutcome {
+                ok: false,
+                data: None,
+                byte_length: None,
+                handle_id: None,
+                lifetime_generation: None,
+                identity: None,
+                error: Some(e),
+            }
+        }
+    };
     let max_symlink_hops = match raw_opts.max_symlink_hops {
         None => DEFAULT_MAX_SYMLINK_HOPS,
         Some(h) if (1..=40).contains(&h) => h as u8,
@@ -547,7 +600,19 @@ pub fn open_read_native(
     match res {
         Ok((bytes, held)) => {
             let len = bytes.len() as f64;
-            let gen = held.lifetime_generation() as u32;
+            let Some(gen) = generation_to_js(held.lifetime_generation()) else {
+                return OpenReadOutcome {
+                    ok: false,
+                    data: None,
+                    byte_length: None,
+                    handle_id: None,
+                    lifetime_generation: None,
+                    identity: None,
+                    error: Some(NativeError::io(
+                        "lifetime_generation exceeds the JS safe range",
+                    )),
+                };
+            };
             let id = NativeObjectId::from_core(&held.identity());
             let fid = alloc_handle_id();
             file_table().lock().unwrap().insert(fid, held);
@@ -643,7 +708,17 @@ pub fn create_exclusive_native(
 
     match res {
         Ok(held) => {
-            let gen = held.lifetime_generation() as u32;
+            let Some(gen) = generation_to_js(held.lifetime_generation()) else {
+                return CreateExclusiveOutcome {
+                    ok: false,
+                    handle_id: None,
+                    lifetime_generation: None,
+                    identity: None,
+                    error: Some(NativeError::io(
+                        "lifetime_generation exceeds the JS safe range",
+                    )),
+                };
+            };
             let id = NativeObjectId::from_core(&held.identity());
             let fid = alloc_handle_id();
             file_table().lock().unwrap().insert(fid, held);
@@ -756,7 +831,7 @@ pub fn read_dir_native(
 #[napi]
 pub fn stat_file_native(
     file_id: u32,
-    generation: u32,
+    generation: f64,
     caps: Option<NativeCapabilities>,
 ) -> StatOutcome {
     let table = file_table().lock().unwrap();
@@ -781,7 +856,7 @@ pub fn stat_file_native(
             }
         }
     };
-    match held.stat_with(u64::from(generation), capabilities) {
+    match held.stat_with(generation_from_js(generation), capabilities) {
         Ok(st) => StatOutcome {
             ok: true,
             kind: Some(st.kind.id().to_owned()),
@@ -803,9 +878,9 @@ pub fn stat_file_native(
 #[napi]
 pub fn same_object_native(
     left_id: u32,
-    left_gen: u32,
+    left_gen: f64,
     right_id: u32,
-    right_gen: u32,
+    right_gen: f64,
     caps: Option<NativeCapabilities>,
 ) -> SameObjectOutcome {
     let table = file_table().lock().unwrap();
@@ -828,9 +903,9 @@ pub fn same_object_native(
     };
     match same_object_with(
         left,
-        u64::from(left_gen),
+        generation_from_js(left_gen),
         right,
-        u64::from(right_gen),
+        generation_from_js(right_gen),
         capabilities,
     ) {
         Ok(same) => SameObjectOutcome {
