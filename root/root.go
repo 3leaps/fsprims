@@ -605,7 +605,8 @@ func (r *Root) openReadWith(profile Profile, name string, opts ReadOptions, enab
 	}
 
 	stack := []dirFrame{{handle: r.osRoot, id: r.identity, owned: false}}
-	defer closeStack(stack)
+	// The closure reads stack at return, so frames pushed during the walk are closed too.
+	defer func() { closeStack(stack) }()
 	pending := append([]string(nil), components...)
 	hops := 0
 
@@ -730,7 +731,8 @@ func (r *Root) createExclusiveWith(profile Profile, name string, opts CreateOpti
 	leaf := components[len(components)-1]
 
 	stack := []dirFrame{{handle: r.osRoot, id: r.identity, owned: false}}
-	defer closeStack(stack)
+	// The closure reads stack at return, so frames pushed during the walk are closed too.
+	defer func() { closeStack(stack) }()
 	pending := append([]string(nil), parentParts...)
 	hops := 0
 
@@ -796,12 +798,16 @@ func (r *Root) readDirWith(profile Profile, name string, opts ReadDirOptions, en
 	if hopErr != nil {
 		return nil, hopErr
 	}
+	if opts.MaxEntries < 0 || opts.MaxEntries > MaxReadDirEntries {
+		return nil, newError(ErrInvalidName, "max_entries must be between 0 and 65536")
+	}
 	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
 		return nil, capErr
 	}
 
 	stack := []dirFrame{{handle: r.osRoot, id: r.identity, owned: false}}
-	defer closeStack(stack)
+	// The closure reads stack at return, so frames pushed during the walk are closed too.
+	defer func() { closeStack(stack) }()
 	pending := append([]string(nil), components...)
 	hops := 0
 
@@ -820,40 +826,47 @@ func (r *Root) readDirWith(profile Profile, name string, opts ReadDirOptions, en
 	}
 	defer func() { _ = dirFile.Close() }()
 
-	rawEntries, err := dirFile.ReadDir(-1)
-	if err != nil {
-		return nil, newError(ErrIo, "failed reading directory entries")
-	}
-
-	entries := make([]DirEntry, 0, len(rawEntries))
-	for _, de := range rawEntries {
-		entryName := de.Name()
-		if entryName == "." || entryName == ".." {
-			continue
-		}
-		if obsErr := ValidateObservedEntryName(entryName); obsErr != nil {
-			return nil, obsErr
-		}
-		typ := de.Type()
-		if typ == os.ModeIrregular {
-			if fi, lerr := target.Lstat(entryName); lerr == nil {
-				typ = fi.Mode().Type()
+	// Read in bounded batches so a huge directory is never loaded whole before
+	// the max_entries bound applies.
+	const readDirBatch = 256
+	entries := make([]DirEntry, 0)
+	for {
+		batch, err := dirFile.ReadDir(readDirBatch)
+		for _, de := range batch {
+			entryName := de.Name()
+			if entryName == "." || entryName == ".." {
+				continue
+			}
+			if obsErr := ValidateObservedEntryName(entryName); obsErr != nil {
+				return nil, obsErr
+			}
+			typ := de.Type()
+			if typ == os.ModeIrregular {
+				if fi, lerr := target.Lstat(entryName); lerr == nil {
+					typ = fi.Mode().Type()
+				}
+			}
+			var kind FileKind
+			switch {
+			case typ&os.ModeSymlink != 0:
+				kind = KindSymlink
+			case typ.IsDir():
+				kind = KindDirectory
+			case typ.IsRegular():
+				kind = KindRegularFile
+			default:
+				kind = KindOther
+			}
+			entries = append(entries, DirEntry{Name: entryName, Kind: kind})
+			if len(entries) > opts.MaxEntries {
+				return nil, newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
 			}
 		}
-		var kind FileKind
-		switch {
-		case typ&os.ModeSymlink != 0:
-			kind = KindSymlink
-		case typ.IsDir():
-			kind = KindDirectory
-		case typ.IsRegular():
-			kind = KindRegularFile
-		default:
-			kind = KindOther
+		if err == io.EOF {
+			break
 		}
-		entries = append(entries, DirEntry{Name: entryName, Kind: kind})
-		if len(entries) > opts.MaxEntries {
-			return nil, newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
+		if err != nil {
+			return nil, newError(ErrIo, "failed reading directory entries")
 		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })

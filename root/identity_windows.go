@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"unsafe"
 )
 
 const platformNoFollowFlag = 0
@@ -33,16 +34,31 @@ func objectIDFromRoot(r *os.Root, _ os.FileInfo) (ObjectId, *Error) {
 	return windowsObjectIDFromHandle(syscall.Handle(f.Fd()))
 }
 
+// fileIDInfo mirrors FILE_ID_INFO: the volume serial number and the 128-bit
+// file identifier (F6 requires the full FILE_ID_128, not the 64-bit index).
+type fileIDInfo struct {
+	VolumeSerialNumber uint64
+	FileID             [16]byte
+}
+
+const fileIDInfoClass = 18 // FILE_INFO_BY_HANDLE_CLASS FileIdInfo
+
+var procGetFileInformationByHandleEx = syscall.NewLazyDLL("kernel32.dll").NewProc("GetFileInformationByHandleEx")
+
 func windowsObjectIDFromHandle(h syscall.Handle) (ObjectId, *Error) {
-	var d syscall.ByHandleFileInformation
-	if err := syscall.GetFileInformationByHandle(h, &d); err != nil {
-		return ObjectId{}, newError(ErrIo, "GetFileInformationByHandle failed")
+	var info fileIDInfo
+	r1, _, _ := procGetFileInformationByHandleEx.Call(
+		uintptr(h),
+		uintptr(fileIDInfoClass),
+		uintptr(unsafe.Pointer(&info)),
+		unsafe.Sizeof(info),
+	)
+	if r1 == 0 {
+		return ObjectId{}, newError(ErrIo, "FileIdInfo query failed")
 	}
-	vol := uint64(d.VolumeSerialNumber)
-	idx := (uint64(d.FileIndexHigh) << 32) | uint64(d.FileIndexLow)
 	return ObjectId{
 		Kind:         "windows",
-		VolumeSerial: fmt.Sprintf("%016X", vol),
-		FileID128:    fmt.Sprintf("%016X%016X", uint64(0), idx),
+		VolumeSerial: fmt.Sprintf("%016X", info.VolumeSerialNumber),
+		FileID128:    fmt.Sprintf("%X", info.FileID[:]),
 	}, nil
 }

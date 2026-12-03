@@ -67,7 +67,10 @@ The TypeScript package ships prebuilt addons for exactly these four targets.
 carries no compatibility promise until the repository reaches `locked`.
 Containment is graded in Go only in the cells above; it is not verified in Go
 on any other OS or architecture and must not be relied on there. `no-links/v0`
-is refused with `unsupported_capability`.
+is refused with `unsupported_capability`. The Go walker checks each component
+and then opens it through `os.Root`; identity checks refuse a swapped object,
+but a concurrent swap can make an open block. It meets the `stable_tree`
+adversary only; the open-time guarantees above describe the Rust tree.
 
 **Not claimed:** `no-links/v0`; the `concurrent_rename_resistant` adversary
 (every cell is `stable_tree`); `no_xdev` outside Linux; network, FUSE, or other
