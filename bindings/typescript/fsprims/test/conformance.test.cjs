@@ -651,7 +651,8 @@ function gradeOpenRoot(g, c, work) {
       } else if (actualId.kind === "unix") {
         expectedIdentity = { ...actualId, inode: `${actualId.inode}999` };
       } else {
-        expectedIdentity = { ...actualId, file_id_128: `ff${actualId.file_id_128.slice(2)}` };
+        const first = (parseInt(actualId.file_id_128.slice(0, 2), 16) ^ 0xff).toString(16).padStart(2, "0");
+        expectedIdentity = { ...actualId, file_id_128: `${first}${actualId.file_id_128.slice(2)}` };
       }
     } catch {
       // The graded open reports the refusal.
@@ -1052,6 +1053,38 @@ function main() {
   );
   for (const id of claimed) {
     assert.ok(ids.includes(id), `claimed profile ${id} is a contract profile`);
+  }
+  // Numeric options are exact safe integers: no truncation, no wrapping.
+  {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-ts-bounds-"));
+    try {
+      fs.mkdirSync(path.join(work, "d"));
+      fs.writeFileSync(path.join(work, "d", "f"), "x");
+      const root = Root.open(work);
+      try {
+        const refusedWith = (fn, label) => {
+          assert.throws(fn, (e) => e instanceof FsprimsError && e.category === "invalid_name", label);
+        };
+        for (const maxEntries of [2 ** 32 + 65536, 2.7, -1, Number.NaN, 2 ** 53]) {
+          refusedWith(() => root.readDir("containment/v0", "d", { maxEntries }), `maxEntries ${maxEntries}`);
+        }
+        for (const maxSymlinkHops of [2 ** 32 + 2, 1.5, 0, 41, Number.POSITIVE_INFINITY]) {
+          refusedWith(() => root.openRead("containment/v0", "d/f", { maxSymlinkHops }), `open maxSymlinkHops ${maxSymlinkHops}`);
+          refusedWith(() => root.readDir("containment/v0", "d", { maxSymlinkHops }), `readDir maxSymlinkHops ${maxSymlinkHops}`);
+          refusedWith(() => root.createExclusive("containment/v0", "d/n", { maxSymlinkHops }), `create maxSymlinkHops ${maxSymlinkHops}`);
+        }
+        for (const maxBytes of [2 ** 53, 1.5, -1]) {
+          refusedWith(() => root.openRead("containment/v0", "d/f", { maxBytes }), `maxBytes ${maxBytes}`);
+        }
+        assert.strictEqual(fs.existsSync(path.join(work, "d", "n")), false, "refused create made nothing");
+        assert.deepStrictEqual(root.readDir("containment/v0", "d", { maxEntries: 1, maxSymlinkHops: 40 }).map((e) => e.name), ["f"]);
+        assert.strictEqual(root.openRead("containment/v0", "d/f", { maxBytes: 1, maxSymlinkHops: 1 }).toString(), "x");
+      } finally {
+        root.close();
+      }
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
   }
   // A capability the claim refuses is refused under the supported profile.
   assert.deepStrictEqual(claims.capabilities, { no_xdev: "unsupported_capability" });

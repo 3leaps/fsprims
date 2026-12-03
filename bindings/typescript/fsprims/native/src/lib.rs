@@ -176,6 +176,30 @@ fn parse_max_bytes(raw: Option<f64>) -> std::result::Result<u64, NativeError> {
     }
 }
 
+/// Parse `max_symlink_hops` from a JS number: an integer in `1..=40`, else
+/// `invalid_name`. Never truncates or wraps.
+#[allow(clippy::cast_possible_truncation)]
+fn parse_max_symlink_hops(raw: Option<f64>) -> std::result::Result<u8, NativeError> {
+    match raw {
+        None => Ok(DEFAULT_MAX_SYMLINK_HOPS),
+        Some(n) => match js_safe_integer(n) {
+            Some(h) if (1..=40).contains(&h) => Ok(h as u8),
+            _ => Err(NativeError::invalid_name("invalid max_symlink_hops")),
+        },
+    }
+}
+
+/// Parse `max_entries` from a JS number: an exact non-negative safe integer,
+/// else `invalid_name`; the operation then applies its own upper bound.
+fn parse_max_entries(raw: Option<f64>) -> std::result::Result<usize, NativeError> {
+    match raw {
+        None => Ok(MAX_READ_DIR_ENTRIES),
+        Some(n) => js_safe_integer(n)
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| NativeError::invalid_name("invalid max_entries")),
+    }
+}
+
 /// An exact integer in `0..=2^53-1` (`Number.MAX_SAFE_INTEGER`), else `None`.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn js_safe_integer(n: f64) -> Option<u64> {
@@ -215,7 +239,7 @@ pub struct NativeRootOptions {
 #[derive(Debug, Clone, Default)]
 pub struct NativeReadOptions {
     pub max_bytes: Option<f64>,
-    pub max_symlink_hops: Option<u32>,
+    pub max_symlink_hops: Option<f64>,
     pub capabilities: Option<NativeCapabilities>,
 }
 
@@ -223,7 +247,7 @@ pub struct NativeReadOptions {
 #[napi(object)]
 #[derive(Debug, Clone, Default)]
 pub struct NativeCreateOptions {
-    pub max_symlink_hops: Option<u32>,
+    pub max_symlink_hops: Option<f64>,
     pub capabilities: Option<NativeCapabilities>,
 }
 
@@ -231,8 +255,8 @@ pub struct NativeCreateOptions {
 #[napi(object)]
 #[derive(Debug, Clone, Default)]
 pub struct NativeReadDirOptions {
-    pub max_entries: Option<u32>,
-    pub max_symlink_hops: Option<u32>,
+    pub max_entries: Option<f64>,
+    pub max_symlink_hops: Option<f64>,
     pub capabilities: Option<NativeCapabilities>,
 }
 
@@ -557,10 +581,9 @@ pub fn open_read_native(
             }
         }
     };
-    let max_symlink_hops = match raw_opts.max_symlink_hops {
-        None => DEFAULT_MAX_SYMLINK_HOPS,
-        Some(h) if (1..=40).contains(&h) => h as u8,
-        Some(_) => {
+    let max_symlink_hops = match parse_max_symlink_hops(raw_opts.max_symlink_hops) {
+        Ok(h) => h,
+        Err(e) => {
             return OpenReadOutcome {
                 ok: false,
                 data: None,
@@ -568,7 +591,7 @@ pub fn open_read_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
-                error: Some(NativeError::invalid_name("invalid max_symlink_hops")),
+                error: Some(e),
             }
         }
     };
@@ -671,16 +694,15 @@ pub fn create_exclusive_native(
             }
         }
     };
-    let max_symlink_hops = match raw_opts.max_symlink_hops {
-        None => DEFAULT_MAX_SYMLINK_HOPS,
-        Some(h) if (1..=40).contains(&h) => h as u8,
-        Some(_) => {
+    let max_symlink_hops = match parse_max_symlink_hops(raw_opts.max_symlink_hops) {
+        Ok(h) => h,
+        Err(e) => {
             return CreateExclusiveOutcome {
                 ok: false,
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
-                error: Some(NativeError::invalid_name("invalid max_symlink_hops")),
+                error: Some(e),
             }
         }
     };
@@ -769,18 +791,23 @@ pub fn read_dir_native(
             }
         }
     };
-    let max_entries = raw_opts
-        .max_entries
-        .map(|n| n as usize)
-        .unwrap_or(MAX_READ_DIR_ENTRIES);
-    let max_symlink_hops = match raw_opts.max_symlink_hops {
-        None => DEFAULT_MAX_SYMLINK_HOPS,
-        Some(h) if (1..=40).contains(&h) => h as u8,
-        Some(_) => {
+    let max_entries = match parse_max_entries(raw_opts.max_entries) {
+        Ok(n) => n,
+        Err(e) => {
             return ReadDirOutcome {
                 ok: false,
                 entries: None,
-                error: Some(NativeError::invalid_name("invalid max_symlink_hops")),
+                error: Some(e),
+            }
+        }
+    };
+    let max_symlink_hops = match parse_max_symlink_hops(raw_opts.max_symlink_hops) {
+        Ok(h) => h,
+        Err(e) => {
+            return ReadDirOutcome {
+                ok: false,
+                entries: None,
+                error: Some(e),
             }
         }
     };
