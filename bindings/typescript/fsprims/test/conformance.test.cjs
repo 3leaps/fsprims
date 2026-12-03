@@ -585,10 +585,7 @@ function fileIdLow64(hex) {
 function checkIdentityAt(g, check, p, identity) {
   let st;
   try {
-    st =
-      process.platform === "win32"
-        ? fs.statSync(p, { bigint: true })
-        : fs.lstatSync(p, { bigint: true });
+    st = hostStat(p, process.platform === "win32");
   } catch (e) {
     g.fail(check, `independent stat of ${p}: ${e.message}`);
     return;
@@ -602,37 +599,30 @@ function checkIdentityAt(g, check, p, identity) {
         `identity ${JSON.stringify(identity)} is not dev=${st.dev} ino=${st.ino} of ${p}`,
       );
     }
-  } else if (!sameWindowsIno(fileIdLow64(identity.file_id_128), st.ino)) {
+  } else if (fileIdLow64(identity.file_id_128) !== st.ino) {
     g.fail(check, `identity ${JSON.stringify(identity)} is not ino=${st.ino} of ${p}`);
   }
 }
 
-/**
- * Whether two host stats name one object. Where Deno on Windows rounds the
- * ino (above 2^53), neighbouring file ids can round together, so the birth
- * time must agree as well there.
- */
-function sameHostObject(l, r) {
-  if (l.dev !== r.dev || l.ino !== r.ino) return false;
-  if (typeof Deno !== "undefined" && process.platform === "win32" && l.ino > 2n ** 53n) {
-    return l.birthtimeNs === r.birthtimeNs;
-  }
-  return true;
-}
+// Deno on Windows reports ino through a double, so above 2^53 it is not
+// exact. There the independent stat comes from Node, which reports it exactly.
+const EXACT_STAT_VIA_NODE = typeof Deno !== "undefined" && process.platform === "win32";
+const EXACT_STAT_SCRIPT =
+  "const fs=require('node:fs');const [p,f]=process.argv.slice(1);" +
+  "const st=f==='1'?fs.statSync(p,{bigint:true}):fs.lstatSync(p,{bigint:true});" +
+  "process.stdout.write(st.dev+' '+st.ino);";
 
-/**
- * Deno on Windows reports a bigint ino that went through a double, so above
- * 2^53 only its rounded value is known; compare at that precision there and
- * exactly everywhere else.
- */
-function sameWindowsIno(low64, ino) {
-  if (low64 === ino) return true;
-  return (
-    typeof Deno !== "undefined" &&
-    process.platform === "win32" &&
-    ino > 2n ** 53n &&
-    Number(low64) === Number(ino)
-  );
+/** dev and ino of p, exact, from a stat that does not go through fsprims. */
+function hostStat(p, follow) {
+  if (EXACT_STAT_VIA_NODE) {
+    const out = execFileSync("node", ["-e", EXACT_STAT_SCRIPT, p, follow ? "1" : "0"], {
+      encoding: "utf8",
+    });
+    const [dev, ino] = out.trim().split(" ");
+    return { dev: BigInt(dev), ino: BigInt(ino) };
+  }
+  const st = follow ? fs.statSync(p, { bigint: true }) : fs.lstatSync(p, { bigint: true });
+  return { dev: st.dev, ino: st.ino };
 }
 
 function entryKind(st) {
@@ -825,9 +815,9 @@ function gradeHeldHandle(g, c, work) {
         }),
       }));
       if (actual.outcome === "accepted") {
-        const l = fs.lstatSync(left.hostPath, { bigint: true });
-        const r = fs.lstatSync(right.hostPath, { bigint: true });
-        const want = sameHostObject(l, r);
+        const l = hostStat(left.hostPath, false);
+        const r = hostStat(right.hostPath, false);
+        const want = l.dev === r.dev && l.ino === r.ino;
         if (actual.same_object !== want) {
           g.fail(
             "same_object",
@@ -1129,6 +1119,34 @@ function main() {
   for (const id of claimed) {
     assert.ok(ids.includes(id), `claimed profile ${id} is a contract profile`);
   }
+  // The independent identity check is exact: an identity one off in its
+  // lowest bit, which a double above 2^53 cannot tell apart, fails it.
+  {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-ts-idctl-"));
+    try {
+      const root = Root.open(work);
+      const id = root.identity();
+      root.close();
+      const exact = new Grade("identity-control");
+      checkIdentityAt(exact, "identity", work, id);
+      assert.ok(exact.ok(), String(exact));
+      const offByOne =
+        id.kind === "unix"
+          ? { ...id, inode: String(BigInt(id.inode) ^ 1n) }
+          : {
+              ...id,
+              file_id_128:
+                (Number.parseInt(id.file_id_128.slice(0, 2), 16) ^ 1).toString(16).padStart(2, "0") +
+                id.file_id_128.slice(2),
+            };
+      const off = new Grade("identity-control");
+      checkIdentityAt(off, "identity", work, offByOne);
+      assert.ok(off.caughtBy("identity"), "an identity one off in its lowest bit passed the check");
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+
   // Numeric options are exact safe integers: no truncation, no wrapping.
   {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-ts-bounds-"));
