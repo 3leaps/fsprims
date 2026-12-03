@@ -560,9 +560,37 @@ function checkIdentityAt(g, check, p, identity) {
         `identity ${JSON.stringify(identity)} is not dev=${st.dev} ino=${st.ino} of ${p}`,
       );
     }
-  } else if (fileIdLow64(identity.file_id_128) !== st.ino) {
+  } else if (!sameWindowsIno(fileIdLow64(identity.file_id_128), st.ino)) {
     g.fail(check, `identity ${JSON.stringify(identity)} is not ino=${st.ino} of ${p}`);
   }
+}
+
+/**
+ * Whether two host stats name one object. Where Deno on Windows rounds the
+ * ino (above 2^53), neighbouring file ids can round together, so the birth
+ * time must agree as well there.
+ */
+function sameHostObject(l, r) {
+  if (l.dev !== r.dev || l.ino !== r.ino) return false;
+  if (typeof Deno !== "undefined" && process.platform === "win32" && l.ino > 2n ** 53n) {
+    return l.birthtimeNs === r.birthtimeNs;
+  }
+  return true;
+}
+
+/**
+ * Deno on Windows reports a bigint ino that went through a double, so above
+ * 2^53 only its rounded value is known; compare at that precision there and
+ * exactly everywhere else.
+ */
+function sameWindowsIno(low64, ino) {
+  if (low64 === ino) return true;
+  return (
+    typeof Deno !== "undefined" &&
+    process.platform === "win32" &&
+    ino > 2n ** 53n &&
+    Number(low64) === Number(ino)
+  );
 }
 
 function entryKind(st) {
@@ -757,7 +785,7 @@ function gradeHeldHandle(g, c, work) {
       if (actual.outcome === "accepted") {
         const l = fs.lstatSync(left.hostPath, { bigint: true });
         const r = fs.lstatSync(right.hostPath, { bigint: true });
-        const want = l.dev === r.dev && l.ino === r.ino;
+        const want = sameHostObject(l, r);
         if (actual.same_object !== want) {
           g.fail(
             "same_object",

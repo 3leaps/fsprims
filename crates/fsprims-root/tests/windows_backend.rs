@@ -61,15 +61,22 @@ impl Drop for Workspace {
     }
 }
 
+// `mklink` reads a `/` inside an argument as a switch, so both paths are
+// passed with backslashes only.
 fn junction(target: &Path, link: &Path) {
-    let status = Command::new("cmd")
+    let native = |p: &Path| p.as_os_str().to_string_lossy().replace('/', "\\");
+    let out = Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
+        .arg(native(link))
+        .arg(native(target))
         .output()
-        .expect("invoke mklink /J")
-        .status;
-    assert!(status.success(), "mklink /J failed");
+        .expect("invoke mklink /J");
+    assert!(
+        out.status.success(),
+        "mklink /J failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn assert_denied(err: &Error, reason: PolicyReason) {

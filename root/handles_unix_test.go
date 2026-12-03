@@ -8,18 +8,27 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"syscall"
 	"testing"
 
 	"github.com/3leaps/fsprims/root"
 )
 
+// openDescriptors counts open descriptors by probing each one with fstat.
+// Listing /dev/fd would open a descriptor of its own, and on macOS that
+// listing can fail on the descriptor it just closed.
 func openDescriptors(t *testing.T) int {
 	t.Helper()
-	entries, err := os.ReadDir("/dev/fd")
-	if err != nil {
-		t.Fatalf("list /dev/fd: %v", err)
+	open := 0
+	var st syscall.Stat_t
+	for fd := 0; fd < 4096; fd++ {
+		if err := syscall.Fstat(fd, &st); err == nil {
+			open++
+		} else if err != syscall.EBADF {
+			t.Fatalf("fstat %d: %v", fd, err)
+		}
 	}
-	return len(entries)
+	return open
 }
 
 // Every directory handle acquired while walking is closed when the operation
