@@ -19,8 +19,14 @@ expected="$(
 # A malformed package list is refused rather than shrinking the inventory.
 list_fixture="$scratch/list-fixture"
 mkdir -p "$list_fixture/scripts" "$list_fixture/config/release"
-cp "$root/scripts/release-common.sh" "$list_fixture/scripts/"
+cp "$root/scripts/release-common.sh" "$root/scripts/release-gh.sh" "$list_fixture/scripts/"
 printf '1.2.3\n' >"$list_fixture/VERSION"
+# The fixture accepts the committed list, so each refusal below is the list's.
+cp "$root/config/release/npm-packages.txt" "$list_fixture/config/release/"
+[[ "$(bash -c 'source "$1/scripts/release-common.sh"; release_npm_packages' _ "$list_fixture")" == "$(cat "$root/config/release/npm-packages.txt")" ]] || {
+    echo 'error: the package-list fixture refuses the committed list' >&2
+    exit 1
+}
 for bad in '@3leaps/fsprims' $'@3leaps/fsprims\n@3leaps/fsprims-darwin-arm64' $'@3leaps/fsprims-darwin-arm64\n@3leaps/fsprims-darwin-arm64\n@3leaps/fsprims' $'@3leaps/other-darwin-arm64\n@3leaps/fsprims' $'@3leaps/fsprims-darwin-arm64\n@3leaps/fsprims-linux-x64-gnu' $'@3leaps/fsprims-darwin-arm64\n@3leaps/fsprims\n@3leaps/fsprims-linux-x64-gnu'; do
     printf '%s\n' "$bad" >"$list_fixture/config/release/npm-packages.txt"
     if bash -c 'source "$1/scripts/release-common.sh"; release_npm_packages' _ "$list_fixture" >/dev/null 2>&1; then

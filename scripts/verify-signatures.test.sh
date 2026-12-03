@@ -81,10 +81,13 @@ sign_two() {
 			--output "$dir/$manifest.asc" "$dir/$manifest" 2>/dev/null
 	done
 }
-sign_two "$scratch/gpg" --local-user "$subkey!" --local-user "$primary!"
-[ "$(gpg --homedir "$scratch/gpg" --batch --status-fd 1 --verify "$dir/SHA256SUMS.asc" "$dir/SHA256SUMS" 2>/dev/null | grep -c VALIDSIG)" = 2 ]
-fail verify
-grep -q 'SHA256SUMS PGP signature INVALID' "$scratch/out"
+for order in "$subkey! $primary!" "$primary! $subkey!"; do
+	read -r first second <<<"$order"
+	sign_two "$scratch/gpg" --local-user "$first" --local-user "$second"
+	[ "$(gpg --homedir "$scratch/gpg" --batch --status-fd 1 --verify "$dir/SHA256SUMS.asc" "$dir/SHA256SUMS" 2>/dev/null | grep -c VALIDSIG)" = 2 ]
+	fail verify
+	grep -q 'SHA256SUMS PGP signature INVALID' "$scratch/out"
+done
 
 # A missing OpenPGP signature fails; it is not optional.
 sign_all "$scratch/gpg" "$subkey!"
