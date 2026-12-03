@@ -315,7 +315,9 @@ type HeldFile struct {
 	generation uint64
 }
 
-func (h *HeldFile) File() *os.File             { return h.file }
+func (h *HeldFile) File() *os.File { return h.file }
+
+// Identity is the object identity captured when the handle was acquired.
 func (h *HeldFile) Identity() ObjectId         { return h.identity }
 func (h *HeldFile) LifetimeGeneration() uint64 { return h.generation }
 func (h *HeldFile) Close() error               { return h.file.Close() }
@@ -365,10 +367,19 @@ func SameObjectWith(left *HeldFile, leftGen uint64, right *HeldFile, rightGen ui
 	if caps.NoXdev || caps.Adversary == AdversaryConcurrentRenameResistant {
 		return false, newError(ErrUnsupportedCapability, "requested capability is unsupported for same_object")
 	}
-	if left.identity.Kind != right.identity.Kind {
+	// Compare identities read from the live handles now; a closed handle fails.
+	leftStat, err := left.StatWith(leftGen, caps)
+	if err != nil {
+		return false, err
+	}
+	rightStat, err := right.StatWith(rightGen, caps)
+	if err != nil {
+		return false, err
+	}
+	if leftStat.Identity.Kind != rightStat.Identity.Kind {
 		return false, newError(ErrUnsupportedCapability, "incompatible object identity namespaces")
 	}
-	return left.identity == right.identity, nil
+	return leftStat.Identity == rightStat.Identity, nil
 }
 
 // Root is an open directory handle anchoring rooted filesystem operations.
@@ -385,11 +396,11 @@ func OpenRoot(path string) (*Root, *Error) {
 
 // OpenRootWith acquires a held root directory handle with explicit options under F2.
 func OpenRootWith(path string, opts RootOptions) (*Root, *Error) {
-	if opts.Capabilities.NoXdev || opts.Capabilities.Adversary == AdversaryConcurrentRenameResistant {
-		return nil, newError(ErrUnsupportedCapability, "requested capability is unsupported for open_root")
-	}
 	if path == "" || strings.IndexByte(path, 0) >= 0 {
 		return nil, newError(ErrInvalidName, "root path must not be empty or contain NUL")
+	}
+	if opts.Capabilities.NoXdev || opts.Capabilities.Adversary == AdversaryConcurrentRenameResistant {
+		return nil, newError(ErrUnsupportedCapability, "requested capability is unsupported for open_root")
 	}
 	fi, err := os.Lstat(path)
 	if err != nil {

@@ -62,3 +62,39 @@ func TestOpenReadMaxBytesBounds(t *testing.T) {
 		t.Fatalf("max_bytes=4: got %v, want bound_exceeded", err)
 	}
 }
+
+// same_object reads identities from live handles: a closed handle fails, and
+// open_root validates its path before capability selection.
+func TestSameObjectRefusesClosedHandleAndRootOrder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "root")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, rerr := root.OpenRoot(dir)
+	if rerr != nil {
+		t.Fatalf("open root: %v", rerr)
+	}
+	defer func() { _ = r.Close() }()
+	_, a, err := r.OpenReadWith(root.ProfileContainment, "f", root.ReadOptions{MaxBytes: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, b, err := r.OpenReadWith(root.ProfileContainment, "f", root.ReadOptions{MaxBytes: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if same, err := root.SameObject(a, b); err != nil || !same {
+		t.Fatalf("live handles: got %v, %v; want true", same, err)
+	}
+	_ = a.Close()
+	if _, err := root.SameObject(a, b); err == nil || err.Kind != root.ErrIo {
+		t.Fatalf("closed handle: got %v, want io_error", err)
+	}
+	if _, err := root.OpenRootWith("", root.RootOptions{Capabilities: root.RequestCapabilities{NoXdev: true}}); err == nil || err.Kind != root.ErrInvalidName {
+		t.Fatalf("empty root path with no_xdev: got %v, want invalid_name", err)
+	}
+}
