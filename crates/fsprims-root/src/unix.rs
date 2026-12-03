@@ -203,13 +203,13 @@ impl OsRoot {
                     enforcement: EnforcementMode::ManualStepwise,
                     kernel_mechanism: "openat(O_NOFOLLOW|O_CLOEXEC) handle stack".to_owned(),
                     evidence_refs: vec!["evidence:ddr-0001-capprobe".to_owned()],
-                    no_xdev: self.mount_id.is_some(),
+                    no_xdev: crate::NO_XDEV_QUALIFIED && self.mount_id.is_some(),
                 });
             }
         }
         Capabilities {
             profiles: crate::SUPPORTED_PROFILES.to_vec(),
-            no_xdev_supported: self.mount_id.is_some(),
+            no_xdev_supported: crate::NO_XDEV_QUALIFIED && self.mount_id.is_some(),
             filesystem: self.filesystem.clone(),
             cells,
         }
@@ -226,6 +226,12 @@ impl OsRoot {
             return Err(Error::new(
                 ErrorKind::UnsupportedCapability,
                 "concurrent_rename_resistant is not supported by the manual walker",
+            ));
+        }
+        if caps.no_xdev && !crate::NO_XDEV_QUALIFIED {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "mount-boundary no_xdev is not qualified in this release",
             ));
         }
         if caps.no_xdev {

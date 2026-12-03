@@ -46,6 +46,13 @@ use windows::{OsHeldFile, OsRoot};
 /// profiles.
 pub const SUPPORTED_PROFILES: &[Profile] = &[Profile::Containment];
 
+/// Whether this release enforces `capabilities.no_xdev` (mount-boundary refusal).
+///
+/// `false`: no release cell has a graded same-device bind-mount negative control
+/// yet, so a `no_xdev` request fails with [`ErrorKind::UnsupportedCapability`] and
+/// capability reports advertise `no_xdev: false`.
+pub(crate) const NO_XDEV_QUALIFIED: bool = false;
+
 /// Capability selection for the requested profile (`F5`/`F7`): refuse a profile
 /// outside `enabled` before acting. No silent downgrade.
 pub(crate) fn select_profile(profile: Profile, enabled: &[Profile]) -> Result<()> {

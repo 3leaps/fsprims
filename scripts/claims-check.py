@@ -7,16 +7,18 @@ one grade, and conformance/vectors.json adds fsprims-authored vectors. This
 script checks both with the vendored reference interpreter, never with an
 fsprims implementation:
 
-- the claim pin matches contract/PIN.md;
+- the claim pin matches contract/PIN.md field by field;
 - every vendored case id is graded exactly once, and each grade is allowed for
   that case's profile and operation;
-- under a reference model (the contract interpreter, plus refusal of any
-  unsupported profile after lexical validation and before acting):
+- every vector validates against the vendored cases.schema.json (via goneat)
+  and states a complete expectation;
+- under a reference model (the contract interpreter, gated at capability
+  selection: an unclaimed profile or unsupported capability is refused after
+  shape and lexical validation and before resolution or mutation):
   `as_vendored` cases meet their vendored expectation, `refused` cases meet the
-  claim's refusal expectation without mutation, and every vector meets its own
-  expectation;
-- every `also_under` re-grade meets the vendored expectation under the
-  contract interpreter with only the profile changed.
+  claim's refusal expectation without mutation, `also_under` re-grades meet
+  the vendored expectation with only the profile changed, and every vector
+  meets its own expectation.
 
 Standard library only. The vendored interpreter is loaded without running its
 own controls (`make contract-oracle` runs those).
@@ -27,6 +29,8 @@ import copy
 import json
 import re
 import runpy
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,15 +55,54 @@ def load_json(path: Path, strict):
     return strict(path.read_text(encoding="utf-8"))
 
 
+PIN_COMMIT = re.compile(r"^\| Commit \| `([0-9a-f]{40})` \(tag `([^`]+)`\) \|$", re.M)
+PIN_TREE = re.compile(r"^\| Family tree `schemas/filesystem-access/v0` \| `([0-9a-f]{40})` \|$", re.M)
+
+
 def check_pin(claims: dict) -> None:
     pin_text = PIN.read_text(encoding="utf-8")
-    pin = claims.get("pin", {})
-    for key in ("crucible_commit", "crucible_tag", "schema_tree"):
-        value = pin.get(key)
-        if not isinstance(value, str) or not value:
-            fail(f"claims pin is missing {key}")
-        if f"`{value}`" not in pin_text and f"tag `{value}`" not in pin_text:
-            fail(f"claims pin {key}={value} does not match contract/PIN.md")
+    commits, trees = PIN_COMMIT.findall(pin_text), PIN_TREE.findall(pin_text)
+    if len(commits) != 1 or len(trees) != 1:
+        fail("contract/PIN.md must have exactly one Commit row and one family tree row")
+    expected = {
+        "crucible_commit": commits[0][0],
+        "crucible_tag": commits[0][1],
+        "schema_tree": trees[0],
+    }
+    if claims.get("pin") != expected:
+        fail(f"claims pin {claims.get('pin')} does not match contract/PIN.md {expected}")
+
+
+def validate_vectors_schema() -> None:
+    goneat = shutil.which("goneat")
+    if goneat is None:
+        fail("goneat is required to validate vectors.json against cases.schema.json")
+    family = CASES.parent
+    result = subprocess.run(
+        [goneat, "validate", "data", "--schema-file", str(family / "cases.schema.json"),
+         "--ref-dir", str(family), "--data", str(VECTORS), "--format", "json"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, timeout=60,
+    )
+    try:
+        report, _ = json.JSONDecoder().raw_decode(
+            (result.stdout if result.stdout.strip() else result.stderr).lstrip()
+        )
+    except ValueError:
+        fail(f"goneat returned no validation report: {result.stderr[:300]}")
+    if result.returncode != 0 or report.get("valid") is not True:
+        fail(f"vectors.json does not validate against cases.schema.json: {json.dumps(report)[:600]}")
+
+
+def check_expectation_complete(case: dict) -> None:
+    cid, exp = case["id"], case["expected"]
+    if exp.get("outcome") == "refused":
+        if "category" not in exp:
+            fail(f"{cid}: a refusal must state its category")
+        if exp["category"] == "policy_denied" and "reason" not in exp:
+            fail(f"{cid}: policy_denied must state its reason")
+    elif case["operation"] in PATH_OPS and "resolved_path" not in exp:
+        fail(f"{cid}: an accepted path operation must state resolved_path")
 
 
 def main() -> int:
@@ -67,32 +110,50 @@ def main() -> int:
     strict = interp["strict"]
     check_case = interp["check_case"]
     resolve = interp["resolve"]
-    admitted_components = interp["admitted_components"]
     Refusal = interp["Refusal"]
 
     corpus = load_json(CASES, strict)["cases"]
     claims = load_json(CLAIMS, strict)
     vectors_doc = load_json(VECTORS, strict)
 
+    claim_keys = {"claims", "contract", "pin", "profiles", "capabilities", "refusal", "vendored"}
+    if set(claims) != claim_keys:
+        fail(f"claims.json keys must be exactly {sorted(claim_keys)}")
     if claims.get("contract") != "filesystem-access/v0":
         fail("claims contract must be filesystem-access/v0")
     check_pin(claims)
+    validate_vectors_schema()
 
     profiles = claims.get("profiles", {})
     supported = {p for p, status in profiles.items() if status == "supported"}
     refused_profiles = {p for p, status in profiles.items() if status == "unsupported_capability"}
-    if supported != {"containment/v0"} or refused_profiles != {"no-links/v0"}:
+    if set(profiles) != {"containment/v0", "no-links/v0"} or supported != {"containment/v0"} or refused_profiles != {"no-links/v0"}:
         fail("profiles must claim containment/v0 supported and no-links/v0 unsupported_capability")
+    if claims.get("capabilities") != {"no_xdev": "unsupported_capability"}:
+        fail("capabilities must declare no_xdev unsupported_capability")
     refusal = claims.get("refusal")
     if refusal != {"outcome": "refused", "category": "unsupported_capability"}:
         fail("refusal expectation must be refused/unsupported_capability")
 
-    def reference(case, state):
-        """Contract interpreter plus capability selection for the claimed profiles."""
-        if case["operation"] in PATH_OPS and case["profile"] not in supported:
-            admitted_components(case["name"], case["profile"])
+    # Gate the interpreter at the start of resolution: its shape, lexical and
+    # adversary checks run first, as in F7, and nothing is resolved or mutated
+    # for an unclaimed profile or an unsupported capability.
+    interp_globals = resolve.__globals__
+    contract_walk = interp_globals["walk"]
+
+    def gated_walk(components, tree, profile, capabilities, max_hops):
+        if profile not in supported:
             raise Refusal("unsupported_capability")
-        return resolve(case, state)
+        if capabilities.get("no_xdev"):
+            raise Refusal("unsupported_capability")
+        return contract_walk(components, tree, profile, capabilities, max_hops)
+
+    def reference(case, state):
+        interp_globals["walk"] = gated_walk
+        try:
+            return resolve(case, state)
+        finally:
+            interp_globals["walk"] = contract_walk
 
     by_id = {c["id"]: c for c in corpus}
     if len(by_id) != len(corpus):
@@ -137,7 +198,7 @@ def main() -> int:
                     fail(f"{cid}: also_under must name a supported profile")
                 substituted = copy.deepcopy(case)
                 substituted["profile"] = under
-                check_case(substituted, resolve)
+                check_case(substituted, reference)
                 counts["also_under"] += 1
         else:
             fail(f"{cid}: unknown grade {grade!r}")
@@ -155,6 +216,7 @@ def main() -> int:
         seen.add(vid)
         if case.get("profile") not in supported | refused_profiles:
             fail(f"{vid}: unknown profile")
+        check_expectation_complete(case)
         check_case(copy.deepcopy(case), reference)
         if case["profile"] in refused_profiles and case["expected"] == refusal:
             refusal_vectors += 1

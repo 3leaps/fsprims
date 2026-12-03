@@ -10,6 +10,9 @@
     "containment/v0": "supported",
     "no-links/v0": "unsupported_capability"
   },
+  "capabilities": {
+    "no_xdev": "unsupported_capability"
+  },
   "refusal": {
     "outcome": "refused",
     "category": "unsupported_capability"
@@ -106,8 +109,7 @@
     },
     {
       "id": "no-xdev-crossing",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "refused"
     },
     {
       "id": "manual-concurrent-no-fallback",
