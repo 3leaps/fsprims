@@ -149,7 +149,9 @@ pin is updated, and tag verification checks the pin in the tagged commit.
   the source archive from the verified commit and refuses one that differs.
 - [ ] Record in `docs/releases/vX.Y.Z.md` (in a follow-up commit after the
   release) the runner group and the runner image version from the job logs of
-  the arm64 Linux cell, which has no versioned runner label.
+  the arm64 Linux cell, which has no versioned runner label. The image version
+  is the `Version` line after `Image:`, not the Runner Image Provisioner
+  version.
 
 ## 4. GitHub release (draft, then publish)
 
@@ -260,7 +262,7 @@ first release is published by hand from the verified release:
   ```
 
 - [ ] Register OIDC Trusted Publishing for each of the five packages
-  (`npm >= 11.5.1`):
+  (`npm trust` needs `npm >= 11.15.0`):
   `npm trust github <package> --file registry-publish.yml --repo 3leaps/fsprims --env publish-npm --allow-publish -y`
 - [ ] `scripts/release-verify-registries.sh --bootstrap-no-provenance`:
   re-verifies the signatures and checksums in `dist/published`, polls npm
