@@ -19,3 +19,10 @@ for tag in ${tags[@]+"${tags[@]}"}; do
 done
 git push --atomic origin ${refs[@]+"${refs[@]}"}
 "$tag_root/scripts/release-verify-remote-tag.sh"
+# The pushed identity, for the operator to compare and record.
+object="$(git rev-parse --verify --quiet "refs/tags/$FSPRIMS_RELEASE_TAG")" || tag_die "local tag $FSPRIMS_RELEASE_TAG is absent"
+commit="$(git rev-parse --verify --quiet "refs/tags/$FSPRIMS_RELEASE_TAG^{commit}")" || tag_die "local tag $FSPRIMS_RELEASE_TAG has no commit"
+echo "[ok] pushed $FSPRIMS_RELEASE_TAG"
+echo "FSPRIMS_EXPECTED_TAG_OBJECT=$object"
+echo "FSPRIMS_EXPECTED_COMMIT=$commit"
+echo "next: make release-verify-remote-tag, then record these with make release-record-anchor"
