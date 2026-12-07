@@ -27,6 +27,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   claim grades their cases `not_claimed` until fsprims offers them. The 62
   cases of the previous pin are unchanged.
 
+### Fixed
+
+- Windows: `create_exclusive` at an existing directory, directory symlink or
+  junction returns `already_exists` under both profiles, as for any other
+  existing final entry; it returned `wrong_type`.
+
 ## [0.1.0] - 2026-12-03
 
 Profile status `bootstrapping`: Rust operating, TypeScript shipped, Go a

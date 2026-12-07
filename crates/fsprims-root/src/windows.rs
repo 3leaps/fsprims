@@ -754,6 +754,11 @@ fn probe_leaf(parent: &OwnedHandle, leaf: &str) -> LeafState {
 ///
 /// - `STATUS_OBJECT_NAME_COLLISION`: `already_exists` (the existing entry, even a
 ///   dangling link, is not followed or mutated);
+/// - `STATUS_FILE_IS_A_DIRECTORY`: `already_exists`. `FILE_NON_DIRECTORY_FILE`
+///   makes NTFS report an existing directory-attributed entry (a directory, a
+///   directory symlink or a junction) this way instead of as a collision; the
+///   leaf is a single name in the held parent, so the status means that entry
+///   holds the name and nothing was created (F4: any existing final entry);
 /// - not-found statuses: `not_found`;
 /// - `STATUS_DELETE_PENDING`: `io_error`; the name may still be held by an
 ///   entry awaiting deletion, so `not_found` would misreport it;
@@ -771,7 +776,7 @@ fn probe_leaf(parent: &OwnedHandle, leaf: &str) -> LeafState {
 /// `unknown_mutation_outcome`. The caller must not retry blindly.
 fn classify_create_failure(status: i32, probe: impl FnOnce() -> LeafState) -> Error {
     match status {
-        STATUS_OBJECT_NAME_COLLISION => {
+        STATUS_OBJECT_NAME_COLLISION | STATUS_FILE_IS_A_DIRECTORY => {
             Error::new(ErrorKind::AlreadyExists, "target entry already exists")
         }
         STATUS_DELETE_PENDING => Error::new(
@@ -786,8 +791,7 @@ fn classify_create_failure(status: i32, probe: impl FnOnce() -> LeafState) -> Er
         | STATUS_OBJECT_PATH_SYNTAX_BAD
         | STATUS_NAME_TOO_LONG
         | STATUS_INVALID_PARAMETER
-        | STATUS_NOT_A_DIRECTORY
-        | STATUS_FILE_IS_A_DIRECTORY => map_ntstatus(status),
+        | STATUS_NOT_A_DIRECTORY => map_ntstatus(status),
         _ => match probe() {
             LeafState::Absent => map_ntstatus(status),
             LeafState::Present | LeafState::Unknown => Error::new(
@@ -1625,8 +1629,12 @@ mod tests {
     #[test]
     fn create_failure_classification() {
         let never = || -> LeafState { panic!("definite statuses must not probe") };
-        let e = classify_create_failure(STATUS_OBJECT_NAME_COLLISION, never);
-        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        for st in [STATUS_OBJECT_NAME_COLLISION, STATUS_FILE_IS_A_DIRECTORY] {
+            assert_eq!(
+                classify_create_failure(st, never).kind(),
+                ErrorKind::AlreadyExists
+            );
+        }
         assert_eq!(
             classify_create_failure(STATUS_DELETE_PENDING, never).kind(),
             ErrorKind::Io

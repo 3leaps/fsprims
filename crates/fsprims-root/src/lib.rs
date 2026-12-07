@@ -527,6 +527,12 @@ mod tests {
             .unwrap_err();
         assert_eq!(dup_err.kind(), ErrorKind::AlreadyExists);
 
+        // F4: any existing final entry is `already_exists`, a directory included.
+        for profile in [Profile::Containment, Profile::NoLinks] {
+            let err = root.create_exclusive(profile, "a").unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{err}");
+        }
+
         let (_, reopened) = root
             .open_read_with(Profile::Containment, "a/new.txt", &ReadOptions::new(16))
             .unwrap();
@@ -571,6 +577,11 @@ mod tests {
         }
         make_symlink_dir("../sub/dir", &ws.root.join("a/dir_link")).unwrap();
         make_symlink_file("../../outside/secret.txt", &ws.root.join("a/escape_link")).unwrap();
+        for profile in [Profile::Containment, Profile::NoLinks] {
+            let root = Root::open(&ws.root).unwrap();
+            let err = root.create_exclusive(profile, "a/dir_link").unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{err}");
+        }
         make_symlink_file("missing_target", &ws.root.join("a/dangling")).unwrap();
         make_symlink_file("loop_self", &ws.root.join("a/loop_self")).unwrap();
 

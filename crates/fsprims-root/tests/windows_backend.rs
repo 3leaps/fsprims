@@ -258,10 +258,13 @@ fn no_links_refuses_symlinks_and_junctions_as_reparse_points() {
     }
     assert!(!ws.root.join("a/sub/new.txt").exists());
 
-    // Exclusive create's existing-final-entry rule takes precedence (F4).
-    for name in ["a/file_link", "a/dir_link", "a/junction"] {
-        let err = root.create_exclusive(nl, name).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{name}: {err}");
+    // Exclusive create's existing-final-entry rule takes precedence (F4), under
+    // both profiles and whatever the entry's type.
+    for profile in [nl, C] {
+        for name in ["a/sub", "a/file_link", "a/dir_link", "a/junction"] {
+            let err = root.create_exclusive(profile, name).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{name}: {err}");
+        }
     }
 
     // containment/v0 still follows the relative symlink; the junction stays refused.
