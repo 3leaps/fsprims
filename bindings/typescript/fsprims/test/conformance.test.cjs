@@ -411,10 +411,8 @@ const EXPECTED_CLAIM_SKIPS = {
     "as_vendored/root-unmapped-concurrent": SKIP_UNMAPPED_REF,
     "as_vendored/fifo-root": SKIP_FIFO_WINDOWS,
     "as_vendored/fifo-leaf-containment": SKIP_FIFO_WINDOWS,
-    "refused/fifo-component": SKIP_FIFO_WINDOWS,
-    "also_under/fifo-component": SKIP_FIFO_WINDOWS,
-    "refused/read-dir-observes-fifo": SKIP_FIFO_WINDOWS,
-    "also_under/read-dir-observes-fifo": SKIP_FIFO_WINDOWS,
+    "as_vendored/fifo-component": SKIP_FIFO_WINDOWS,
+    "as_vendored/read-dir-observes-fifo": SKIP_FIFO_WINDOWS,
   },
 };
 
@@ -687,11 +685,27 @@ function gradeNative(c, adapter) {
   try {
     if (c.operation === "open_root") gradeOpenRoot(g, c, work);
     else if (c.operation === "stat" || c.operation === "same_object") gradeHeldHandle(g, c, work);
-    else gradePathOp(g, c, work, adapter);
+    else gradePathOp(g, nativeExpectation(c), work, adapter);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
   return g;
+}
+
+/**
+ * The case with the expectation this host must meet natively. On Windows every
+ * reparse point met under no-links/v0 is refused as reparse_refused
+ * (filesystem-access.md, no-links/v0); the portable recipe states link_refused.
+ */
+function nativeExpectation(c) {
+  if (
+    process.platform === "win32" &&
+    c.profile === "no-links/v0" &&
+    c.expected.reason === "link_refused"
+  ) {
+    return { ...c, expected: { ...c.expected, reason: "reparse_refused" } };
+  }
+  return c;
 }
 
 function gradeOpenRoot(g, c, work) {
@@ -960,9 +974,7 @@ function claimedVendoredJobs(corpus, claims) {
     if (entry.grade === "as_vendored") {
       jobs.push([`as_vendored/${c.id}`, c]);
     } else if (entry.grade === "refused") {
-      if (entry.also_under !== undefined) {
-        jobs.push([`also_under/${c.id}`, { ...c, profile: entry.also_under }]);
-      }
+      assert.ok(entry.also_under === undefined, `${c.id}: also_under is not a claim field`);
       jobs.push([`refused/${c.id}`, { ...c, expected: claims.refusal }]);
     } else if (entry.grade === "not_claimed") {
       assert.ok(
@@ -1101,13 +1113,13 @@ for (const [label, truncate] of [
 
 const NEGATIVE_CONTROLS = [
   ["prefix_only", "as_vendored/containment-escape-reentry", "outcome"],
-  ["check_then_open", "refused/nolinks-intermediate-link", "outcome"],
+  ["check_then_open", "as_vendored/nolinks-intermediate-link", "outcome"],
   ["child_root_delegate", "as_vendored/containment-sibling-link", "outcome"],
   ["lexical_clean", "as_vendored/containment-link-dotdot", "resolved_path"],
   ["truncate_existing_leaf", "as_vendored/create-existing-file-containment", "snapshot"],
-  ["truncate_existing_leaf", "also_under/create-existing-file-nolinks", "snapshot"],
+  ["truncate_existing_leaf", "as_vendored/create-existing-file-nolinks", "snapshot"],
   ["overwrite_existing_leaf", "as_vendored/create-existing-file-containment", "snapshot"],
-  ["overwrite_existing_leaf", "also_under/create-existing-file-nolinks", "snapshot"],
+  ["overwrite_existing_leaf", "as_vendored/create-existing-file-nolinks", "snapshot"],
 ];
 
 function main() {
@@ -1258,10 +1270,11 @@ function main() {
     );
   }
 
-  // No silent downgrade: the exported API refuses no-links/v0 for a recipe
-  // that containment/v0 accepts, reaching a/b/file through the in-root link.
+  // No silent downgrade: the exported API refuses the in-root link under
+  // no-links/v0 for a recipe that containment/v0 accepts, reaching a/b/file
+  // through that link.
   {
-    const refused = jobs.get("refused/nolinks-intermediate-link");
+    const refused = jobs.get("as_vendored/nolinks-intermediate-link");
     const downgraded = {
       ...refused,
       profile: "containment/v0",

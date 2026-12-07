@@ -16,8 +16,10 @@ from the Rust tree.
 
 Bootstrapping (`profile_status: bootstrapping` in `.fulmen/repo.yaml`). Rust is
 the operating tree, and the TypeScript binding ships from it. The Go tree is
-planned, with an importable preview. Python is planned. Every tree enforces
-`containment/v0` only and refuses `no-links/v0` with `unsupported_capability`.
+planned, with an importable preview. Python is planned. Rust and TypeScript
+enforce `containment/v0` and `no-links/v0`; Go enforces `containment/v0` only
+and refuses `no-links/v0` with `unsupported_capability`. Every tree refuses the
+`no_xdev` capability with `unsupported_capability`.
 All three runners grade the claim in `conformance/`; the graded cells are
 listed in the README.
 

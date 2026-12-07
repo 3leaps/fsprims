@@ -2,8 +2,8 @@
 // Smoke test for the installed npm packages: run from a project where
 // @3leaps/fsprims and this host's platform package were installed from the
 // release tarballs. The addon must come from the platform package (the root
-// package ships no addon), and a contained read, a refused escape and the
-// refused no-links/v0 profile must behave as the contract says.
+// package ships no addon), and a contained read under each profile, a refused
+// escape and the refused no_xdev capability must behave as the contract says.
 "use strict";
 
 const assert = require("node:assert");
@@ -23,8 +23,9 @@ const platformPackage = `@3leaps/fsprims-${expectedPlatform}`;
 const addon = require.resolve(platformPackage);
 assert.strictEqual(path.basename(addon), `fsprims.${expectedPlatform}.node`);
 
-const { FsprimsError, Root, profileIds } = require("@3leaps/fsprims");
+const { FsprimsError, Root, profileIds, supportedProfileIds } = require("@3leaps/fsprims");
 assert.deepStrictEqual(profileIds().slice().sort(), ["containment/v0", "no-links/v0"]);
+assert.deepStrictEqual(supportedProfileIds().slice().sort(), ["containment/v0", "no-links/v0"]);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-smoke-"));
 try {
@@ -33,8 +34,9 @@ try {
   try {
     assert.strictEqual(root.openRead("containment/v0", "inside.txt").toString(), "held root\n");
     assert.throws(() => root.openRead("containment/v0", "../outside.txt"), FsprimsError);
+    assert.strictEqual(root.openRead("no-links/v0", "inside.txt").toString(), "held root\n");
     assert.throws(
-      () => root.openRead("no-links/v0", "inside.txt"),
+      () => root.openRead("containment/v0", "inside.txt", { capabilities: { noXdev: true } }),
       (error) => error instanceof FsprimsError && error.category === "unsupported_capability",
     );
   } finally {

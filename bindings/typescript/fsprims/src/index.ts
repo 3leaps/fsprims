@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // @3leaps/fsprims: typed filesystem operations relative to a held root
-// implementing the filesystem-access/v0 contract. This release enforces
-// containment/v0 only; requests under no-links/v0 are refused with
-// unsupported_capability (see `supportedProfileIds()`).
+// implementing the filesystem-access/v0 contract. This release enforces both
+// containment/v0 and no-links/v0 (see `supportedProfileIds()`).
 
 import path from "node:path";
 
@@ -26,10 +25,8 @@ function native(): NativeBinding {
 /**
  * A `filesystem-access/v0` policy profile identifier.
  *
- * The contract defines both profiles. This release enforces `containment/v0`
- * only: an operation requested under `no-links/v0` fails with
- * `unsupported_capability` after name validation and before any resolution or
- * mutation. `supportedProfileIds()` lists the enforced profiles.
+ * The contract defines both profiles, and this release enforces both.
+ * `supportedProfileIds()` lists the enforced profiles.
  */
 export type ProfileId = "containment/v0" | "no-links/v0";
 export type AdversaryLevel = "stable_tree" | "concurrent_rename_resistant";
@@ -178,9 +175,9 @@ export function profileIds(): string[] {
 }
 
 /**
- * The identifiers of the profiles this release enforces (`containment/v0`).
- * Operations under `no-links/v0` fail with `unsupported_capability`; a string
- * that is not a profile identifier fails with `invalid_name`.
+ * The identifiers of the profiles this release enforces (`containment/v0` and
+ * `no-links/v0`). A string that is not a profile identifier fails with
+ * `invalid_name`.
  */
 export function supportedProfileIds(): string[] {
   return native().supportedProfileIds();

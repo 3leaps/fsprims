@@ -1030,10 +1030,8 @@ fn expected_claim_skips() -> BTreeMap<String, &'static str> {
         ),
         ("as_vendored/fifo-root", SKIP_FIFO_WINDOWS),
         ("as_vendored/fifo-leaf-containment", SKIP_FIFO_WINDOWS),
-        ("refused/fifo-component", SKIP_FIFO_WINDOWS),
-        ("also_under/fifo-component", SKIP_FIFO_WINDOWS),
-        ("refused/read-dir-observes-fifo", SKIP_FIFO_WINDOWS),
-        ("also_under/read-dir-observes-fifo", SKIP_FIFO_WINDOWS),
+        ("as_vendored/fifo-component", SKIP_FIFO_WINDOWS),
+        ("as_vendored/read-dir-observes-fifo", SKIP_FIFO_WINDOWS),
     ];
     let set = match std::env::consts::OS {
         "macos" | "linux" => unix,
@@ -1370,9 +1368,25 @@ fn grade_native(case: &JsonVal, adapter: &dyn PathAdapter) -> Grade {
     match str_field(case, "operation") {
         "open_root" => grade_open_root(&mut g, case, &guard.path),
         "stat" | "same_object" => grade_held_handle(&mut g, case, &guard.path),
-        _ => grade_path_op(&mut g, case, &guard.path, adapter),
+        _ => grade_path_op(&mut g, &native_expectation(case), &guard.path, adapter),
     }
     g
+}
+
+/// The case with the expectation this host must meet natively. On Windows
+/// every reparse point met under `no-links/v0` is refused as `reparse_refused`
+/// (filesystem-access.md, `no-links/v0`); the portable recipe states
+/// `link_refused`.
+fn native_expectation(case: &JsonVal) -> JsonVal {
+    let exp = case.get("expected").unwrap();
+    if cfg!(windows)
+        && case.get("profile").and_then(JsonVal::as_str) == Some("no-links/v0")
+        && exp.get("reason").and_then(JsonVal::as_str) == Some("link_refused")
+    {
+        let windows = set_field(exp, "reason", JsonVal::Str("reparse_refused".to_owned()));
+        return set_field(case, "expected", windows);
+    }
+    case.clone()
 }
 
 /// Host path of the accepted expectation's `resolved_path` under `base`;
@@ -1800,18 +1814,10 @@ fn claimed_vendored_jobs() -> Vec<(String, JsonVal)> {
             .unwrap_or_else(|| panic!("{id}: vendored case has no claim grade"));
         match entry.get("grade").and_then(JsonVal::as_str) {
             Some("as_vendored") => jobs.push((format!("as_vendored/{id}"), case)),
-            Some("refused") => {
-                if let Some(under) = entry.get("also_under") {
-                    jobs.push((
-                        format!("also_under/{id}"),
-                        set_field(&case, "profile", under.clone()),
-                    ));
-                }
-                jobs.push((
-                    format!("refused/{id}"),
-                    set_field(&case, "expected", refusal.clone()),
-                ));
-            }
+            Some("refused") => jobs.push((
+                format!("refused/{id}"),
+                set_field(&case, "expected", refusal.clone()),
+            )),
             Some("not_claimed") => assert!(
                 UNCLAIMED_OPS.contains(&str_field(&case, "operation")),
                 "{id}: not_claimed is only for an unclaimed operation"
@@ -2104,7 +2110,7 @@ fn negative_control_broken_adapters() {
         ),
         (
             "check_then_open",
-            "refused/nolinks-intermediate-link",
+            "as_vendored/nolinks-intermediate-link",
             &CheckThenOpen,
             "outcome",
         ),
@@ -2128,7 +2134,7 @@ fn negative_control_broken_adapters() {
         ),
         (
             "truncate_existing_leaf",
-            "also_under/create-existing-file-nolinks",
+            "as_vendored/create-existing-file-nolinks",
             &ClobberExisting { truncate: true },
             "snapshot",
         ),
@@ -2140,7 +2146,7 @@ fn negative_control_broken_adapters() {
         ),
         (
             "overwrite_existing_leaf",
-            "also_under/create-existing-file-nolinks",
+            "as_vendored/create-existing-file-nolinks",
             &ClobberExisting { truncate: false },
             "snapshot",
         ),
@@ -2157,9 +2163,10 @@ fn negative_control_broken_adapters() {
         );
     }
 
-    // No silent downgrade: the exported API refuses no-links/v0 for a recipe
-    // that containment/v0 accepts, reaching a/b/file through the in-root link.
-    let refused = &all_jobs["refused/nolinks-intermediate-link"];
+    // No silent downgrade: the exported API refuses the in-root link under
+    // no-links/v0 for a recipe that containment/v0 accepts, reaching a/b/file
+    // through that link.
+    let refused = &all_jobs["as_vendored/nolinks-intermediate-link"];
     let downgraded = set_field(
         &set_field(
             refused,

@@ -48,6 +48,7 @@
 //! | Root in the device namespace, a pipe/mailslot/`IPC$` share, a non-disk handle or `FILE_ATTRIBUTE_DEVICE` | `policy_denied` / `special_file` |
 //! | Non-directory at the root or an intermediate position | `wrong_type` |
 //! | Non-symlink reparse point during resolution | `policy_denied` / `reparse_refused` |
+//! | Any reparse point, symlinks included, during resolution under `no-links/v0` | `policy_denied` / `reparse_refused` |
 //! | Non-disk handle or `FILE_ATTRIBUTE_DEVICE` during resolution | `policy_denied` / `special_file` |
 //! | Symlink target without `SYMLINK_FLAG_RELATIVE`, rooted, or drive-qualified | `policy_denied` / `escape` |
 //! | Listed entry with `FILE_ATTRIBUTE_REPARSE_POINT` | `symlink` if `EaSize` (the reparse tag) is `IO_REPARSE_TAG_SYMLINK`, else `reparse_point` |
@@ -681,10 +682,9 @@ fn follow_symlink(
     max_hops: u8,
 ) -> Result<()> {
     if profile == Profile::NoLinks {
-        return Err(Error::policy_denied(
-            PolicyReason::LinkRefused,
-            "symbolic link refused under no-links/v0",
-        ));
+        // Under no-links/v0 every reparse point is refused as reparse_refused,
+        // symbolic links included.
+        return Err(reparse_refused());
     }
     if *hops >= max_hops {
         return Err(Error::policy_denied(

@@ -41,15 +41,10 @@ mod windows;
 #[cfg(windows)]
 use windows::{OsHeldFile, OsRoot};
 
-/// Profiles this release enforces.
-///
-/// `filesystem-access/v0` defines both [`Profile::Containment`] and
-/// [`Profile::NoLinks`]. This release enforces `containment/v0` only: an
-/// operation requested under any other profile fails with
-/// [`ErrorKind::UnsupportedCapability`] after name validation and before any
-/// resolution or mutation, and [`Root::capabilities`] reports only these
-/// profiles.
-pub const SUPPORTED_PROFILES: &[Profile] = &[Profile::Containment];
+/// Profiles this release enforces: both profiles `filesystem-access/v0`
+/// defines, [`Profile::Containment`] and [`Profile::NoLinks`].
+/// [`Root::capabilities`] reports a cell for each.
+pub const SUPPORTED_PROFILES: &[Profile] = &[Profile::Containment, Profile::NoLinks];
 
 /// Whether this release enforces `capabilities.no_xdev` (mount-boundary refusal).
 ///
@@ -510,7 +505,7 @@ mod tests {
 
         let root = Root::open(&ws.root).unwrap();
         assert!(root.capabilities().supports(Profile::Containment));
-        assert!(!root.capabilities().supports(Profile::NoLinks));
+        assert!(root.capabilities().supports(Profile::NoLinks));
 
         let data = root
             .open_read(Profile::Containment, "a/hello.txt", 5)
@@ -581,27 +576,27 @@ mod tests {
 
         let root = Root::open(&ws.root).unwrap();
 
-        // Upward-relative sibling link succeeds under containment/v0. The public API
-        // refuses no-links/v0; the retained no-links walker still refuses the link.
+        // Upward-relative sibling link succeeds under containment/v0 and is
+        // refused under no-links/v0, which follows no link.
         let bytes = root
             .open_read(Profile::Containment, "a/sibling_link", 64)
             .unwrap();
         assert_eq!(bytes, b"sibling");
-        let public_err = root
+        let no_links = root
             .open_read(Profile::NoLinks, "a/sibling_link", 64)
             .unwrap_err();
-        assert_eq!(public_err.kind(), ErrorKind::UnsupportedCapability);
-        let walker_err = root
-            .inner
-            .open_read(
-                Profile::NoLinks,
-                "a/sibling_link",
-                &ReadOptions::new(64),
-                Profile::ALL,
-            )
+        // Windows refuses every reparse point under no-links/v0 as reparse_refused.
+        let no_links_reason = if cfg!(windows) {
+            PolicyReason::ReparseRefused
+        } else {
+            PolicyReason::LinkRefused
+        };
+        assert_eq!(no_links.kind(), ErrorKind::PolicyDenied);
+        assert_eq!(no_links.reason(), Some(no_links_reason));
+        let through_dir_link = root
+            .read_dir(Profile::NoLinks, "a/dir_link", 16)
             .unwrap_err();
-        assert_eq!(walker_err.kind(), ErrorKind::PolicyDenied);
-        assert_eq!(walker_err.reason(), Some(PolicyReason::LinkRefused));
+        assert_eq!(through_dir_link.reason(), Some(no_links_reason));
 
         // Physical `..` after symlinked directory (`a/dir_link/..` -> `sub`, not `a`).
         let entries = root
@@ -640,34 +635,63 @@ mod tests {
     }
 
     #[test]
-    fn no_links_is_refused_after_name_validation_and_before_acting() {
-        let ws = TempWorkspace::new("nolinks-refused");
+    fn no_links_is_enforced_and_no_xdev_is_refused_before_acting() {
+        let ws = TempWorkspace::new("nolinks");
         fs::create_dir_all(ws.root.join("a")).unwrap();
         fs::write(ws.root.join("a/file"), b"data").unwrap();
         let root = Root::open(&ws.root).unwrap();
 
         let caps = root.capabilities();
         assert_eq!(caps.profiles, SUPPORTED_PROFILES);
-        assert!(!caps.cells.is_empty());
-        assert!(caps.cells.iter().all(|c| c.profile == Profile::Containment));
+        for profile in [Profile::Containment, Profile::NoLinks] {
+            assert!(caps.cells.iter().any(|c| c.profile == profile));
+        }
 
-        // Capability selection precedes resolution: a missing name is not probed.
+        // no-links/v0 resolves link-free names like containment/v0.
+        assert_eq!(
+            root.open_read(Profile::NoLinks, "a/file", 16).unwrap(),
+            b"data"
+        );
         let missing = root
             .open_read(Profile::NoLinks, "a/missing", 16)
             .unwrap_err();
-        assert_eq!(missing.kind(), ErrorKind::UnsupportedCapability);
-        assert_eq!(missing.reason(), None);
-        let existing = root.open_read(Profile::NoLinks, "a/file", 16).unwrap_err();
-        assert_eq!(existing.kind(), ErrorKind::UnsupportedCapability);
-        let listing = root.read_dir(Profile::NoLinks, "a", 16).unwrap_err();
-        assert_eq!(listing.kind(), ErrorKind::UnsupportedCapability);
+        assert_eq!(missing.kind(), ErrorKind::NotFound);
+        let listing = root.read_dir(Profile::NoLinks, "a", 16).unwrap();
+        assert_eq!(listing.len(), 1);
+        root.create_exclusive(Profile::NoLinks, "a/new").unwrap();
+        assert!(ws.root.join("a/new").exists());
 
-        // Capability selection precedes mutation.
-        let create = root
-            .create_exclusive(Profile::NoLinks, "a/new")
-            .unwrap_err();
-        assert_eq!(create.kind(), ErrorKind::UnsupportedCapability);
-        assert!(!ws.root.join("a/new").exists());
+        // The refused no_xdev capability is selected before resolution and
+        // before mutation, under either profile.
+        let no_xdev = RequestCapabilities {
+            no_xdev: true,
+            ..RequestCapabilities::default()
+        };
+        for profile in [Profile::Containment, Profile::NoLinks] {
+            let read = root
+                .open_read_with(
+                    profile,
+                    "a/missing",
+                    &ReadOptions {
+                        capabilities: no_xdev,
+                        ..ReadOptions::new(16)
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(read.kind(), ErrorKind::UnsupportedCapability);
+            let create = root
+                .create_exclusive_with(
+                    profile,
+                    "a/other",
+                    &CreateOptions {
+                        capabilities: no_xdev,
+                        ..CreateOptions::default()
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(create.kind(), ErrorKind::UnsupportedCapability);
+            assert!(!ws.root.join("a/other").exists());
+        }
 
         // Name validation precedes capability selection (F7).
         let dotdot = root

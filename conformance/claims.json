@@ -8,7 +8,7 @@
   },
   "profiles": {
     "containment/v0": "supported",
-    "no-links/v0": "unsupported_capability"
+    "no-links/v0": "supported"
   },
   "capabilities": {
     "no_xdev": "unsupported_capability"
@@ -21,11 +21,19 @@
     "outcome": "refused",
     "category": "unsupported_capability"
   },
+  "trees": {
+    "go": {
+      "profiles": {
+        "containment/v0": "supported",
+        "no-links/v0": "unsupported_capability"
+      }
+    }
+  },
   "vendored": [
     {
       "id": "basic-nolinks-read",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "basic-containment-read",
@@ -61,7 +69,8 @@
     },
     {
       "id": "nolinks-leaf-link",
-      "grade": "refused"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "containment-sibling-link",
@@ -81,13 +90,13 @@
     },
     {
       "id": "read-dir-observes-link",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "read-dir-bound",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "root-leaf-link",
@@ -99,8 +108,8 @@
     },
     {
       "id": "fifo-component",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "fifo-leaf-containment",
@@ -108,8 +117,7 @@
     },
     {
       "id": "no-xdev-unavailable",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored"
     },
     {
       "id": "no-xdev-crossing",
@@ -137,8 +145,8 @@
     },
     {
       "id": "create-existing-file-nolinks",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "create-existing-file-containment",
@@ -146,8 +154,8 @@
     },
     {
       "id": "create-dangling-link-nolinks",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "read-dir-containment",
@@ -159,8 +167,8 @@
     },
     {
       "id": "read-byte-bound",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "read-byte-exact",
@@ -168,8 +176,8 @@
     },
     {
       "id": "create-new-nolinks",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "create-new-containment",
@@ -177,7 +185,8 @@
     },
     {
       "id": "nolinks-intermediate-link",
-      "grade": "refused"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "hop-loop",
@@ -193,13 +202,13 @@
     },
     {
       "id": "mount-without-noxdev",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "read-dir-observes-fifo",
-      "grade": "refused",
-      "also_under": "containment/v0"
+      "grade": "as_vendored",
+      "go": "refused"
     },
     {
       "id": "create-unknown-mutation",

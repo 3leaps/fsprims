@@ -222,6 +222,60 @@ fn non_directory_in_a_directory_position_gets_no_data_access_open() {
 }
 
 #[test]
+fn no_links_refuses_symlinks_and_junctions_as_reparse_points() {
+    let ws = Workspace::new("nolinks");
+    ws.mkdir("a/sub");
+    ws.write("a/sub/file.txt", b"data");
+    ws.write("a/file.txt", b"data");
+    ws.symlink_dir("sub", "a/dir_link");
+    ws.symlink_file("file.txt", "a/file_link");
+    junction(&ws.root.join("a/sub"), &ws.root.join("a/junction"));
+    let root = Root::open(&ws.root).unwrap();
+    let nl = Profile::NoLinks;
+
+    // The link-free names resolve.
+    assert_eq!(root.open_read(nl, "a/sub/file.txt", 16).unwrap(), b"data");
+    assert_eq!(root.read_dir(nl, "a/sub", 16).unwrap().len(), 1);
+
+    // A leaf symlink, an intermediate directory symlink and an intermediate junction.
+    for name in ["a/file_link", "a/dir_link/file.txt", "a/junction/file.txt"] {
+        assert_denied(
+            &root.open_read(nl, name, 16).unwrap_err(),
+            PolicyReason::ReparseRefused,
+        );
+    }
+    for name in ["a/dir_link", "a/junction"] {
+        assert_denied(
+            &root.read_dir(nl, name, 16).unwrap_err(),
+            PolicyReason::ReparseRefused,
+        );
+    }
+    for name in ["a/dir_link/new.txt", "a/junction/new.txt"] {
+        assert_denied(
+            &root.create_exclusive(nl, name).unwrap_err(),
+            PolicyReason::ReparseRefused,
+        );
+    }
+    assert!(!ws.root.join("a/sub/new.txt").exists());
+
+    // Exclusive create's existing-final-entry rule takes precedence (F4).
+    for name in ["a/file_link", "a/dir_link", "a/junction"] {
+        let err = root.create_exclusive(nl, name).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{name}: {err}");
+    }
+
+    // containment/v0 still follows the relative symlink; the junction stays refused.
+    assert_eq!(
+        root.open_read(C, "a/dir_link/file.txt", 16).unwrap(),
+        b"data"
+    );
+    assert_denied(
+        &root.open_read(C, "a/junction/file.txt", 16).unwrap_err(),
+        PolicyReason::ReparseRefused,
+    );
+}
+
+#[test]
 fn root_leaf_links_reparse_points_and_files_are_refused() {
     let ws = Workspace::new("rootleaf");
     let real = ws.top.join("real");
