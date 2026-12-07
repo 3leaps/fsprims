@@ -3,7 +3,7 @@
 How a maintainer cuts a fsprims release. A release is one signed annotated
 tag, `vX.Y.Z`, at a commit of `main`. It releases the Rust crates
 (`fsprims-core`, then `fsprims-root`), the root Go module (by tag only), and
-the npm packages (four platform packages, then `@3leaps/fsprims`) together.
+the npm packages (five platform packages, then `@3leaps/fsprims`) together.
 The signing material and the trust rules are in
 [docs/security/README.md](docs/security/README.md).
 
@@ -63,12 +63,12 @@ release keys.
   restricting creation, update, deletion and non-fast-forward, with only the
   organization-admin bypass.
 - [ ] Immutable releases enabled on the repository.
-- [ ] The repository may use the organization's arm64 Linux runner
-  (`ubuntu-latest-arm64-s`).
+- [ ] The repository may use the organization's arm64 runners
+  (`ubuntu-latest-arm64-s`, `windows-latest-arm64-s`).
 - [ ] crates.io: `fsprims-core` and `fsprims-root` are owned by the 3 Leaps
   maintainers (a first publication creates them; add the org team as owner
   afterwards).
-- [ ] npm: the five packages are created by the first publication below, then
+- [ ] npm: the six packages are created by the first publication below, then
   each gets an OIDC Trusted Publisher (`registry-publish.yml`, environment
   `publish-npm`).
 
@@ -139,18 +139,18 @@ pin is updated, and tag verification checks the pin in the tagged commit.
 
 - [ ] The tag-triggered `Release` workflow is green: the tag verified against
   the committed pin, the committed anchors checked by the pinned decernor, the
-  source inert, the Node-API addon built on the four claimed cells
-  (`linux-x64-gnu`, `linux-arm64-gnu`, `darwin-arm64`, `win32-x64-msvc`), the
-  five npm packages packed, and on each cell the root package and that cell's
-  platform package installed from their tarballs, smoke-tested and graded
-  against the conformance claim,
+  source inert, the Node-API addon built on the five claimed cells
+  (`linux-x64-gnu`, `linux-arm64-gnu`, `darwin-arm64`, `win32-x64-msvc`,
+  `win32-arm64-msvc`), the six npm packages packed, and on each cell the root
+  package and that cell's platform package installed from their tarballs,
+  smoke-tested and graded against the conformance claim,
   the Go module built and tested with cgo disabled, the `fsprims-core` package
   verified, and the source archive, the SBOM, the npm packages and the release
   identity uploaded as workflow artifacts. `make release-download` rebuilds
   the source archive from the verified commit and refuses one that differs.
 - [ ] Record in `docs/releases/vX.Y.Z.md` (in a follow-up commit after the
   release) the runner group and the runner image version from the job logs of
-  the arm64 Linux cell, which has no versioned runner label. The image version
+  the two arm64 cells, which have no versioned runner label. The image version
   is the `Version` line after `Image:`, not the Runner Image Provisioner
   version.
 
@@ -169,7 +169,7 @@ commit as inert git objects and never run its scripts.
   `dist/release/SHA256SUMS`, and then run `make release-sign`,
   `make release-upload` and `make release-publish` without re-running
   `make release-clean`.)
-  - Expected assets: `3leaps-fsprims-{linux-x64-gnu,linux-arm64-gnu,darwin-arm64,win32-x64-msvc}-X.Y.Z.tgz`,
+  - Expected assets: `3leaps-fsprims-{linux-x64-gnu,linux-arm64-gnu,darwin-arm64,win32-x64-msvc,win32-arm64-msvc}-X.Y.Z.tgz`,
     `3leaps-fsprims-X.Y.Z.tgz`, `fsprims-X.Y.Z-src.tar.gz`,
     `sbom-X.Y.Z.cdx.json`, `LICENSE-MIT`, `LICENSE-APACHE`,
     `release-notes-vX.Y.Z.md`, `expected-fingerprints.{txt,ndjson}`,
@@ -221,7 +221,7 @@ For each crate in order (`CRATE=fsprims-core`, then `CRATE=fsprims-root`):
 
 npm receives the exact signed tarballs from the published GitHub release;
 nothing is rebuilt. Packages go in `config/release/npm-packages.txt` order:
-the four platform packages, then `@3leaps/fsprims`, whose
+the five platform packages, then `@3leaps/fsprims`, whose
 `optionalDependencies` name them at the same version.
 
 ### Standard release (OIDC Trusted Publishing via `registry-publish.yml`)
@@ -259,13 +259,13 @@ first release is published by hand from the verified release:
   does not repack it:
 
   ```bash
-  for p in linux-x64-gnu linux-arm64-gnu darwin-arm64 win32-x64-msvc; do
+  for p in linux-x64-gnu linux-arm64-gnu darwin-arm64 win32-x64-msvc win32-arm64-msvc; do
     npm publish "dist/published/3leaps-fsprims-$p-X.Y.Z.tgz" --access public
   done
   npm publish dist/published/3leaps-fsprims-X.Y.Z.tgz --access public
   ```
 
-- [ ] Register OIDC Trusted Publishing for each of the five packages
+- [ ] Register OIDC Trusted Publishing for each of the six packages
   (`npm trust` needs `npm >= 11.15.0`):
   `npm trust github <package> --file registry-publish.yml --repo 3leaps/fsprims --env publish-npm --allow-publish -y`
 - [ ] `scripts/release-verify-registries.sh --bootstrap-no-provenance`:

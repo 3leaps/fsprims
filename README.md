@@ -60,8 +60,9 @@ cells, and nothing is claimed outside them:
 | Linux arm64 (glibc) | graded | graded | graded |
 | macOS arm64 | graded | graded | graded |
 | Windows x86_64 | graded | graded | graded |
+| Windows arm64 | graded | graded | graded |
 
-The TypeScript package ships prebuilt addons for exactly these four targets.
+The TypeScript package ships prebuilt addons for exactly these five targets.
 
 **Go preview.** The Go module is importable from the `v0.1.0` tag, but it
 carries no compatibility promise until the repository reaches `locked`.
@@ -76,7 +77,7 @@ adversary only; the open-time guarantees above describe the Rust tree.
 (every cell is `stable_tree`); `no_xdev` (refused with `unsupported_capability`
 until a mount-boundary control is graded); native fault injection for
 `unknown_mutation_outcome`; network, FUSE, or other
-remote filesystems; Linux musl and Windows arm64.
+remote filesystems; Linux musl.
 
 ### Contract
 
