@@ -14,7 +14,16 @@
     },
     "profile": { "enum": ["containment/v0", "no-links/v0"] },
     "operation": {
-      "enum": ["open_root", "open_read", "create_exclusive", "read_dir", "stat", "same_object"]
+      "enum": [
+        "open_root",
+        "open_read",
+        "create_exclusive",
+        "write_atomic_exclusive",
+        "read_dir",
+        "walk",
+        "stat",
+        "same_object"
+      ]
     },
     "adversary": { "enum": ["stable_tree", "concurrent_rename_resistant"] },
     "backend": {
@@ -94,6 +103,18 @@
         "no_xdev": { "type": "boolean" },
         "adversary": { "$ref": "#/$defs/adversary" }
       }
+    },
+    "durability_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sync_data": { "type": "boolean" },
+        "sync_parent": { "type": "boolean" }
+      }
+    },
+    "content_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
     },
     "evidence_ref": { "type": "string", "pattern": "^evidence:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" }
   }

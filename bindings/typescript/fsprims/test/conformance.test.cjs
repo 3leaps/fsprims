@@ -940,6 +940,12 @@ function gradePathOp(g, c, work, adapter) {
  * The graded jobs for the vendored corpus under conformance/claims.json:
  * [`<grade>/<case id>`, case with the expectation fsprims claims].
  */
+/**
+ * Operations this release does not offer (claims.json operations): their
+ * vendored cases are graded not_claimed and neither modelled nor run.
+ */
+const UNCLAIMED_OPS = new Set(["walk", "write_atomic_exclusive"]);
+
 function claimedVendoredJobs(corpus, claims) {
   const grades = new Map();
   for (const e of claims.vendored) {
@@ -958,6 +964,11 @@ function claimedVendoredJobs(corpus, claims) {
         jobs.push([`also_under/${c.id}`, { ...c, profile: entry.also_under }]);
       }
       jobs.push([`refused/${c.id}`, { ...c, expected: claims.refusal }]);
+    } else if (entry.grade === "not_claimed") {
+      assert.ok(
+        UNCLAIMED_OPS.has(c.operation) && entry.also_under === undefined,
+        `${c.id}: not_claimed is only for an unclaimed operation`,
+      );
     } else {
       assert.fail(`${c.id}: unknown claim grade ${entry.grade}`);
     }
@@ -1203,6 +1214,7 @@ function main() {
   // Logical model: the vendored corpus as written (contract semantics, both profiles).
   let logicalCount = 0;
   for (const c of corpus.cases) {
+    if (UNCLAIMED_OPS.has(c.operation)) continue;
     const state = buildRecipeTree(c.recipe);
     const before = cloneTree(state);
     const actual = evaluateLogicalCase(c, state);

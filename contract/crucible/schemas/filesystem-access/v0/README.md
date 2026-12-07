@@ -10,6 +10,7 @@ operation semantics and qualification requirements.
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `root-relative-name.schema.json`  | A lexical, portable no-links name after admission. Consumers still reject malformed Unicode scalar input before UTF-8 encoding. |
 | `observed-name.schema.json`       | One representable observed directory-entry name. Reserved or aliasing spellings remain observable and are not normalized.       |
+| `observed-relative-path.schema.json` | Ordered raw representable entry-name components relative to the held root for bounded recursive walk observations and `write_atomic_exclusive` leftover paths. |
 | `access-request.schema.json`      | Operation-specific requests using opaque root or held-handle references, never host paths.                                      |
 | `access-result.schema.json`       | Typed accepted or refused results.                                                                                              |
 | `capability-report.schema.json`   | Per-cell claims keyed by OS, architecture, filesystem, backend, operation, profile, observation point, adversary and evidence.  |

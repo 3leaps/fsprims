@@ -245,6 +245,40 @@ def run_native_probes() -> int:
             _require_leaf(f"{profile} FIFO leaf", fifo, "rejected_nonregular")
             probes += 1
 
+        # Nested walk-descent probe: observe a FIFO inside a subdirectory without
+        # opening it, while descending handle-relative no-follow into a sibling.
+        nested_fifo = directory / "nested-fifo"
+        os.mkfifo(nested_fifo)
+        nested_sub = directory / "nested-sub"
+        nested_sub.mkdir()
+        root_fd = os.open(root, os.O_RDONLY | _required_flags(_DIRECTORY_FLAG_NAMES))
+        try:
+            dir_fd = os.open(
+                directory.name,
+                os.O_RDONLY | _required_flags(_DIRECTORY_FLAG_NAMES),
+                dir_fd=root_fd,
+            )
+            try:
+                observed = sorted(os.listdir(dir_fd))
+                if observed != ["nested-fifo", "nested-sub"]:
+                    raise ProbeFailure(
+                        f"nested walk enumeration mismatch: {observed!r}"
+                    )
+                _require_directory(nested_sub, parent=dir_fd)
+            finally:
+                os.close(dir_fd)
+        finally:
+            os.close(root_fd)
+        probes += 1
+        _require_directory_refusal(
+            "nested walk FIFO descent",
+            "--root",
+            str(directory),
+            "--name",
+            nested_fifo.name,
+        )
+        probes += 1
+
     print(
         f"OK: {probes} native Unix availability probes passed on "
         f"{platform.system()} {platform.release()}"

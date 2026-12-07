@@ -2,9 +2,9 @@
   "claims": "fsprims filesystem-access/v0 claim suite",
   "contract": "filesystem-access/v0",
   "pin": {
-    "crucible_commit": "99455888b69f6cb2f645029f4d8e4a7cd9b353e5",
-    "crucible_tag": "v0.2.11",
-    "schema_tree": "afb63003f5016e0aa9d57c7c1085d26494c8f005"
+    "crucible_commit": "74a23d73ff5502be9cac7dc446bf32cffd14d59a",
+    "crucible_tag": "v0.2.19",
+    "schema_tree": "ef2a94939c47ef29a021a8735c4872ce4574b1ae"
   },
   "profiles": {
     "containment/v0": "supported",
@@ -12,6 +12,10 @@
   },
   "capabilities": {
     "no_xdev": "unsupported_capability"
+  },
+  "operations": {
+    "walk": "not_claimed",
+    "write_atomic_exclusive": "not_claimed"
   },
   "refusal": {
     "outcome": "refused",
@@ -276,6 +280,194 @@
     {
       "id": "root-unmapped-concurrent",
       "grade": "as_vendored"
+    },
+    {
+      "id": "walk-nested-tree",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-containment-start-link",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-observes-outside-link-nolinks",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-observes-outside-link-containment",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-observes-link-loop",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-depth-limit-pruned",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-entry-exact-fit",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-entry-overflow-second-branch",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-observes-fifo",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-observes-reserved-file",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-refuses-reserved-dir-descent",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-prunes-reserved-dir-at-limit",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-mount-allowed",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-mount-refused-no-xdev",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-mount-unsupported-no-xdev",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-dir-replaced-by-link",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "walk-start-non-directory",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-absent",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-empty-buffer-unnamed",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-64mib-exact-fit",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-over-limit-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-length-mismatch-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-existing-file-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-existing-dir-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-existing-link-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-dangling-link-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-missing-parent",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-parent-link-nolinks-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-parent-link-containment-accepted",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-unsupported-durability",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-unsupported-no-replace",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-pre-publish-sync-data-fault-sentinel",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-indeterminate-outcome",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-cleanup-failed",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-parent-sync-failed-with-cleanup-failed",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-digest-match",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-digest-mismatch-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-temp-equals-final-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-temp-case-alias-final-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-temp-collision-existing-file-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-temp-collision-existing-dir-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-temp-collision-dangling-link-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-pre-publish-cleanup-leftover",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-indeterminate-unpublished",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-concurrent-create-before-publish",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-temp-case-collision-existing-file-refused",
+      "grade": "not_claimed"
+    },
+    {
+      "id": "atomic-publish-final-case-collision-existing-file-refused",
+      "grade": "not_claimed"
     }
   ]
 }

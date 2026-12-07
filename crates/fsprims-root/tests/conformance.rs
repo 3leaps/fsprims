@@ -848,6 +848,11 @@ fn compare_outcome(g: &mut Grade, exp: &JsonVal, actual: &EvalOutcome, logical: 
     }
 }
 
+/// Operations this release does not offer (`conformance/claims.json`
+/// `operations`): their vendored cases are graded `not_claimed` and neither
+/// modelled nor run.
+const UNCLAIMED_OPS: [&str; 2] = ["walk", "write_atomic_exclusive"];
+
 fn load_corpus() -> Vec<JsonVal> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../contract/crucible/schemas/filesystem-access/v0/cases.json");
@@ -869,6 +874,9 @@ fn conformance_logical_corpus() {
     for case in &cases {
         let id = str_field(case, "id");
         assert!(ids.insert(id.to_owned()), "duplicate case id {id}");
+        if UNCLAIMED_OPS.contains(&str_field(case, "operation")) {
+            continue;
+        }
         let mut state = build_recipe_tree(case);
         let before = state.clone();
         let actual = evaluate_logical_case(case, &mut state);
@@ -1804,6 +1812,10 @@ fn claimed_vendored_jobs() -> Vec<(String, JsonVal)> {
                     set_field(&case, "expected", refusal.clone()),
                 ));
             }
+            Some("not_claimed") => assert!(
+                UNCLAIMED_OPS.contains(&str_field(&case, "operation")),
+                "{id}: not_claimed is only for an unclaimed operation"
+            ),
             other => panic!("{id}: unknown claim grade {other:?}"),
         }
     }

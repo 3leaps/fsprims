@@ -7,6 +7,7 @@
     "common": "common.schema.json",
     "root-relative-name": "root-relative-name.schema.json",
     "observed-name": "observed-name.schema.json",
+    "observed-relative-path": "observed-relative-path.schema.json",
     "cases": "cases.schema.json"
   },
   "status": "proposed"

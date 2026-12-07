@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contract:filesystem-access/v0/observed-relative-path.schema.json",
+  "title": "Observed Root-Relative Path",
+  "description": "Ordered raw representable entry-name components relative to the held root. Preserves exact component spellings (including reserved or aliasing names) without joining them into an admitted resolution input.",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "$ref": "contract:filesystem-access/v0/observed-name.schema.json"
+  }
+}

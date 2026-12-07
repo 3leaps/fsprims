@@ -74,6 +74,136 @@
     {
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "outcome",
+        "operation",
+        "handle",
+        "lifetime_generation",
+        "mutation",
+        "byte_length",
+        "publish_status",
+        "temporary_cleanup",
+        "durability_achieved"
+      ],
+      "properties": {
+        "outcome": {
+          "const": "accepted"
+        },
+        "operation": {
+          "const": "write_atomic_exclusive"
+        },
+        "handle": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/handle_ref"
+        },
+        "lifetime_generation": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/lifetime_generation"
+        },
+        "mutation": {
+          "const": "published"
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "publish_status": {
+          "enum": ["complete", "published_cleanup_failed", "published_durability_unmet"]
+        },
+        "temporary_cleanup": {
+          "enum": ["not_applicable", "removed", "leftover", "unknown"]
+        },
+        "leftover_path": {
+          "$ref": "contract:filesystem-access/v0/observed-relative-path.schema.json"
+        },
+        "durability_achieved": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["data_synced", "parent_synced"],
+          "properties": {
+            "data_synced": {
+              "type": "boolean"
+            },
+            "parent_synced": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "temporary_cleanup": {
+                "const": "leftover"
+              }
+            }
+          },
+          "then": {
+            "required": ["leftover_path"]
+          },
+          "else": {
+            "not": {
+              "required": ["leftover_path"]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "publish_status": {
+                "const": "complete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "temporary_cleanup": {
+                "enum": ["not_applicable", "removed"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "publish_status": {
+                "const": "published_cleanup_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "temporary_cleanup": {
+                "enum": ["leftover", "unknown"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "publish_status": {
+                "const": "published_durability_unmet"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "durability_achieved": {
+                "properties": {
+                  "parent_synced": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
       "required": ["outcome", "operation", "entries"],
       "properties": {
         "outcome": {
@@ -100,6 +230,111 @@
           }
         }
       }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "operation", "entries", "depth_pruned"],
+      "properties": {
+        "outcome": {
+          "const": "accepted"
+        },
+        "operation": {
+          "const": "walk"
+        },
+        "depth_pruned": {
+          "type": "boolean"
+        },
+        "entries": {
+          "type": "array",
+          "maxItems": 131072,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["observed_path", "kind", "depth", "descent"],
+            "properties": {
+              "observed_path": {
+                "$ref": "contract:filesystem-access/v0/observed-relative-path.schema.json"
+              },
+              "kind": {
+                "enum": ["directory", "regular_file", "symlink", "reparse_point", "other"]
+              },
+              "depth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256
+              },
+              "descent": {
+                "enum": ["descended", "not_descended_depth_limit", "not_applicable"]
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "directory"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "descent": {
+                      "enum": ["descended", "not_descended_depth_limit"]
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "descent": {
+                      "const": "not_applicable"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "depth_pruned": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entries": {
+                "contains": {
+                  "properties": {
+                    "descent": {
+                      "const": "not_descended_depth_limit"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "properties": {
+                "entries": {
+                  "contains": {
+                    "properties": {
+                      "descent": {
+                        "const": "not_descended_depth_limit"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     {
       "type": "object",
@@ -146,9 +381,38 @@
         },
         "error": {
           "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/error"
+        },
+        "observed_path": {
+          "$ref": "contract:filesystem-access/v0/observed-relative-path.schema.json"
+        },
+        "temporary_state": {
+          "enum": ["not_created", "not_applicable", "removed", "leftover", "unknown"]
+        },
+        "leftover_path": {
+          "$ref": "contract:filesystem-access/v0/observed-relative-path.schema.json"
         }
       },
       "allOf": [
+        {
+          "if": {
+            "required": ["observed_path"]
+          },
+          "then": {
+            "properties": {
+              "operation": {
+                "const": "walk"
+              },
+              "error": {
+                "type": "object",
+                "properties": {
+                  "category": {
+                    "enum": ["invalid_name", "wrong_type", "policy_denied", "io_error", "not_found"]
+                  }
+                }
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
@@ -172,6 +436,47 @@
         },
         {
           "if": {
+            "required": ["temporary_state"]
+          },
+          "then": {
+            "properties": {
+              "operation": {
+                "const": "write_atomic_exclusive"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["leftover_path"]
+          },
+          "then": {
+            "required": ["temporary_state"],
+            "properties": {
+              "operation": {
+                "const": "write_atomic_exclusive"
+              },
+              "temporary_state": {
+                "const": "leftover"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["temporary_state"],
+            "properties": {
+              "temporary_state": {
+                "const": "leftover"
+              }
+            }
+          },
+          "then": {
+            "required": ["leftover_path"]
+          }
+        },
+        {
+          "if": {
             "properties": {
               "error": {
                 "type": "object",
@@ -186,7 +491,7 @@
           "then": {
             "properties": {
               "operation": {
-                "const": "create_exclusive"
+                "enum": ["create_exclusive", "write_atomic_exclusive"]
               }
             }
           }
