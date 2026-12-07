@@ -7,6 +7,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- Windows arm64 (`aarch64-pc-windows-msvc`) is a claimed cell: CI runs the
+  Rust and Go tests, the capability probe and the TypeScript conformance runner
+  (Node, Bun, Deno) on it, and the release builds and smoke-tests the
+  `@3leaps/fsprims-win32-arm64-msvc` package
+
 ### Changed
 
 - Pin `crucible v0.2.19` `filesystem-access/v0` (schema tree `ef2a9493`, 109

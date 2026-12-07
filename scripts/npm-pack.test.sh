@@ -28,7 +28,7 @@ version="$(cat "$repo/VERSION")"
 
 addons="$fixture_dir/addons"
 mkdir -p "$addons"
-for platform in linux-x64-gnu linux-arm64-gnu darwin-arm64 win32-x64-msvc; do
+for platform in linux-x64-gnu linux-arm64-gnu darwin-arm64 win32-x64-msvc win32-arm64-msvc; do
 	printf 'synthetic %s\n' "$platform" >"$addons/fsprims.$platform.node"
 done
 pack() { "$repo/scripts/npm-pack.sh" "$@"; }
@@ -47,11 +47,13 @@ cmp -s "$binding/package.json" "$repo/bindings/typescript/fsprims/package.json" 
 	echo 'error: packing edited the binding package.json' >&2
 	exit 1
 }
-tar -xzOf "$fixture_dir/out/3leaps-fsprims-$version.tgz" package/package.json |
-	grep -q "\"@3leaps/fsprims-win32-x64-msvc\": \"$version\"" || {
-	echo 'error: the packed root package does not name its platform packages' >&2
-	exit 1
-}
+for platform in win32-x64-msvc win32-arm64-msvc; do
+	tar -xzOf "$fixture_dir/out/3leaps-fsprims-$version.tgz" package/package.json |
+		grep -q "\"@3leaps/fsprims-$platform\": \"$version\"" || {
+		echo "error: the packed root package does not name @3leaps/fsprims-$platform" >&2
+		exit 1
+	}
+done
 tar -tzf "$fixture_dir/out/3leaps-fsprims-darwin-arm64-$version.tgz" | grep -qx 'package/fsprims.darwin-arm64.node'
 
 expect_fail_with 'already exists' pack "$addons" "$fixture_dir/out"

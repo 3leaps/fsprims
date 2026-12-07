@@ -2,4 +2,5 @@
 @3leaps/fsprims-linux-arm64-gnu
 @3leaps/fsprims-darwin-arm64
 @3leaps/fsprims-win32-x64-msvc
+@3leaps/fsprims-win32-arm64-msvc
 @3leaps/fsprims

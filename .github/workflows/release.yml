@@ -2,7 +2,7 @@
 #
 # On a v* tag: verify the release tag (vX.Y.Z) against the public pin
 # committed in the tagged commit, check the committed anchors with the
-# digest-pinned checker, then build the Node-API addon on the four claimed
+# digest-pinned checker, then build the Node-API addon on the five claimed
 # native cells, pack the npm packages (scripts/npm-pack.sh), install them from
 # their tarballs and smoke-test them on each cell under Node 22,
 # check that the Go module builds, verify the first crate's
@@ -128,6 +128,10 @@ jobs:
             target: x86_64-pc-windows-msvc
             platform: win32-x64-msvc
             napi_flags: ''
+          - runner: windows-latest-arm64-s
+            target: aarch64-pc-windows-msvc
+            platform: win32-arm64-msvc
+            napi_flags: ''
     defaults:
       run:
         shell: bash
@@ -205,7 +209,7 @@ jobs:
 
   npm-pack:
     # The platform packages and @3leaps/fsprims (scripts/npm-pack.sh): the
-    # lock file's TypeScript compiler, the four addons, optionalDependencies
+    # lock file's TypeScript compiler, the five addons, optionalDependencies
     # written into the staged root manifest only, and an exact file list per
     # tarball. The tarballs packed here are the artifacts.
     name: Pack npm packages
@@ -279,6 +283,8 @@ jobs:
             platform: darwin-arm64
           - runner: windows-2025
             platform: win32-x64-msvc
+          - runner: windows-latest-arm64-s
+            platform: win32-arm64-msvc
     defaults:
       run:
         shell: bash
