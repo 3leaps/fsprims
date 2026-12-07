@@ -114,7 +114,7 @@ grep -qx '\[..\] downloading run 7 attempt 2 (v1.2.3 at '"$FIXTURE_COMMIT"')' "$
 fail env BAD_OBJECT=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 fail env ATTEMPT_MOVED=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 # A missing platform or root npm package, or an unlisted extra one, is refused.
-for missing in fsprims-win32-x64-msvc fsprims; do
+for missing in fsprims-win32-x64-msvc fsprims-win32-arm64-msvc fsprims; do
 	fail env MISSING_PACKAGE="$missing" bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 done
 fail env EXTRA_PACKAGE=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"

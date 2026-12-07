@@ -32,8 +32,9 @@ selects for the host:
 | Linux arm64 (glibc 2.17 or later) | `@3leaps/fsprims-linux-arm64-gnu` |
 | macOS arm64 | `@3leaps/fsprims-darwin-arm64` |
 | Windows x64 | `@3leaps/fsprims-win32-x64-msvc` |
+| Windows arm64 | `@3leaps/fsprims-win32-arm64-msvc` |
 
-Other platforms (musl, Windows arm64, macOS x64) have no prebuilt package;
+Other platforms (musl, macOS x64) have no prebuilt package;
 build from a checkout.
 
 ## Build from a checkout

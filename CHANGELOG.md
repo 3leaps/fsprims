@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Windows arm64 (`aarch64-pc-windows-msvc`) is a claimed cell: CI runs the
+  Rust and Go tests, the capability probe and the TypeScript conformance runner
+  (Node, Bun, Deno) on it, and the release builds and smoke-tests the
+  `@3leaps/fsprims-win32-arm64-msvc` package
+
 ## [0.1.0] - 2026-12-03
 
 Profile status `bootstrapping`: Rust operating, TypeScript shipped, Go a
@@ -61,4 +70,5 @@ capability are refused with `unsupported_capability`. The pinned
   addon, named by `@3leaps/fsprims` as optional dependencies at pack time;
   Node.js 22 or later is required
 
+[Unreleased]: https://github.com/3leaps/fsprims/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/3leaps/fsprims/releases/tag/v0.1.0
