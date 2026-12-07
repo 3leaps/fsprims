@@ -28,15 +28,23 @@ object="$(awk -F= '$1=="object" {print $2}' "$scratch/anchor")"
 [[ "$object" == "$FSPRIMS_EXPECTED_TAG_OBJECT" &&
     "$commit" == "$FSPRIMS_EXPECTED_COMMIT" ]] || die 'verified tags differ from the recorded ceremony anchor'
 runs="$(release_gh run list --repo "$FSPRIMS_REPOSITORY" --workflow release.yml --branch "$tag" --limit 100 \
-    --json databaseId,headSha,conclusion,event \
-    --jq "[.[] | select(.headSha == \"$commit\" and .conclusion == \"success\" and .event == \"push\") | .databaseId]")"
+    --json databaseId,headSha,conclusion,event,attempt,createdAt \
+    --jq "[.[] | select(.headSha == \"$commit\" and .conclusion == \"success\" and .event == \"push\") | {id: .databaseId, attempt, createdAt}]")"
+jq -e 'type == "array" and all(.[]; (.id | type) == "number")' <<<"$runs" >/dev/null || die 'unexpected run list'
 run="${FSPRIMS_RELEASE_RUN_ID:-}"
 if [[ -n "$run" ]]; then
     [[ "$run" =~ ^[1-9][0-9]*$ ]] || die 'invalid selected run'
-    jq -e --argjson run "$run" 'index($run) != null' <<<"$runs" >/dev/null || die 'selected run is not successful for this tag and commit'
+    jq -e --argjson run "$run" 'any(.[]; .id == $run)' <<<"$runs" >/dev/null || die 'selected run is not successful for this tag and commit'
 else
-    [[ "$(jq length <<<"$runs")" == 1 ]] || die 'select an exact successful run with FSPRIMS_RELEASE_RUN_ID'
-    run="$(jq -r '.[0]' <<<"$runs")"
+    case "$(jq length <<<"$runs")" in
+    0) die "no successful tag-push release.yml run for $tag at $commit" ;;
+    1) run="$(jq -r '.[0].id' <<<"$runs")" ;;
+    *)
+        echo "error: several successful release.yml runs for $tag at $commit; set one:" >&2
+        jq -r '.[] | "  FSPRIMS_RELEASE_RUN_ID=\(.id)  # attempt \(.attempt), created \(.createdAt)"' <<<"$runs" >&2
+        exit 1
+        ;;
+    esac
 fi
 release_gh api "repos/$FSPRIMS_REPOSITORY/actions/runs/$run" >"$scratch/run.json"
 attempt="$(jq -r .run_attempt "$scratch/run.json")"
@@ -44,6 +52,7 @@ attempt="$(jq -r .run_attempt "$scratch/run.json")"
 [[ -z "${FSPRIMS_RELEASE_RUN_ATTEMPT:-}" || "$FSPRIMS_RELEASE_RUN_ATTEMPT" == "$attempt" ]] || die 'requested attempt is not the current downloadable attempt'
 jq -e --arg commit "$commit" --arg tag "$tag" \
     '.status == "completed" and .conclusion == "success" and .event == "push" and .head_sha == $commit and .head_branch == $tag and .path == ".github/workflows/release.yml"' "$scratch/run.json" >/dev/null || die 'workflow identity mismatch'
+echo "[..] downloading run $run attempt $attempt ($tag at $commit)"
 release_gh run download "$run" --repo "$FSPRIMS_REPOSITORY" --name npm --dir "$scratch/download/npm"
 release_gh run download "$run" --repo "$FSPRIMS_REPOSITORY" --name sbom --dir "$scratch/download/sbom"
 release_gh run download "$run" --repo "$FSPRIMS_REPOSITORY" --name source --dir "$scratch/download/source"

@@ -21,6 +21,11 @@ for name in $(compgen -e); do
 	esac
 done
 cd "$root"
+# Every suite's scratch lives under one prefixed directory, removed on exit.
+tmp_parent="${TMPDIR:-/tmp}"
+run_tmp="$(cd "$(mktemp -d "${tmp_parent%/}/fsprims-tooling.XXXXXX")" && pwd -P)"
+trap 'rm -rf "$run_tmp" || true' EXIT
+export TMPDIR="$run_tmp"
 # Every *.test.sh in scripts/ runs, and the set must equal
 # config/release/tooling-suites.txt: adding or deleting a suite is a reviewed
 # change to that list.

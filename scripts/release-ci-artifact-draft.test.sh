@@ -33,7 +33,11 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$FIXTURE_CALLS"
 case "$1 $2" in
  'run list')
-  [[ "${MULTIPLE:-0}" == 0 ]] && echo '[7]' || echo '[7,8]' ;;
+  case "${RUNS:-one}" in
+   one) echo '[{"id":7,"attempt":2,"createdAt":"2026-01-02T03:04:05Z"}]' ;;
+   none) echo '[]' ;;
+   several) echo '[{"id":8,"attempt":1,"createdAt":"2026-01-02T04:00:00Z"},{"id":7,"attempt":2,"createdAt":"2026-01-02T03:04:05Z"}]' ;;
+  esac ;;
  'api repos/3leaps/fsprims/actions/runs/7')
   if [[ "$*" == *'--jq'* ]]; then
    [[ "${ATTEMPT_MOVED:-0}" == 0 ]] && echo 2 || echo 3
@@ -105,7 +109,8 @@ fetch() {
     rm -rf "$scratch/assets" "$scratch/assets.anchor"
     ./scripts/release-fetch-ci-artifacts.sh v1.2.3 "$scratch/assets"
 }
-fetch >/dev/null
+fetch >"$scratch/fetch.out"
+grep -qx '\[..\] downloading run 7 attempt 2 (v1.2.3 at '"$FIXTURE_COMMIT"')' "$scratch/fetch.out"
 fail env BAD_OBJECT=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 fail env ATTEMPT_MOVED=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 # A missing platform or root npm package, or an unlisted extra one, is refused.
@@ -114,7 +119,21 @@ for missing in fsprims-win32-x64-msvc fsprims; do
 done
 fail env EXTRA_PACKAGE=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 fail env EXTRA=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
-fail env MULTIPLE=1 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
+# Several successful runs need an explicit selection; the refusal lists each
+# candidate as a ready-to-set line, and nothing is downloaded.
+: >"$FIXTURE_CALLS"
+fail env RUNS=several bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
+grep -qx '  FSPRIMS_RELEASE_RUN_ID=8  # attempt 1, created 2026-01-02T04:00:00Z' "$scratch/output"
+grep -qx '  FSPRIMS_RELEASE_RUN_ID=7  # attempt 2, created 2026-01-02T03:04:05Z' "$scratch/output"
+if [[ -n "$(grep -v '^run list' "$FIXTURE_CALLS" || true)" ]]; then
+    echo 'error: went past run selection without a selected run' >&2
+    exit 1
+fi
+env RUNS=several FSPRIMS_RELEASE_RUN_ID=7 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/selected" "$fixture/scripts/release-fetch-ci-artifacts.sh" >/dev/null
+fail env RUNS=several FSPRIMS_RELEASE_RUN_ID=9 bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
+grep -q 'selected run is not successful' "$scratch/output"
+fail env RUNS=none bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
+grep -q 'no successful tag-push release.yml run for v1.2.3' "$scratch/output"
 fail env -u FSPRIMS_RELEASE_ANCHOR_FILE bash -c 'rm -rf "$1"; "$2" v1.2.3 "$1"' _ "$scratch/bad" "$fixture/scripts/release-fetch-ci-artifacts.sh"
 grep -q 'ceremony anchor' "$scratch/output"
 sed 's/^object=.*/object=5555555555555555555555555555555555555555/' "$scratch/ceremony.anchor" >"$scratch/other.anchor"
