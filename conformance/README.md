@@ -8,13 +8,15 @@ through the claim in this directory. The vendored corpus is never edited.
 ## The claim
 
 This release enforces `containment/v0` and refuses `no-links/v0` with
-`unsupported_capability`. [`claims.json`](claims.json) records that and gives
-every vendored case exactly one grade:
+`unsupported_capability`. It does not offer the `walk` and
+`write_atomic_exclusive` operations. [`claims.json`](claims.json) records that
+and gives every vendored case exactly one grade:
 
 | Grade | Meaning |
 | ----- | ------- |
-| `as_vendored` | Run as written; the vendored expectation holds. Every `containment/v0` case; every `open_root`, `stat` and `same_object` case (these operations take no profile); and `no-links/v0` cases refused by name validation, which precedes capability selection. |
+| `as_vendored` | Run as written; the vendored expectation holds. Every `containment/v0` case of an offered operation; every `open_root`, `stat` and `same_object` case (these operations take no profile); and `no-links/v0` cases refused by name validation, which precedes capability selection. |
 | `refused` | A `no-links/v0` path operation: refused with `unsupported_capability`, leaving the tree unchanged. |
+| `not_claimed` | A case of an operation this release does not offer (`walk`, `write_atomic_exclusive`): neither modelled nor run, and nothing is claimed for it. |
 | `refused` + `also_under` | Also run with the profile replaced by `containment/v0`, where the vendored expectation does not depend on link policy (bounds, special files, mount boundaries, listing observations, existing-entry rules). |
 
 [`vectors.json`](vectors.json) adds fsprims-authored vectors, in the corpus's
@@ -51,8 +53,8 @@ under the interpreter plus refusal of the unclaimed profile, and every
 ## Conformance Runners
 
 - **Contract oracle (Python):** `make contract-oracle` runs
-  `contract/crucible/scripts/test-filesystem-access-controls.py` (233 schema
-  controls, 12 native Unix availability probes, 62 logical cases, and 56
+  `contract/crucible/scripts/test-filesystem-access-controls.py` (307 schema
+  controls, 14 native Unix availability probes, 109 logical cases, and 120
   mutation witnesses).
 - **Rust (`fsprims-root`):** `crates/fsprims-root/tests/conformance.rs`
   (`cargo test -p fsprims-root --test conformance --locked`).
@@ -61,9 +63,10 @@ under the interpreter plus refusal of the unclaimed profile, and every
 - **TypeScript (`@3leaps/fsprims`):** `bindings/typescript/fsprims/test/conformance.test.cjs`
   under Node, Bun and Deno.
 
-Each runner grades the vendored corpus as written with a logical model, then
-grades natively every claimed job (`as_vendored`, `refused` and `also_under`
-for each vendored case, as `<grade>/<case id>`) and every fsprims vector. The
+Each runner grades the vendored corpus of the offered operations as written
+with a logical model, then grades natively every claimed job (`as_vendored`,
+`refused` and `also_under` for each vendored case, as `<grade>/<case id>`) and
+every fsprims vector. The
 Go runner also grades the vendored `no-links/v0` path-operation cases as written
 (`walker/<case id>`) against its unexported no-links walker with both profiles
 enabled; a `no_xdev` request there expects the claim's refusal.

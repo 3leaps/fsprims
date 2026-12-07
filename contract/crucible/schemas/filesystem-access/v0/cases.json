@@ -1,5 +1,7 @@
 {
-  "capabilities": ["contract: filesystem-access/v0"],
+  "capabilities": [
+    "contract: filesystem-access/v0"
+  ],
   "cases": [
     {
       "id": "basic-nolinks-read",
@@ -259,7 +261,9 @@
       "expected": {
         "outcome": "refused",
         "category": "already_exists",
-        "preserves_nodes": ["a/new"]
+        "preserves_nodes": [
+          "a/new"
+        ]
       }
     },
     {
@@ -565,7 +569,9 @@
       "expected": {
         "outcome": "refused",
         "category": "already_exists",
-        "preserves_nodes": ["a/file"]
+        "preserves_nodes": [
+          "a/file"
+        ]
       }
     },
     {
@@ -586,7 +592,9 @@
       "expected": {
         "outcome": "refused",
         "category": "already_exists",
-        "preserves_nodes": ["a/file"]
+        "preserves_nodes": [
+          "a/file"
+        ]
       }
     },
     {
@@ -608,7 +616,9 @@
       "expected": {
         "outcome": "refused",
         "category": "already_exists",
-        "preserves_nodes": ["a/new"]
+        "preserves_nodes": [
+          "a/new"
+        ]
       }
     },
     {
@@ -1680,6 +1690,1639 @@
         "outcome": "refused",
         "category": "io_error"
       }
+    },
+    {
+      "id": "walk-nested-tree",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub/leaf.txt",
+          "kind": "regular_file",
+          "byte_length": 4
+        },
+        {
+          "path": "a/top.txt",
+          "kind": "regular_file",
+          "byte_length": 2
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "sub"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended"
+          },
+          {
+            "observed_path": [
+              "a",
+              "sub",
+              "leaf.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 2,
+            "descent": "not_applicable"
+          },
+          {
+            "observed_path": [
+              "a",
+              "top.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 1,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "Bounded no-follow walk over a nested tree reports root-relative observed paths and depths."
+    },
+    {
+      "id": "walk-containment-start-link",
+      "operation": "walk",
+      "profile": "containment/v0",
+      "name": "entry",
+      "max_entries": 16,
+      "max_depth": 3,
+      "recipe": [
+        {
+          "path": "real",
+          "kind": "directory"
+        },
+        {
+          "path": "real/file.txt",
+          "kind": "regular_file",
+          "byte_length": 3
+        },
+        {
+          "path": "real/inner-link",
+          "kind": "symlink",
+          "target": "../other"
+        },
+        {
+          "path": "other",
+          "kind": "directory"
+        },
+        {
+          "path": "other/hidden.txt",
+          "kind": "regular_file",
+          "byte_length": 5
+        },
+        {
+          "path": "entry",
+          "kind": "symlink",
+          "target": "real"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "real",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "real",
+              "file.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 1,
+            "descent": "not_applicable"
+          },
+          {
+            "observed_path": [
+              "real",
+              "inner-link"
+            ],
+            "kind": "symlink",
+            "depth": 1,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "Start name resolves under containment/v0, while descent below the start directory never follows links."
+    },
+    {
+      "id": "walk-observes-outside-link-nolinks",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/escape",
+          "kind": "symlink",
+          "target": "../../outside"
+        },
+        {
+          "path": "outside",
+          "kind": "directory",
+          "outside_root": true
+        },
+        {
+          "path": "outside/sentinel",
+          "kind": "regular_file",
+          "byte_length": 6,
+          "outside_root": true
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "escape"
+            ],
+            "kind": "symlink",
+            "depth": 1,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "Symlink to an outside sentinel is reported as a symlink observation and never followed under no-links/v0."
+    },
+    {
+      "id": "walk-observes-outside-link-containment",
+      "operation": "walk",
+      "profile": "containment/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/escape",
+          "kind": "symlink",
+          "target": "../../outside"
+        },
+        {
+          "path": "outside",
+          "kind": "directory",
+          "outside_root": true
+        },
+        {
+          "path": "outside/sentinel",
+          "kind": "regular_file",
+          "byte_length": 6,
+          "outside_root": true
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "escape"
+            ],
+            "kind": "symlink",
+            "depth": 1,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "Even under containment/v0, descent never follows symlinks to outside sentinels."
+    },
+    {
+      "id": "walk-observes-link-loop",
+      "operation": "walk",
+      "profile": "containment/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 5,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub/loop",
+          "kind": "symlink",
+          "target": ".."
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "sub"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended"
+          },
+          {
+            "observed_path": [
+              "a",
+              "sub",
+              "loop"
+            ],
+            "kind": "symlink",
+            "depth": 2,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "Directory symlink loop is observed without traversal and terminates cleanly."
+    },
+    {
+      "id": "walk-depth-limit-pruned",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 1,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub/deep.txt",
+          "kind": "regular_file",
+          "byte_length": 4
+        },
+        {
+          "path": "a/top.txt",
+          "kind": "regular_file",
+          "byte_length": 2
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": true,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "sub"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "not_descended_depth_limit"
+          },
+          {
+            "observed_path": [
+              "a",
+              "top.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 1,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "Directory at max_depth is reported with not_descended_depth_limit and depth_pruned=true."
+    },
+    {
+      "id": "walk-entry-exact-fit",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 4,
+      "max_depth": 2,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/b1",
+          "kind": "directory"
+        },
+        {
+          "path": "a/b1/deep",
+          "kind": "directory"
+        },
+        {
+          "path": "a/b1/deep/omitted.txt",
+          "kind": "regular_file",
+          "byte_length": 1
+        },
+        {
+          "path": "a/b2",
+          "kind": "directory"
+        },
+        {
+          "path": "a/b2/link",
+          "kind": "symlink",
+          "target": "x"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": true,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "b1"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended"
+          },
+          {
+            "observed_path": [
+              "a",
+              "b1",
+              "deep"
+            ],
+            "kind": "directory",
+            "depth": 2,
+            "descent": "not_descended_depth_limit"
+          },
+          {
+            "observed_path": [
+              "a",
+              "b2"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended"
+          },
+          {
+            "observed_path": [
+              "a",
+              "b2",
+              "link"
+            ],
+            "kind": "symlink",
+            "depth": 2,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "Exact total entry fit across multiple branches succeeds when no further in-scope entry exists."
+    },
+    {
+      "id": "walk-entry-overflow-second-branch",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 3,
+      "max_depth": 3,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/b1",
+          "kind": "directory"
+        },
+        {
+          "path": "a/b1/f1.txt",
+          "kind": "regular_file",
+          "byte_length": 1
+        },
+        {
+          "path": "a/b2",
+          "kind": "directory"
+        },
+        {
+          "path": "a/b2/f2.txt",
+          "kind": "regular_file",
+          "byte_length": 1
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "bound_exceeded"
+      },
+      "note": "Exceeding max_entries in a later branch refuses the entire walk with bound_exceeded and no partial listing."
+    },
+    {
+      "id": "walk-observes-fifo",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub/pipe",
+          "kind": "fifo"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "sub"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended"
+          },
+          {
+            "observed_path": [
+              "a",
+              "sub",
+              "pipe"
+            ],
+            "kind": "other",
+            "depth": 2,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "FIFO inside a walked subtree is reported as kind=other without opening it."
+    },
+    {
+      "id": "walk-observes-reserved-file",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 2,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/CON",
+          "kind": "regular_file",
+          "byte_length": 2
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "CON"
+            ],
+            "kind": "regular_file",
+            "depth": 1,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "Reserved-name regular file stays observable in observed_path without becoming a valid resolution input."
+    },
+    {
+      "id": "walk-refuses-reserved-dir-descent",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 2,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/CON",
+          "kind": "directory"
+        },
+        {
+          "path": "a/CON/file.txt",
+          "kind": "regular_file",
+          "byte_length": 1
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "invalid_name",
+        "observed_path": [
+          "a",
+          "CON"
+        ]
+      },
+      "note": "Reserved-name directory that must be descended refuses the whole walk with invalid_name."
+    },
+    {
+      "id": "walk-prunes-reserved-dir-at-limit",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 1,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/CON",
+          "kind": "directory"
+        },
+        {
+          "path": "a/CON/file.txt",
+          "kind": "regular_file",
+          "byte_length": 1
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": true,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "CON"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "not_descended_depth_limit"
+          }
+        ]
+      },
+      "note": "Reserved-name directory at max_depth is reported as depth-pruned without descending into it."
+    },
+    {
+      "id": "walk-mount-allowed",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "request": {
+        "no_xdev": false
+      },
+      "runtime": {
+        "no_xdev_available": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary"
+        },
+        {
+          "path": "a/mnt/item.txt",
+          "kind": "regular_file",
+          "byte_length": 4
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "mnt"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended"
+          },
+          {
+            "observed_path": [
+              "a",
+              "mnt",
+              "item.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 2,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "Without no_xdev, walk may descend across an in-root mount boundary."
+    },
+    {
+      "id": "walk-mount-refused-no-xdev",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary"
+        },
+        {
+          "path": "a/mnt/item.txt",
+          "kind": "regular_file",
+          "byte_length": 4
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "cross_device",
+        "observed_path": [
+          "a",
+          "mnt"
+        ]
+      },
+      "note": "With no_xdev requested and available, crossing a mount boundary during descent refuses with cross_device."
+    },
+    {
+      "id": "walk-mount-unsupported-no-xdev",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": false
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "Requesting unavailable no_xdev fails closed with unsupported_capability before descending."
+    },
+    {
+      "id": "walk-dir-replaced-by-link",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "runtime": {
+        "replace_on_descent": [
+          {
+            "path": "a/sub",
+            "kind": "symlink",
+            "target": "../../outside"
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub/file.txt",
+          "kind": "regular_file",
+          "byte_length": 2
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "link_refused",
+        "observed_path": [
+          "a",
+          "sub"
+        ]
+      },
+      "note": "A directory replaced by a symlink between observation and handle-relative descent refuses the whole walk."
+    },
+    {
+      "id": "walk-start-non-directory",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a/file.txt",
+      "max_entries": 16,
+      "max_depth": 2,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/file.txt",
+          "kind": "regular_file",
+          "byte_length": 2
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "wrong_type"
+      },
+      "note": "Starting walk on a non-directory yields wrong_type."
+    },
+    {
+      "id": "atomic-publish-absent",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 16,
+      "durability": {
+        "sync_data": true,
+        "sync_parent": false
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/out.bin",
+        "mutation": "published",
+        "byte_length": 16,
+        "publish_status": "complete",
+        "temporary_cleanup": "removed",
+        "durability_achieved": {
+          "data_synced": true,
+          "parent_synced": false
+        }
+      },
+      "note": "Publish bounded buffer to absent name with requested data sync."
+    },
+    {
+      "id": "atomic-publish-empty-buffer-unnamed",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/empty.bin",
+      "max_bytes": 0,
+      "content_length": 0,
+      "content_digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "runtime": {
+        "temp_kind": "unnamed"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/empty.bin",
+        "mutation": "published",
+        "byte_length": 0,
+        "publish_status": "complete",
+        "temporary_cleanup": "not_applicable",
+        "durability_achieved": {
+          "data_synced": false,
+          "parent_synced": false
+        }
+      },
+      "note": "Empty buffer with unnamed temporary object and visibility-only semantics."
+    },
+    {
+      "id": "atomic-publish-64mib-exact-fit",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/max64.bin",
+      "max_bytes": 67108864,
+      "content_length": 67108864,
+      "content_digest": "sha256:3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/max64.bin",
+        "mutation": "published",
+        "byte_length": 67108864,
+        "publish_status": "complete",
+        "temporary_cleanup": "removed",
+        "durability_achieved": {
+          "data_synced": false,
+          "parent_synced": false
+        }
+      },
+      "note": "Exact 64 MiB (67,108,864 zero bytes) boundary fit succeeds."
+    },
+    {
+      "id": "atomic-publish-over-limit-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/over.bin",
+      "max_bytes": 67108864,
+      "content_length": 67108865,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "bound_exceeded",
+        "temporary_state": "not_created"
+      },
+      "note": "One-byte overflow above max_bytes is refused before any mutation."
+    },
+    {
+      "id": "atomic-publish-length-mismatch-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/mismatch.bin",
+      "max_bytes": 1024,
+      "content_length": 16,
+      "runtime": {
+        "actual_content_length": 17
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "not_created"
+      },
+      "note": "Preflight mismatch between declared content_length and actual buffer length refuses before mutation."
+    },
+    {
+      "id": "atomic-publish-existing-file-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/exist.txt",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/exist.txt",
+          "kind": "regular_file",
+          "byte_length": 3
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "already_exists",
+        "temporary_state": "removed",
+        "preserves_nodes": [
+          "a/exist.txt"
+        ]
+      },
+      "note": "Existing regular file at final name yields already_exists and remains untouched."
+    },
+    {
+      "id": "atomic-publish-existing-dir-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/subdir",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/subdir",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "already_exists",
+        "temporary_state": "removed",
+        "preserves_nodes": [
+          "a/subdir"
+        ]
+      },
+      "note": "Existing directory at final name yields already_exists and remains untouched."
+    },
+    {
+      "id": "atomic-publish-existing-link-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "containment/v0",
+      "name": "a/link",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/target.txt",
+          "kind": "regular_file",
+          "byte_length": 4
+        },
+        {
+          "path": "a/link",
+          "kind": "symlink",
+          "target": "target.txt"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "already_exists",
+        "temporary_state": "removed",
+        "preserves_nodes": [
+          "a/link",
+          "a/target.txt"
+        ]
+      },
+      "note": "Existing symlink at final name is never followed and yields already_exists under containment."
+    },
+    {
+      "id": "atomic-publish-dangling-link-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "containment/v0",
+      "name": "a/dangling",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/dangling",
+          "kind": "symlink",
+          "target": "missing.txt"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "already_exists",
+        "temporary_state": "removed",
+        "preserves_nodes": [
+          "a/dangling"
+        ]
+      },
+      "note": "Dangling symlink at final name yields already_exists and is never followed or replaced."
+    },
+    {
+      "id": "atomic-publish-missing-parent",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "missing/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "recipe": [],
+      "expected": {
+        "outcome": "refused",
+        "category": "not_found",
+        "temporary_state": "not_created"
+      },
+      "note": "Missing parent refuses with not_found and never auto-creates parent directories."
+    },
+    {
+      "id": "atomic-publish-parent-link-nolinks-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "linkdir/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "recipe": [
+        {
+          "path": "realdir",
+          "kind": "directory"
+        },
+        {
+          "path": "linkdir",
+          "kind": "symlink",
+          "target": "realdir"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "link_refused",
+        "temporary_state": "not_created"
+      },
+      "note": "Parent reached through a symlink is refused under no-links/v0."
+    },
+    {
+      "id": "atomic-publish-parent-link-containment-accepted",
+      "operation": "write_atomic_exclusive",
+      "profile": "containment/v0",
+      "name": "linkdir/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "recipe": [
+        {
+          "path": "realdir",
+          "kind": "directory"
+        },
+        {
+          "path": "linkdir",
+          "kind": "symlink",
+          "target": "realdir"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "realdir/out.bin",
+        "mutation": "published",
+        "byte_length": 8,
+        "publish_status": "complete",
+        "temporary_cleanup": "removed",
+        "durability_achieved": {
+          "data_synced": false,
+          "parent_synced": false
+        }
+      },
+      "note": "In-root parent symlink resolves under containment/v0 and publishes in the held physical parent."
+    },
+    {
+      "id": "atomic-publish-unsupported-durability",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "durability": {
+        "sync_data": true,
+        "sync_parent": true
+      },
+      "runtime": {
+        "durability_support": {
+          "sync_data": true,
+          "sync_parent": false
+        }
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability",
+        "temporary_state": "not_created"
+      },
+      "note": "Unsupported requested parent-directory sync refuses before mutation."
+    },
+    {
+      "id": "atomic-publish-unsupported-no-replace",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "publish_supported": false
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability",
+        "temporary_state": "not_created"
+      },
+      "note": "Platform/filesystem lacking enforced no-replace publish refuses without check-then-rename fallback."
+    },
+    {
+      "id": "atomic-publish-pre-publish-sync-data-fault-sentinel",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "durability": {
+        "sync_data": true
+      },
+      "runtime": {
+        "fault_stage": "sync_data",
+        "concurrent_sentinel": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/out.bin",
+          "kind": "regular_file",
+          "byte_length": 5
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "removed",
+        "preserves_nodes": [
+          "a/out.bin"
+        ]
+      },
+      "note": "Pre-publish data sync failure refuses with io_error without publishing even when another writer already placed a sentinel at the final name a/out.bin."
+    },
+    {
+      "id": "atomic-publish-indeterminate-outcome",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "fault_stage": "publish_indeterminate"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unknown_mutation_outcome",
+        "temporary_state": "unknown"
+      },
+      "note": "Indeterminate publish failure yields unknown_mutation_outcome and forbids blind retry."
+    },
+    {
+      "id": "atomic-publish-cleanup-failed",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "fault_stage": "cleanup",
+        "temp_name": ".tmp-atomic-leftover"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/out.bin",
+        "mutation": "published",
+        "byte_length": 8,
+        "publish_status": "published_cleanup_failed",
+        "temporary_cleanup": "leftover",
+        "leftover_path": [
+          "a",
+          ".tmp-atomic-leftover"
+        ],
+        "durability_achieved": {
+          "data_synced": false,
+          "parent_synced": false
+        }
+      },
+      "note": "Known publication with temporary-entry cleanup failure is a distinct accepted outcome naming the leftover."
+    },
+    {
+      "id": "atomic-publish-parent-sync-failed-with-cleanup-failed",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "durability": {
+        "sync_data": true,
+        "sync_parent": true
+      },
+      "runtime": {
+        "fault_stage": "sync_parent_and_cleanup",
+        "temp_name": ".tmp-atomic-dur"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/out.bin",
+        "mutation": "published",
+        "byte_length": 8,
+        "publish_status": "published_durability_unmet",
+        "temporary_cleanup": "leftover",
+        "leftover_path": [
+          "a",
+          ".tmp-atomic-dur"
+        ],
+        "durability_achieved": {
+          "data_synced": true,
+          "parent_synced": false
+        }
+      },
+      "note": "Known publication where requested post-publish parent sync fails reports published_durability_unmet with independent cleanup status."
+    },
+    {
+      "id": "atomic-publish-digest-match",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/dig-ok.bin",
+      "max_bytes": 1024,
+      "content_length": 4,
+      "content_digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "runtime": {
+        "actual_content_digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/dig-ok.bin",
+        "mutation": "published",
+        "byte_length": 4,
+        "publish_status": "complete",
+        "temporary_cleanup": "removed",
+        "durability_achieved": {
+          "data_synced": false,
+          "parent_synced": false
+        }
+      },
+      "note": "Optional content_digest matching the exact buffer SHA-256 passes preflight and publishes."
+    },
+    {
+      "id": "atomic-publish-digest-mismatch-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/dig-bad.bin",
+      "max_bytes": 1024,
+      "content_length": 4,
+      "content_digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "runtime": {
+        "actual_content_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "not_created"
+      },
+      "note": "Same-length buffer whose SHA-256 disagrees with content_digest refuses before any mutation."
+    },
+    {
+      "id": "atomic-publish-temp-equals-final-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "temp_name": "out.bin"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "not_created"
+      },
+      "note": "Named temporary candidate equal to the requested final leaf is refused before staging."
+    },
+    {
+      "id": "atomic-publish-temp-case-alias-final-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "temp_name": "OUT.BIN",
+        "case_insensitive_parent": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "not_created"
+      },
+      "note": "Named temporary candidate aliasing the final leaf on a case-insensitive parent filesystem is refused before staging."
+    },
+    {
+      "id": "atomic-publish-temp-collision-existing-file-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "temp_name": "existing-temp.tmp"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/existing-temp.tmp",
+          "kind": "regular_file",
+          "byte_length": 3
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "not_created",
+        "preserves_nodes": [
+          "a/existing-temp.tmp"
+        ]
+      },
+      "note": "Exclusive staging refuses a pre-existing regular file at the temporary candidate without altering it."
+    },
+    {
+      "id": "atomic-publish-temp-collision-existing-dir-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "temp_name": "existing-temp-dir"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/existing-temp-dir",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "not_created",
+        "preserves_nodes": [
+          "a/existing-temp-dir"
+        ]
+      },
+      "note": "Exclusive staging refuses a pre-existing directory at the temporary candidate without altering it."
+    },
+    {
+      "id": "atomic-publish-temp-collision-dangling-link-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "temp_name": "existing-temp-link"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/existing-temp-link",
+          "kind": "symlink",
+          "target": "nowhere.txt"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "not_created",
+        "preserves_nodes": [
+          "a/existing-temp-link"
+        ]
+      },
+      "note": "Exclusive staging never follows or replaces a pre-existing dangling symlink at the temporary candidate."
+    },
+    {
+      "id": "atomic-publish-pre-publish-cleanup-leftover",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "fault_stage": "before_publish",
+        "pre_publish_cleanup_failed": true,
+        "temp_name": ".tmp-pre-leftover"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "leftover",
+        "leftover_path": [
+          "a",
+          ".tmp-pre-leftover"
+        ]
+      },
+      "note": "Pre-publish failure whose temporary cleanup also fails refuses io_error, leaves final name absent, and reports leftover_path."
+    },
+    {
+      "id": "atomic-publish-indeterminate-unpublished",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "fault_stage": "publish_indeterminate",
+        "publish_unknown_actually_published": false
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unknown_mutation_outcome",
+        "temporary_state": "unknown"
+      },
+      "note": "Indeterminate publish where publication did not actually happen still yields unknown_mutation_outcome."
+    },
+    {
+      "id": "atomic-publish-concurrent-create-before-publish",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "concurrent_create_before_publish": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "already_exists",
+        "temporary_state": "removed"
+      },
+      "note": "Final leaf is absent during staging, then a competing writer creates a/out.bin at the publish boundary; atomic no-replace refuses already_exists and leaves the competitor untouched."
+    },
+    {
+      "id": "atomic-publish-temp-case-collision-existing-file-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/out.bin",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "temp_name": "EXISTING-TEMP.TMP",
+        "case_insensitive_parent": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/existing-temp.tmp",
+          "kind": "regular_file",
+          "byte_length": 3
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "io_error",
+        "temporary_state": "not_created",
+        "preserves_nodes": [
+          "a/existing-temp.tmp"
+        ]
+      },
+      "note": "On a case-insensitive parent, a temporary candidate aliasing an existing file is refused without altering it."
+    },
+    {
+      "id": "atomic-publish-final-case-collision-existing-file-refused",
+      "operation": "write_atomic_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/EXIST.TXT",
+      "max_bytes": 1024,
+      "content_length": 8,
+      "runtime": {
+        "case_insensitive_parent": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/exist.txt",
+          "kind": "regular_file",
+          "byte_length": 3
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "already_exists",
+        "temporary_state": "removed",
+        "preserves_nodes": [
+          "a/exist.txt"
+        ]
+      },
+      "note": "On a case-insensitive parent, publishing a/EXIST.TXT when a/exist.txt exists yields already_exists and preserves the existing file."
     }
   ]
 }

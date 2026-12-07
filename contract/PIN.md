@@ -6,8 +6,8 @@ immutable identity, never by branch.
 | Field | Value |
 | --- | --- |
 | Repository | `3leaps/crucible` (public) |
-| Commit | `99455888b69f6cb2f645029f4d8e4a7cd9b353e5` (tag `v0.2.11`) |
-| Family tree `schemas/filesystem-access/v0` | `afb63003f5016e0aa9d57c7c1085d26494c8f005` |
+| Commit | `74a23d73ff5502be9cac7dc446bf32cffd14d59a` (tag `v0.2.19`) |
+| Family tree `schemas/filesystem-access/v0` | `ef2a94939c47ef29a021a8735c4872ce4574b1ae` |
 | Status | proposed / experimental (crucible ADR-0020) |
 
 ## Vendored set
@@ -17,18 +17,18 @@ crucible's own relative layout, so the reference interpreter runs unmodified:
 
 | Path | Git blob or tree |
 | --- | --- |
-| `schemas/filesystem-access/v0/` | tree `afb63003f5016e0aa9d57c7c1085d26494c8f005` |
-| `docs/standards/filesystem-access.md` | `2f57f5b377dd70ed883a350a67d7b97d86de4d8d` |
+| `schemas/filesystem-access/v0/` | tree `ef2a94939c47ef29a021a8735c4872ce4574b1ae` |
+| `docs/standards/filesystem-access.md` | `3bdad9b925463dd6c2cf820693a1b18225e7fdf1` |
 | `docs/decisions/ADR-0020-filesystem-access-contract.md` | `2fe02a22932cc4b6fdecfc609e48a49a91132aa3` |
-| `scripts/test-filesystem-access-controls.py` | `bdd7a98a13b5662858f93796ae2dfef5b115bffa` |
-| `scripts/filesystem-access-schema-controls.py` | `19bc2e203abeed8a071b741f0e39bbb96932f6ee` |
-| `scripts/filesystem-access-native-probes.py` | `179d4b16c81dc5412da9886539874e93f46e4c4c` |
+| `scripts/test-filesystem-access-controls.py` | `f28d39e7676e1a4d72b7b07ce3d2b4b53bda75ad` |
+| `scripts/filesystem-access-schema-controls.py` | `fbbe26de954e30b0e177efad6469365db47bb207` |
+| `scripts/filesystem-access-native-probes.py` | `43a1c88a953e520e71b185ae649d8b7e7f70b8f7` |
 
 Archive identity, produced by
-`git archive 99455888b69f6cb2f645029f4d8e4a7cd9b353e5 <the paths above, in table order> | shasum -a 256`:
+`git archive 74a23d73ff5502be9cac7dc446bf32cffd14d59a <the paths above, in table order> | shasum -a 256`:
 
 ```text
-98c45adbac7016867099949618b631134850453a02a2607f96c3a148162840d1
+a37740f0c4b1f68c41e0946383d370b80b2c216dcfa48310346af03231efe067
 ```
 
 `INVENTORY.sha256` lists the SHA-256 of every vendored file.

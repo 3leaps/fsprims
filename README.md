@@ -82,9 +82,10 @@ remote filesystems; Linux musl.
 ### Contract
 
 fsprims implements `filesystem-access/v0`, pinned to `3leaps/crucible`
-`v0.2.11` (schema tree `afb63003f5016e0aa9d57c7c1085d26494c8f005`; see
+`v0.2.19` (schema tree `ef2a94939c47ef29a021a8735c4872ce4574b1ae`; see
 [contract/PIN.md](contract/PIN.md)). The contract is experimental upstream,
-and fsprims 0.x may change with it.
+and fsprims 0.x may change with it. The contract's `walk` and
+`write_atomic_exclusive` operations are not offered yet.
 
 `VERSION` is the single source of truth for the version.
 fsprims is a leaf: it depends on no other prim (`scripts/deps-check.sh`).
@@ -98,7 +99,7 @@ fsprims is a leaf: it depends on no other prim (`scripts/deps-check.sh`).
 | `root/` | Pure-Go twin (`github.com/3leaps/fsprims/root`, `CGO_ENABLED=0`) |
 | `bindings/typescript/fsprims` | `@3leaps/fsprims` Node-API binding |
 | `conformance/` | The conformance claim (`claims.json`), fsprims-authored vectors (`vectors.json`), and runner documentation |
-| `contract/` | Pinned `crucible v0.2.11` `filesystem-access/v0` contract, schemas, and oracle |
+| `contract/` | Pinned `crucible v0.2.19` `filesystem-access/v0` contract, schemas, and oracle |
 | `docs/decisions/` | Design decision records (`DDR-0001`) |
 
 ## Development

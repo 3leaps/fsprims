@@ -97,12 +97,34 @@ def run_schema_controls():
             },
             {
                 **request_base,
+                "operation": "write_atomic_exclusive",
+                "root_handle": "handle:root",
+                "lifetime_generation": 1,
+                "profile": "no-links/v0",
+                "name": "dir/published.json",
+                "max_bytes": 67108864,
+                "content_length": 128,
+                "content_digest": "sha256:" + "0" * 64,
+                "durability": {"sync_data": True, "sync_parent": False},
+            },
+            {
+                **request_base,
                 "operation": "read_dir",
                 "root_handle": "handle:root",
                 "lifetime_generation": 1,
                 "profile": "no-links/v0",
                 "name": "dir",
                 "max_entries": 5,
+            },
+            {
+                **request_base,
+                "operation": "walk",
+                "root_handle": "handle:root",
+                "lifetime_generation": 1,
+                "profile": "no-links/v0",
+                "name": "dir",
+                "max_entries": 5,
+                "max_depth": 2,
             },
             {
                 **request_base,
@@ -155,12 +177,191 @@ def run_schema_controls():
             )
         for index, key in (
             (1, "max_bytes"),
-            (3, "max_entries"),
-            (5, "right_generation"),
+            (3, "max_bytes"),
+            (3, "content_length"),
+            (4, "max_entries"),
+            (5, "max_entries"),
+            (5, "max_depth"),
+            (7, "right_generation"),
         ):
             value = dict(requests[index])
             del value[key]
             check("access-request", value, False, "missing " + key)
+        for bad_depth in (0, -1, 257, True):
+            check(
+                "access-request",
+                {**requests[5], "max_depth": bad_depth},
+                False,
+                "walk invalid max_depth " + repr(bad_depth),
+            )
+        check(
+            "access-request",
+            {**requests[5], "max_bytes": 10},
+            False,
+            "walk forbids max_bytes",
+        )
+        check(
+            "access-request",
+            {**requests[5], "max_entries": 131072},
+            True,
+            "walk max_entries at 131072 ceiling",
+        )
+        check(
+            "access-request",
+            {**requests[5], "max_entries": 131073},
+            False,
+            "walk max_entries above 131072 ceiling",
+        )
+        check(
+            "access-request",
+            {**requests[3], "max_bytes": 67108864, "content_length": 67108864},
+            True,
+            "write_atomic_exclusive 64 MiB exact fit",
+        )
+        check(
+            "access-request",
+            {**requests[3], "max_bytes": 0, "content_length": 0},
+            True,
+            "write_atomic_exclusive empty buffer",
+        )
+        check(
+            "access-request",
+            {**requests[3], "max_bytes": 67108865, "content_length": 67108865},
+            False,
+            "write_atomic_exclusive max_bytes above 64 MiB ceiling",
+        )
+        check(
+            "access-request",
+            {**requests[2], "content_length": 10},
+            False,
+            "create_exclusive forbids content_length",
+        )
+        check(
+            "access-request",
+            {**requests[2], "durability": {"sync_data": True}},
+            False,
+            "create_exclusive forbids durability",
+        )
+        # write_atomic_exclusive accepted & refused result schema controls
+        atomic_ok = {
+            "outcome": "accepted",
+            "operation": "write_atomic_exclusive",
+            "handle": "handle:pub",
+            "lifetime_generation": 1,
+            "mutation": "published",
+            "byte_length": 67108864,
+            "publish_status": "complete",
+            "temporary_cleanup": "removed",
+            "durability_achieved": {"data_synced": True, "parent_synced": False},
+        }
+        check(
+            "access-result", atomic_ok, True, "write_atomic_exclusive complete result"
+        )
+        check(
+            "access-result",
+            {
+                **atomic_ok,
+                "publish_status": "published_cleanup_failed",
+                "temporary_cleanup": "leftover",
+                "leftover_path": ["dir", ".tmp-atomic-001"],
+            },
+            True,
+            "write_atomic_exclusive published_cleanup_failed with leftover_path",
+        )
+        check(
+            "access-result",
+            {
+                **atomic_ok,
+                "publish_status": "published_cleanup_failed",
+                "temporary_cleanup": "leftover",
+            },
+            False,
+            "write_atomic_exclusive leftover missing leftover_path",
+        )
+        check(
+            "access-result",
+            {
+                **atomic_ok,
+                "publish_status": "complete",
+                "temporary_cleanup": "leftover",
+                "leftover_path": ["dir", ".tmp-atomic-001"],
+            },
+            False,
+            "write_atomic_exclusive complete forbids leftover",
+        )
+        check(
+            "access-result",
+            {
+                **atomic_ok,
+                "publish_status": "published_durability_unmet",
+                "durability_achieved": {"data_synced": True, "parent_synced": False},
+            },
+            True,
+            "write_atomic_exclusive published_durability_unmet valid",
+        )
+        check(
+            "access-result",
+            {
+                **atomic_ok,
+                "publish_status": "published_durability_unmet",
+                "durability_achieved": {"data_synced": True, "parent_synced": True},
+            },
+            False,
+            "write_atomic_exclusive durability_unmet forbids parent_synced true",
+        )
+        check(
+            "access-result",
+            {
+                "outcome": "refused",
+                "operation": "write_atomic_exclusive",
+                "error": {"category": "unknown_mutation_outcome"},
+                "temporary_state": "unknown",
+            },
+            True,
+            "write_atomic_exclusive unknown_mutation_outcome refusal",
+        )
+        check(
+            "access-result",
+            {
+                "outcome": "refused",
+                "operation": "write_atomic_exclusive",
+                "error": {"category": "io_error"},
+                "temporary_state": "leftover",
+                "leftover_path": ["dir", ".tmp-atomic-001"],
+            },
+            True,
+            "write_atomic_exclusive refusal with leftover_path",
+        )
+        check(
+            "access-result",
+            {
+                "outcome": "refused",
+                "operation": "write_atomic_exclusive",
+                "error": {"category": "io_error"},
+                "temporary_state": "leftover",
+            },
+            False,
+            "write_atomic_exclusive refusal leftover missing leftover_path",
+        )
+        read_dir_req = next(r for r in requests if r["operation"] == "read_dir")
+        check(
+            "access-request",
+            {**read_dir_req, "max_entries": 65536},
+            True,
+            "read_dir max_entries at 65536 ceiling",
+        )
+        check(
+            "access-request",
+            {**read_dir_req, "max_entries": 65537},
+            False,
+            "read_dir max_entries above 65536 ceiling",
+        )
+        check(
+            "access-request",
+            {**read_dir_req, "max_depth": 2},
+            False,
+            "read_dir forbids max_depth",
+        )
 
         for name in ("a", "dir/file.txt", "caf\u00e9", "cafe\u0301", "file-name"):
             check("root-relative-name", name, True, "admitted " + name)
@@ -194,6 +395,34 @@ def run_schema_controls():
             check("observed-name", name, True, "observed non-admitted name")
         for name in ("", ".", "..", "a/b", "a\u0000b"):
             check("observed-name", name, False, "invalid observed entry")
+        for path_parts in (
+            ["a"],
+            ["sub", "CON"],
+            ["sub", "file."],
+            ["a\\b", "caf\u00e9"],
+            ["a"] * 514,
+        ):
+            check(
+                "observed-relative-path",
+                path_parts,
+                True,
+                "observed relative path",
+            )
+        for bad_parts in (
+            [],
+            [""],
+            ["."],
+            [".."],
+            ["a/b"],
+            ["a", "b\u0000c"],
+            "a/b",
+        ):
+            check(
+                "observed-relative-path",
+                bad_parts,
+                False,
+                "invalid observed relative path",
+            )
 
         identity = {"kind": "unix", "device": "1", "inode": "23"}
         handle = {"handle": "handle:result", "lifetime_generation": 1}
@@ -221,9 +450,102 @@ def run_schema_controls():
                 "operation": "read_dir",
                 "entries": [{"name": "CON", "kind": "symlink"}],
             },
+            {
+                "outcome": "accepted",
+                "operation": "walk",
+                "depth_pruned": False,
+                "entries": [
+                    {
+                        "observed_path": ["dir", "sub"],
+                        "kind": "directory",
+                        "depth": 1,
+                        "descent": "descended",
+                    },
+                    {
+                        "observed_path": ["dir", "CON"],
+                        "kind": "symlink",
+                        "depth": 1,
+                        "descent": "not_applicable",
+                    },
+                ],
+            },
             {"outcome": "accepted", "operation": "stat", "identity": identity},
             {"outcome": "accepted", "operation": "same_object", "same_object": False},
         ]
+        walk_pruned_result = {
+            "outcome": "accepted",
+            "operation": "walk",
+            "depth_pruned": True,
+            "entries": [
+                {
+                    "observed_path": ["dir", "sub"],
+                    "kind": "directory",
+                    "depth": 1,
+                    "descent": "not_descended_depth_limit",
+                }
+            ],
+        }
+        check("access-result", walk_pruned_result, True, "walk pruned result")
+        for bad_walk, label in (
+            (
+                {**walk_pruned_result, "depth_pruned": False},
+                "walk depth_pruned false with pruned entry",
+            ),
+            (
+                {**results[4], "depth_pruned": True},
+                "walk depth_pruned true with no pruned entry",
+            ),
+            (
+                {
+                    "outcome": "accepted",
+                    "operation": "walk",
+                    "depth_pruned": False,
+                    "entries": [
+                        {
+                            "observed_path": ["dir", "sub"],
+                            "kind": "directory",
+                            "depth": 1,
+                            "descent": "not_applicable",
+                        }
+                    ],
+                },
+                "walk directory with not_applicable descent",
+            ),
+            (
+                {
+                    "outcome": "accepted",
+                    "operation": "walk",
+                    "depth_pruned": False,
+                    "entries": [
+                        {
+                            "observed_path": ["dir", "link"],
+                            "kind": "symlink",
+                            "depth": 1,
+                            "descent": "descended",
+                        }
+                    ],
+                },
+                "walk symlink with descended",
+            ),
+            (
+                {
+                    "outcome": "accepted",
+                    "operation": "walk",
+                    "depth_pruned": False,
+                    "entries": [
+                        {
+                            "observed_path": ["dir", "f"],
+                            "kind": "regular_file",
+                            "depth": 1,
+                            "descent": "not_applicable",
+                            "identity": identity,
+                        }
+                    ],
+                },
+                "walk entry forbids identity",
+            ),
+        ):
+            check("access-result", bad_walk, False, label)
         for result in results:
             op = result["operation"]
             check("access-result", result, True, op + " result")
@@ -279,6 +601,58 @@ def run_schema_controls():
                 False,
                 "reason on " + category,
             )
+        for category in (
+            "invalid_name",
+            "wrong_type",
+            "io_error",
+            "not_found",
+        ):
+            check(
+                "access-result",
+                {
+                    "outcome": "refused",
+                    "operation": "walk",
+                    "error": {"category": category},
+                    "observed_path": ["a", "CON"],
+                },
+                True,
+                "walk refusal observed_path allowed on " + category,
+            )
+        check(
+            "access-result",
+            {
+                "outcome": "refused",
+                "operation": "walk",
+                "error": {"category": "policy_denied", "reason": "link_refused"},
+                "observed_path": ["a", "sub"],
+            },
+            True,
+            "walk refusal observed_path allowed on policy_denied",
+        )
+        for category in ("bound_exceeded", "unsupported_capability"):
+            check(
+                "access-result",
+                {
+                    "outcome": "refused",
+                    "operation": "walk",
+                    "error": {"category": category},
+                    "observed_path": ["a", "sub"],
+                },
+                False,
+                "walk refusal observed_path forbidden on " + category,
+            )
+        for non_walk in ("read_dir", "open_read", "create_exclusive"):
+            check(
+                "access-result",
+                {
+                    "outcome": "refused",
+                    "operation": non_walk,
+                    "error": {"category": "invalid_name"},
+                    "observed_path": ["a", "sub"],
+                },
+                False,
+                "non-walk refusal observed_path forbidden on " + non_walk,
+            )
         for error in (
             {"category": "policy_denied"},
             {"category": "policy_denied", "reason": "ads_ambiguity"},
@@ -326,13 +700,13 @@ def run_schema_controls():
         }
         check(
             "access-result",
-            {**results[4], "identity": windows_identity},
+            {**results[5], "identity": windows_identity},
             True,
             "full-width Windows identity",
         )
         check(
             "access-result",
-            {**results[4], "identity": {**windows_identity, "volume_serial": "A"}},
+            {**results[5], "identity": {**windows_identity, "volume_serial": "A"}},
             False,
             "noncanonical Windows serial",
         )
@@ -343,7 +717,7 @@ def run_schema_controls():
         ):
             check(
                 "access-result",
-                {**results[4], "identity": bad_identity},
+                {**results[5], "identity": bad_identity},
                 False,
                 "identity precision",
             )
@@ -403,6 +777,7 @@ def run_schema_controls():
         for operation, point in (
             ("create_exclusive", "parent_admission"),
             ("read_dir", "directory_enumeration"),
+            ("walk", "directory_enumeration"),
             ("stat", "held_handle_stat"),
             ("same_object", "identity_comparison"),
             ("open_root", "root_open"),
@@ -425,6 +800,36 @@ def run_schema_controls():
                 "cells": [
                     {
                         **cell,
+                        "operation": "walk",
+                        "observation_point": "directory_enumeration",
+                    }
+                ],
+            },
+            True,
+            "manual walk stable_tree shape",
+        )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [
+                    {
+                        **cell,
+                        "operation": "walk",
+                        "observation_point": "final_open",
+                    }
+                ],
+            },
+            False,
+            "walk observation mismatch",
+        )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [
+                    {
+                        **cell,
                         "operation": "create_exclusive",
                         "observation_point": "identity_comparison",
                     }
@@ -432,6 +837,80 @@ def run_schema_controls():
             },
             False,
             "create observation mismatch",
+        )
+        for os_name, arch_name, fs_name, backend_name, mech in (
+            ("linux", "amd64", "ext4", "linux-openat-walk", "linkat_no_replace"),
+            ("darwin", "arm64", "apfs", "darwin-openat-walk", "renameatx_np_noreplace"),
+            (
+                "windows",
+                "amd64",
+                "ntfs",
+                "windows-ntcreatefile-walk",
+                "nt_set_information_file_link_no_replace",
+            ),
+            (
+                "windows",
+                "arm64",
+                "ntfs",
+                "windows-ntcreatefile-walk",
+                "nt_set_information_file_link_no_replace",
+            ),
+        ):
+            check(
+                "capability-report",
+                {
+                    **report,
+                    "cells": [
+                        {
+                            **cell,
+                            "os": os_name,
+                            "arch": arch_name,
+                            "filesystem": fs_name,
+                            "backend": backend_name,
+                            "operation": "write_atomic_exclusive",
+                            "observation_point": "final_publish",
+                            "publish_mechanism": mech,
+                            "durability_support": {
+                                "sync_data": True,
+                                "sync_parent": os_name != "windows",
+                            },
+                        }
+                    ],
+                },
+                True,
+                f"write_atomic_exclusive cell {os_name}/{arch_name}",
+            )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [
+                    {
+                        **cell,
+                        "operation": "write_atomic_exclusive",
+                        "observation_point": "final_publish",
+                    }
+                ],
+            },
+            False,
+            "write_atomic_exclusive cell missing publish_mechanism and durability_support",
+        )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [
+                    {
+                        **cell,
+                        "operation": "create_exclusive",
+                        "observation_point": "final_open",
+                        "publish_mechanism": "linkat_no_replace",
+                        "durability_support": {"sync_data": True, "sync_parent": True},
+                    }
+                ],
+            },
+            False,
+            "create_exclusive cell forbids publish_mechanism",
         )
         for key in cell:
             changed = dict(cell)

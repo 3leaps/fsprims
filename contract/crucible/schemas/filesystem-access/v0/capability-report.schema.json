@@ -67,6 +67,7 @@
             "root_open",
             "component_open",
             "final_open",
+            "final_publish",
             "parent_admission",
             "directory_enumeration",
             "held_handle_stat",
@@ -98,6 +99,28 @@
         },
         "no_xdev": {
           "type": "boolean"
+        },
+        "publish_mechanism": {
+          "enum": [
+            "linkat_no_replace",
+            "renameatx_np_noreplace",
+            "renameat2_noreplace",
+            "nt_set_information_file_link_no_replace",
+            "other_qualified_no_replace"
+          ]
+        },
+        "durability_support": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sync_data", "sync_parent"],
+          "properties": {
+            "sync_data": {
+              "type": "boolean"
+            },
+            "sync_parent": {
+              "type": "boolean"
+            }
+          }
         }
       },
       "allOf": [
@@ -299,6 +322,28 @@
           "if": {
             "properties": {
               "operation": {
+                "const": "walk"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "observation_point": {
+                "const": "directory_enumeration"
+              },
+              "adversary_level": {
+                "const": "stable_tree"
+              },
+              "enforcement": {
+                "const": "manual_stepwise"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
                 "const": "stat"
               }
             }
@@ -397,6 +442,41 @@
               "observation_point": {
                 "enum": ["parent_admission", "final_open"]
               }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "const": "write_atomic_exclusive"
+              }
+            }
+          },
+          "then": {
+            "required": ["publish_mechanism", "durability_support"],
+            "properties": {
+              "observation_point": {
+                "enum": ["parent_admission", "final_publish"]
+              },
+              "adversary_level": {
+                "const": "stable_tree"
+              },
+              "enforcement": {
+                "const": "manual_stepwise"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["publish_mechanism"]
+                },
+                {
+                  "required": ["durability_support"]
+                }
+              ]
             }
           }
         }

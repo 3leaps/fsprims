@@ -9,7 +9,8 @@ fsprims implementation:
 
 - the claim pin matches contract/PIN.md field by field;
 - every vendored case id is graded exactly once, and each grade is allowed for
-  that case's profile and operation;
+  that case's profile and operation; a case whose operation the claim lists as
+  not claimed is graded `not_claimed`, and only such a case;
 - every vector validates against the vendored cases.schema.json (via goneat)
   and states a complete expectation;
 - under a reference model (the contract interpreter, gated at capability
@@ -43,6 +44,8 @@ CLAIMS = ROOT / "conformance" / "claims.json"
 VECTORS = ROOT / "conformance" / "vectors.json"
 
 PATH_OPS = {"open_read", "create_exclusive", "read_dir"}
+# Operations this release does not offer; their cases are graded not_claimed.
+UNCLAIMED_OPS = {"walk", "write_atomic_exclusive"}
 HELD_OR_ROOT_OPS = {"open_root", "stat", "same_object"}
 VECTOR_ID = re.compile(r"^fsprims-[a-z0-9-]{1,88}$")
 
@@ -116,7 +119,7 @@ def main() -> int:
     claims = load_json(CLAIMS, strict)
     vectors_doc = load_json(VECTORS, strict)
 
-    claim_keys = {"claims", "contract", "pin", "profiles", "capabilities", "refusal", "vendored"}
+    claim_keys = {"claims", "contract", "pin", "profiles", "capabilities", "operations", "refusal", "vendored"}
     if set(claims) != claim_keys:
         fail(f"claims.json keys must be exactly {sorted(claim_keys)}")
     if claims.get("contract") != "filesystem-access/v0":
@@ -131,6 +134,8 @@ def main() -> int:
         fail("profiles must claim containment/v0 supported and no-links/v0 unsupported_capability")
     if claims.get("capabilities") != {"no_xdev": "unsupported_capability"}:
         fail("capabilities must declare no_xdev unsupported_capability")
+    if claims.get("operations") != {op: "not_claimed" for op in sorted(UNCLAIMED_OPS)}:
+        fail(f"operations must declare exactly {sorted(UNCLAIMED_OPS)} not_claimed")
     refusal = claims.get("refusal")
     if refusal != {"outcome": "refused", "category": "unsupported_capability"}:
         fail("refusal expectation must be refused/unsupported_capability")
@@ -174,12 +179,17 @@ def main() -> int:
     if missing:
         fail(f"vendored cases without a grade: {missing}")
 
-    counts = {"as_vendored": 0, "refused": 0, "also_under": 0}
+    counts = {"as_vendored": 0, "refused": 0, "also_under": 0, "not_claimed": 0}
     for cid, entry in graded.items():
         case = by_id[cid]
         grade = entry.get("grade")
         op, profile = case["operation"], case["profile"]
-        if grade == "as_vendored":
+        if (grade == "not_claimed") != (op in UNCLAIMED_OPS):
+            fail(f"{cid}: not_claimed is the grade for, and only for, an unclaimed operation")
+        if grade == "not_claimed":
+            if "also_under" in entry:
+                fail(f"{cid}: also_under applies only to refused cases")
+        elif grade == "as_vendored":
             if profile not in supported and op in PATH_OPS:
                 if case["expected"].get("category") != "invalid_name":
                     fail(f"{cid}: as_vendored on an unsupported profile needs a lexical refusal")
@@ -216,6 +226,8 @@ def main() -> int:
         seen.add(vid)
         if case.get("profile") not in supported | refused_profiles:
             fail(f"{vid}: unknown profile")
+        if case.get("operation") in UNCLAIMED_OPS:
+            fail(f"{vid}: a vector cannot exercise an unclaimed operation")
         check_expectation_complete(case)
         check_case(copy.deepcopy(case), reference)
         if case["profile"] in refused_profiles and case["expected"] == refusal:
@@ -227,6 +239,7 @@ def main() -> int:
         "[ok] claims-check: "
         f"{counts['as_vendored']} as_vendored, {counts['refused']} refused "
         f"({counts['also_under']} also under containment/v0), "
+        f"{counts['not_claimed']} not_claimed, "
         f"{len(vector_cases)} fsprims vectors ({refusal_vectors} refusals)"
     )
     return 0

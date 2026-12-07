@@ -14,6 +14,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (Node, Bun, Deno) on it, and the release builds and smoke-tests the
   `@3leaps/fsprims-win32-arm64-msvc` package
 
+### Changed
+
+- Pin `crucible v0.2.19` `filesystem-access/v0` (schema tree `ef2a9493`, 109
+  cases). The pin adds the `walk` and `write_atomic_exclusive` operations; the
+  claim grades their cases `not_claimed` until fsprims offers them. The 62
+  cases of the previous pin are unchanged
+
 ## [0.1.0] - 2026-12-03
 
 Profile status `bootstrapping`: Rust operating, TypeScript shipped, Go a

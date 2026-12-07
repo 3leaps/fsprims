@@ -549,6 +549,9 @@ func TestConformanceLogicalCorpus(t *testing.T) {
 	corpus := loadCorpus(t)
 	for _, c := range corpus.Cases {
 		c := c
+		if unclaimedOps[c.Operation] {
+			continue
+		}
 		t.Run(c.ID, func(t *testing.T) {
 			state := buildRecipeTree(c.Recipe)
 			before := cloneTree(state)
@@ -1367,9 +1370,15 @@ type claimsFile struct {
 	Pin          map[string]string `json:"pin"`
 	Profiles     map[string]string `json:"profiles"`
 	Capabilities map[string]string `json:"capabilities"`
+	Operations   map[string]string `json:"operations"`
 	Refusal      expectedRaw       `json:"refusal"`
 	Vendored     []claimGrade      `json:"vendored"`
 }
+
+// unclaimedOps are the operations this release does not offer
+// (claims.json operations): their vendored cases are graded not_claimed and
+// neither modelled nor run.
+var unclaimedOps = map[string]bool{"walk": true, "write_atomic_exclusive": true}
 
 type claimGrade struct {
 	ID        string `json:"id"`
@@ -1459,6 +1468,10 @@ func claimedVendoredJobs(t *testing.T) []claimedJob {
 			refused := c
 			refused.Expected = claims.Refusal
 			jobs = append(jobs, claimedJob{key: "refused/" + c.ID, c: refused})
+		case "not_claimed":
+			if !unclaimedOps[c.Operation] || g.AlsoUnder != "" {
+				t.Fatalf("%s: not_claimed is only for an unclaimed operation", c.ID)
+			}
 		default:
 			t.Fatalf("%s: unknown claim grade %q", c.ID, g.Grade)
 		}
