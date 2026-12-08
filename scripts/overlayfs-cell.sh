@@ -7,13 +7,21 @@
 #       [--require-identity]
 #
 # --extra-opts appends overlay mount options (e.g. index=on,metacopy=on,
-# redirect_dir=on). A pass covers only the options it ran with.
+# redirect_dir=on). The result line reports the requested options and the
+# effective xino, index, redirect_dir and metacopy read back from the mount
+# (or the module default when the mount does not show one). A requested
+# xino=on|off or feature=on that is not in effect is listed as unqualified:
+# the run is not evidence for it. xino=auto is evidence for whatever it
+# resolved to.
 #
 # same-fs:  both lower layers, upper and work on one tmpfs.
 # split-fs: each lower layer and the upper/work pair on its own tmpfs.
 #
-# The create_exclusive cell must pass. The identity cell's result is reported
-# and fails the run only with --require-identity.
+# The create_exclusive cell must pass. The identity cell is an observation:
+# uniqueness (no two live objects across layers or after copy-up share an
+# identity) and copy-up stability (a copied-up file keeps its identity) are
+# reported separately. --require-identity fails the run unless the identity
+# cell ran, uniqueness passed and copy-up kept identity.
 set -euo pipefail
 
 test_bin=""
@@ -81,11 +89,15 @@ for i in $(seq 0 63); do printf 'deep-%s' "$i" > "$deep/a/ident_deep_$i"; done
 printf 'lower-existing' > "$top/a/existing"
 printf 'lower-copyup' > "$top/a/copyup"
 printf 'lower-copyup' > "$top/a/ident_copyup"
-printf 'lower-gone' > "$top/a/gone"
-mkdir -p "$top/a/gone_dir" "$top/a/opaque" "$top/a/dir"
-printf 'lower-inner' > "$top/a/gone_dir/inner"
-printf 'lower-old' > "$top/a/opaque/old"
+mkdir -p "$top/a/opaque" "$top/a/dir"
 printf 'inner' > "$top/a/dir/inner"
+# One whiteout file, whiteout directory and opaque-hidden name per profile.
+for tag in c n; do
+  printf 'lower-gone-%s' "$tag" > "$top/a/gone_$tag"
+  mkdir -p "$top/a/gone_dir_$tag"
+  printf 'lower-inner-%s' "$tag" > "$top/a/gone_dir_$tag/inner"
+  printf 'lower-old-%s' "$tag" > "$top/a/opaque/old_$tag"
+done
 ln -s existing "$top/a/link"
 ln -s missing_target "$top/a/dangling"
 ln -s ../../escape_target "$top/a/escape_link"
@@ -97,21 +109,54 @@ mount -t overlay overlay \
 mounts+=("$merged")
 
 # Whiteouts and an opaque directory, made through the overlay.
-rm "$merged/a/gone"
-rm -r "$merged/a/gone_dir"
+for tag in c n; do
+  rm "$merged/a/gone_$tag"
+  rm -r "$merged/a/gone_dir_$tag"
+done
 rm -r "$merged/a/opaque"
 mkdir "$merged/a/opaque"
 for i in $(seq 0 31); do rm "$merged/a/race_lower_$i"; done
 
-echo "overlayfs-cell: layout=$layout xino=$xino extra=${extra_opts:-none} kernel=$(uname -r)"
-grep " $merged " /proc/self/mountinfo | sed "s#$work_root#<scratch>#g" | sed 's/.* - /mount: /'
+# Effective features of this mount (our own mount, in our namespace).
+super_opts="$(grep " $merged " /proc/self/mountinfo | sed 's/.* - overlay [^ ]* //')"
+effective() {
+  local key="$1" param="$2" v
+  v="$(tr ',' '\n' <<<"$super_opts" | sed -n "s/^$key=//p" | head -1)"
+  if [[ -n "$v" ]]; then
+    echo "$v"
+  elif [[ -r "/sys/module/overlay/parameters/$param" ]]; then
+    echo "default:$(cat "/sys/module/overlay/parameters/$param")"
+  else
+    echo "default:unknown"
+  fi
+}
+eff_xino="$(effective xino xino_auto)"
+eff_index="$(effective index index)"
+eff_redirect="$(effective redirect_dir redirect_dir)"
+eff_metacopy="$(effective metacopy metacopy)"
+unqualified=()
+[[ "$xino" == auto || "$eff_xino" == "$xino" ]] || unqualified+=("xino=$xino")
+for kv in ${extra_opts//,/ }; do
+  case "$kv" in
+    index=on) [[ "$eff_index" == on ]] || unqualified+=("$kv") ;;
+    redirect_dir=on) [[ "$eff_redirect" == on ]] || unqualified+=("$kv") ;;
+    metacopy=on) [[ "$eff_metacopy" == on ]] || unqualified+=("$kv") ;;
+  esac
+done
+label="$layout; requested xino=$xino extra=${extra_opts:-none}; effective xino=$eff_xino index=$eff_index redirect_dir=$eff_redirect metacopy=$eff_metacopy"
+if [[ ${#unqualified[@]} -gt 0 ]]; then
+  label="$label; UNQUALIFIED ${unqualified[*]}"
+fi
+
+echo "overlayfs-cell: kernel=$(uname -r)"
+echo "overlayfs-cell: mount options: $(sed "s#$work_root#<scratch>#g" <<<"$super_opts")"
 
 run_test() {
   local name="$1" out rc=0
   out="$(FSPRIMS_OVERLAY_MERGED="$merged" FSPRIMS_OVERLAY_UPPER="$upper" \
     FSPRIMS_OVERLAY_LOWERS="$top:$deep" \
     "$test_bin" --exact "$name" --test-threads=1 --nocapture 2>&1)" || rc=$?
-  printf '%s\n' "$out" | grep -A2 -E 'overlayfs (cell|identity):|panicked|collision' \
+  printf '%s\n' "$out" | grep -A2 -E 'overlayfs (cell|identity):|panicked' \
     | sed "s#$work_root#<scratch>#g" || true
   return "$rc"
 }
@@ -124,14 +169,22 @@ run_test overlay_identity_cell > "$work_root/identity.log" || identity_rc=$?
 cat "$work_root/identity.log"
 
 if [[ "$create_rc" != 0 ]] || ! grep -q 'overlayfs cell: create_exclusive passed$' "$work_root/create.log"; then
-  echo "overlayfs-cell: FAIL create_exclusive ($layout, xino=$xino, extra=${extra_opts:-none})"
+  echo "overlayfs-cell: FAIL create_exclusive ($label)"
   exit 1
 fi
-echo "overlayfs-cell: PASS create_exclusive ($layout, xino=$xino, extra=${extra_opts:-none})"
-if [[ "$identity_rc" == 0 ]] && grep -q 'overlayfs cell: identity passed$' "$work_root/identity.log"; then
-  echo "overlayfs-cell: PASS identity ($layout, xino=$xino, extra=${extra_opts:-none})"
-else
-  echo "overlayfs-cell: FAIL identity ($layout, xino=$xino, extra=${extra_opts:-none})"
+echo "overlayfs-cell: PASS create_exclusive ($label)"
+
+if [[ "$identity_rc" != 0 ]] || ! grep -q 'overlayfs cell: identity observed$' "$work_root/identity.log"; then
+  echo "overlayfs-cell: identity NOT RUN ($label)"
   [[ "$require_identity" == 1 ]] && exit 1
+  exit 0
+fi
+uniqueness=FAIL
+grep -q 'overlayfs identity: uniqueness passed$' "$work_root/identity.log" && uniqueness=PASS
+stability=CHANGED
+grep -q 'overlayfs identity: stability kept$' "$work_root/identity.log" && stability=KEPT
+echo "overlayfs-cell: identity uniqueness $uniqueness, copy-up stability $stability ($label)"
+if [[ "$require_identity" == 1 && ( "$uniqueness" != PASS || "$stability" != KEPT ) ]]; then
+  exit 1
 fi
 exit 0

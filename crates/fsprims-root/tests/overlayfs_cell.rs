@@ -11,7 +11,7 @@
 //! - `FSPRIMS_OVERLAY_LOWERS`: the lower directories, `:`-separated, top first.
 #![cfg(target_os = "linux")]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,31 @@ fn lower_bytes(l: &Layout, name: &str) -> Vec<u8> {
     panic!("{name}: not in any lower layer");
 }
 
+/// Every entry under `dir`: regular files with their bytes, directories,
+/// and links with their targets.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let rel = path.strip_prefix(base).unwrap().to_path_buf();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap();
+                out.insert(rel, format!("link {}", target.display()));
+            } else if meta.is_dir() {
+                out.insert(rel, "dir".to_owned());
+                walk(base, &path, out);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                out.insert(rel, format!("file {}", String::from_utf8_lossy(&bytes)));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
 fn read(root: &Root, name: &str) -> Vec<u8> {
     root.open_read(Profile::Containment, name, 1 << 16)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -74,6 +99,8 @@ fn overlay_create_exclusive_cell() {
     };
     let root = Root::open(&l.merged).unwrap();
     assert_eq!(root.capabilities().filesystem, "overlayfs");
+    let lowers_before: Vec<_> = l.lowers.iter().map(|d| snapshot(d)).collect();
+    assert!(lowers_before.iter().all(|s| !s.is_empty()));
 
     // Existing final entries visible from a lower layer, whatever their type:
     // `already_exists` under both profiles, nothing copied up, links not
@@ -138,46 +165,41 @@ fn overlay_create_exclusive_cell() {
     assert_eq!(read(&root, "a/copyup"), b"lower-copyup+upper");
     assert_eq!(lower_bytes(&l, "a/copyup"), b"lower-copyup");
 
-    // Whited-out names (a file, a directory) are free: create makes a fresh,
-    // empty upper entry and never exposes or changes the lower bytes.
-    for (i, name) in ["a/gone", "a/gone_dir"].into_iter().enumerate() {
-        assert_eq!(
-            root.open_read(Profile::Containment, name, 64)
-                .unwrap_err()
-                .kind(),
-            ErrorKind::NotFound,
-            "{name}: whiteout not in place"
-        );
-        let mut held = root.create_exclusive(PROFILES[i % 2], name).unwrap();
-        assert_eq!(
-            held.stat().unwrap().byte_length,
-            Some(0),
-            "{name}: lower data"
-        );
-        held.as_file_mut().write_all(b"fresh").unwrap();
-        drop(held);
-        assert_eq!(read(&root, name), b"fresh");
-        for profile in PROFILES {
-            let err = root.create_exclusive(profile, name).unwrap_err();
-            assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{name}: {err}");
+    // Whited-out names (a file, a directory) and names that exist only in an
+    // opaque directory's hidden lower tree are free. Each profile gets its own
+    // names: create makes a fresh, empty upper file and never exposes the
+    // lower bytes.
+    for (profile, tag) in [(Profile::Containment, "c"), (Profile::NoLinks, "n")] {
+        for name in [
+            format!("a/gone_{tag}"),
+            format!("a/gone_dir_{tag}"),
+            format!("a/opaque/old_{tag}"),
+        ] {
+            assert_eq!(
+                root.open_read(Profile::Containment, &name, 64)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::NotFound,
+                "{name}: lower entry not hidden"
+            );
+            let mut held = root
+                .create_exclusive(profile, &name)
+                .unwrap_or_else(|e| panic!("{name} ({}): {e}", profile.id()));
+            assert_eq!(
+                held.stat().unwrap().byte_length,
+                Some(0),
+                "{name}: lower data"
+            );
+            held.as_file_mut().write_all(b"fresh").unwrap();
+            drop(held);
+            assert_eq!(read(&root, &name), b"fresh", "{name}");
+            assert_eq!(
+                fs::read(l.upper.join(&name)).unwrap(),
+                b"fresh",
+                "{name}: not in the upper layer"
+            );
         }
     }
-    assert_eq!(lower_bytes(&l, "a/gone"), b"lower-gone");
-    assert_eq!(lower_bytes(&l, "a/gone_dir/inner"), b"lower-inner");
-
-    // An opaque directory hides the lower entries beneath it.
-    assert_eq!(
-        root.open_read(Profile::Containment, "a/opaque/old", 64)
-            .unwrap_err()
-            .kind(),
-        ErrorKind::NotFound
-    );
-    let held = root
-        .create_exclusive(Profile::NoLinks, "a/opaque/old")
-        .unwrap();
-    assert_eq!(held.stat().unwrap().byte_length, Some(0));
-    drop(held);
-    assert_eq!(lower_bytes(&l, "a/opaque/old"), b"lower-old");
 
     // Concurrent creators of one name: exactly one wins, on a fresh name and
     // on a whited-out lower name.
@@ -220,18 +242,19 @@ fn overlay_create_exclusive_cell() {
             "{name}: not only the winner's bytes"
         );
     }
-    for i in 0..32 {
-        assert_eq!(
-            lower_bytes(&l, &format!("a/race_lower_{i}")),
-            format!("lower-race-{i}").as_bytes()
-        );
-    }
+
+    // Every lower layer is unchanged: entries, bytes, directories and links.
+    let lowers_after: Vec<_> = l.lowers.iter().map(|d| snapshot(d)).collect();
+    assert_eq!(lowers_before, lowers_after, "a lower layer changed");
+    assert_eq!(lower_bytes(&l, "a/deep_lower"), b"lower-deep");
 
     println!("overlayfs cell: create_exclusive passed");
 }
 
-/// Identity on overlayfs: distinct live objects never share an identity,
-/// across layers and across copy-up. Reported per layout.
+/// Identity on overlayfs, observed and reported, never failed here:
+/// uniqueness (distinct live objects across layers and after copy-up never
+/// share an identity) and copy-up stability (a file keeps its identity when
+/// copied up). The script decides what a result means.
 #[test]
 fn overlay_identity_cell() {
     let Some(l) = layout() else {
@@ -250,12 +273,8 @@ fn overlay_identity_cell() {
     }
     let after = identity(&root, "a/ident_copyup");
     println!(
-        "overlayfs identity: copy-up {}",
-        if before == after {
-            "kept identity"
-        } else {
-            "changed identity"
-        }
+        "overlayfs identity: stability {}",
+        if before == after { "kept" } else { "changed" }
     );
 
     for i in 0..64 {
@@ -278,11 +297,14 @@ fn overlay_identity_cell() {
             collisions.push(format!("{other} and {name}: {id:?}"));
         }
     }
-    assert!(
-        collisions.is_empty(),
-        "{} identity collisions across layers, first: {}",
-        collisions.len(),
-        collisions[0]
-    );
-    println!("overlayfs cell: identity passed");
+    if collisions.is_empty() {
+        println!("overlayfs identity: uniqueness passed");
+    } else {
+        println!(
+            "overlayfs identity: uniqueness failed, {} collisions, first: {}",
+            collisions.len(),
+            collisions[0]
+        );
+    }
+    println!("overlayfs cell: identity observed");
 }
