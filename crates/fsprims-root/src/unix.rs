@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -65,7 +65,9 @@ impl OsHeldFile {
     }
 
     pub(crate) fn stat(&self) -> Result<Stat> {
-        self.fstype.require(Guarantee::Identity)?;
+        // `as_file_mut` can replace the file, so a live query classifies the
+        // live handle rather than reusing the type recorded at acquisition.
+        detect_fstype(self.file.as_fd()).require(Guarantee::Identity)?;
         let st = fs::fstat(&self.file).map_err(map_errno)?;
         let byte_length = if self.kind == FileKind::RegularFile {
             Some(
@@ -135,7 +137,7 @@ impl OsRoot {
         let _ = fs::fcntl_setfl(&fd, OFlags::RDONLY);
 
         let identity = stat_object_id(&st);
-        let fstype = detect_fstype(&fd);
+        let fstype = detect_fstype(fd.as_fd());
         if let Some(expected) = &opts.expected_identity {
             // An expected-identity open is refused where identity is.
             fstype.require(Guarantee::Identity)?;
@@ -316,8 +318,7 @@ impl OsRoot {
                 continue;
             }
 
-            let (current_fd, parent_id, parent_type) =
-                stack.last().expect("root handle stays on stack");
+            let (current_fd, _, _) = stack.last().expect("root handle stays on stack");
             if let Some(want_mnt) = required_mnt_id {
                 check_child_mount_id(current_fd, &component, want_mnt)?;
             }
@@ -336,9 +337,11 @@ impl OsRoot {
                     match FileType::from_raw_mode(st.st_mode) {
                         FileType::RegularFile => {
                             // The leaf can be a file mount from another
-                            // filesystem: check its type before reading.
+                            // filesystem, and an overlayfs file can report its
+                            // layer's device: read the type from the leaf's
+                            // own handle before reading.
                             let id = stat_object_id(&st);
-                            let leaf_type = fstype_below(parent_id, parent_type, &id, &fd);
+                            let leaf_type = detect_fstype(fd.as_fd());
                             leaf_type.require(Guarantee::Resolve)?;
                             fs::fcntl_setfl(&fd, OFlags::RDONLY).map_err(|_| {
                                 Error::new(
@@ -806,7 +809,7 @@ fn step_directory(
                     // A traversed mount is checked before anything is looked
                     // up in it.
                     let id = stat_object_id(&st);
-                    let child_type = fstype_below(parent_id, parent_type, &id, &child_fd);
+                    let child_type = fstype_below(parent_id, parent_type, &id, child_fd.as_fd());
                     child_type.require(Guarantee::Resolve)?;
                     stack.push((child_fd, id, child_type));
                     Ok(())
@@ -1003,7 +1006,7 @@ fn map_errno(err: Errno) -> Error {
 /// Mount id of the held root, used only to decide whether `no_xdev` is
 /// available. `None` makes every `no_xdev` request `unsupported_capability`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn query_fd_mount_id(fd: &OwnedFd) -> Option<u64> {
+fn query_fd_mount_id(fd: impl AsFd) -> Option<u64> {
     use rustix::fs::{statx, StatxFlags};
     statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
         .ok()
@@ -1011,7 +1014,7 @@ fn query_fd_mount_id(fd: &OwnedFd) -> Option<u64> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn query_fd_mount_id(_fd: &OwnedFd) -> Option<u64> {
+fn query_fd_mount_id(_fd: impl AsFd) -> Option<u64> {
     None
 }
 
@@ -1081,28 +1084,43 @@ fn check_child_mount_id(_parent_fd: &OwnedFd, _name: &str, _want_mnt: u64) -> Re
     ))
 }
 
-/// The filesystem type of a directory or file opened below `parent`.
+/// The filesystem type of a directory opened below `parent`, read from the
+/// child's own handle.
 ///
-/// The same device number means the same superblock, so the parent's type
-/// holds; a different one is a traversed mount (or a btrfs subvolume, or an
-/// overlayfs file reported on its layer's device), so the type is read from
-/// the new handle.
+/// One FUSE lookup is reused: a FUSE child on the same device as a parent
+/// already classified from the FUSE magic is on the same FUSE superblock, so
+/// the mountinfo lookup is not repeated for every component.
 fn fstype_below(
     parent: &ObjectId,
     parent_type: &FsType,
     child: &ObjectId,
-    child_fd: &OwnedFd,
+    child_fd: BorrowedFd<'_>,
 ) -> FsType {
-    match (parent, child) {
-        (ObjectId::Unix { device: p, .. }, ObjectId::Unix { device: c, .. }) if p == c => {
-            parent_type.clone()
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let Ok(st) = fs::fstatfs(child_fd) else {
+            return FsType::unknown();
+        };
+        #[allow(clippy::unnecessary_cast)]
+        let magic = st.f_type as u64;
+        let same_device = matches!(
+            (parent, child),
+            (ObjectId::Unix { device: p, .. }, ObjectId::Unix { device: c, .. }) if p == c
+        );
+        if magic == crate::fstype::FUSE_SUPER_MAGIC && same_device && parent_type.is_fuse() {
+            return parent_type.clone();
         }
-        _ => detect_fstype(child_fd),
+        FsType::from_linux_magic(magic, || fuse_mount_type(child_fd))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (parent, parent_type, child);
+        detect_fstype(child_fd)
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn detect_fstype(fd: &OwnedFd) -> FsType {
+fn detect_fstype(fd: BorrowedFd<'_>) -> FsType {
     let Ok(st) = fs::fstatfs(fd) else {
         return FsType::unknown();
     };
@@ -1119,7 +1137,7 @@ const MOUNTINFO_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// from `fd`. `None` (refused as FUSE) if the ID is unavailable, the file is
 /// not procfs, it cannot be read within the bound, or no line has that ID.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn fuse_mount_type(fd: &OwnedFd) -> Option<String> {
+fn fuse_mount_type(fd: BorrowedFd<'_>) -> Option<String> {
     const PROC_SUPER_MAGIC: u64 = 0x9fa0;
     let mount_id = query_fd_mount_id(fd)?;
     let info_fd = fs::openat(
@@ -1134,10 +1152,10 @@ fn fuse_mount_type(fd: &OwnedFd) -> Option<String> {
     if magic != PROC_SUPER_MAGIC {
         return None;
     }
-    let mut text = String::new();
+    let mut text = Vec::new();
     let read = File::from(info_fd)
         .take(MOUNTINFO_MAX_BYTES + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut text)
         .ok()?;
     if read as u64 > MOUNTINFO_MAX_BYTES {
         return None;
@@ -1146,7 +1164,7 @@ fn fuse_mount_type(fd: &OwnedFd) -> Option<String> {
 }
 
 #[cfg(target_vendor = "apple")]
-fn detect_fstype(fd: &OwnedFd) -> FsType {
+fn detect_fstype(fd: BorrowedFd<'_>) -> FsType {
     /// `MNT_LOCAL` from `<sys/mount.h>`.
     const MNT_LOCAL: u32 = 0x0000_1000;
     let Ok(st) = fs::fstatfs(fd) else {
@@ -1166,7 +1184,7 @@ fn detect_fstype(fd: &OwnedFd) -> FsType {
 
 /// Other Unix hosts are not graded: every filesystem type is refused there.
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn detect_fstype(_fd: &OwnedFd) -> FsType {
+fn detect_fstype(_fd: BorrowedFd<'_>) -> FsType {
     FsType::ungraded_host()
 }
 

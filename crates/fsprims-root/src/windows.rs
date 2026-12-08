@@ -130,7 +130,9 @@ const DIR_BUFFER_WORDS: usize = 2048;
 #[derive(Debug)]
 pub(crate) struct OsRoot {
     handle: OwnedHandle,
-    identity: ObjectId,
+    /// Read only where the type allows identity: `FileIdInfo` may be
+    /// unavailable on a type that refuses it.
+    identity: Option<ObjectId>,
     /// The root volume's type. Resolution cannot leave the root volume:
     /// containment refuses mount-point reparse points and no-links refuses
     /// every reparse point, so this type governs every operation.
@@ -141,7 +143,8 @@ pub(crate) struct OsRoot {
 #[derive(Debug)]
 pub(crate) struct OsHeldFile {
     file: File,
-    identity: ObjectId,
+    /// Read at acquisition only where the type allows identity.
+    identity: Option<ObjectId>,
     kind: FileKind,
     fstype: FsType,
 }
@@ -161,11 +164,13 @@ impl OsHeldFile {
 
     pub(crate) fn identity(&self) -> Result<ObjectId> {
         self.fstype.require(Guarantee::Identity)?;
-        Ok(self.identity)
+        self.identity.ok_or(IDENTITY_NOT_READ)
     }
 
     pub(crate) fn stat(&self) -> Result<Stat> {
-        self.fstype.require(Guarantee::Identity)?;
+        // `as_file_mut` can replace the file, so a live query classifies the
+        // live handle rather than reusing the type recorded at acquisition.
+        classify(&self.file).require(Guarantee::Identity)?;
         let id = ffi::file_id(&self.file)?;
         let byte_length = if self.kind == FileKind::RegularFile {
             Some(ffi::file_size(&self.file)?)
@@ -192,17 +197,18 @@ impl OsRoot {
         let nt_path = root_nt_path(&trimmed)?;
         let handle = open_root_handle(&nt_path)?;
 
-        let identity = ffi::file_id(&handle)?;
-        // Type and locality are read from the held handle; a failed query is
-        // refused as `unknown`.
-        let fstype = match (ffi::fs_name(&handle), ffi::is_remote_volume(&handle)) {
-            (Ok(name), Ok(remote)) => FsType::from_windows(&name, remote),
-            _ => FsType::unknown(),
-        };
-        if let Some(expected) = &opts.expected_identity {
+        let fstype = classify(&handle);
+        if opts.expected_identity.is_some() {
             // An expected-identity open is refused where identity is.
             fstype.require(Guarantee::Identity)?;
-            if expected != &identity {
+        }
+        let identity = if fstype.allows(Guarantee::Identity) {
+            Some(ffi::file_id(&handle)?)
+        } else {
+            None
+        };
+        if let (Some(expected), Some(identity)) = (&opts.expected_identity, &identity) {
+            if expected != identity {
                 return Err(Error::new(
                     ErrorKind::Io,
                     "opened root identity did not match expected_identity",
@@ -220,7 +226,7 @@ impl OsRoot {
 
     pub(crate) fn identity(&self) -> Result<ObjectId> {
         self.fstype.require(Guarantee::Identity)?;
-        Ok(self.identity)
+        self.identity.ok_or(IDENTITY_NOT_READ)
     }
 
     pub(crate) fn lifetime_generation(&self) -> u64 {
@@ -319,13 +325,23 @@ impl OsRoot {
         check_request_capabilities(caps)
     }
 
-    fn walk_stack(&self) -> Result<Vec<(OwnedHandle, ObjectId)>> {
+    fn walk_stack(&self) -> Result<Vec<OwnedHandle>> {
         self.fstype.require(Guarantee::Resolve)?;
         let root_dup = self
             .handle
             .try_clone()
             .map_err(|_| Error::new(ErrorKind::Io, "failed to duplicate root handle"))?;
-        Ok(vec![(root_dup, self.identity)])
+        Ok(vec![root_dup])
+    }
+
+    /// The identity of a handle on the root volume, read only where the type
+    /// allows identity.
+    fn identity_of(&self, h: &impl std::os::windows::io::AsRawHandle) -> Result<Option<ObjectId>> {
+        if self.fstype.allows(Guarantee::Identity) {
+            Ok(Some(ffi::file_id(h)?))
+        } else {
+            Ok(None)
+        }
     }
 
     pub(crate) fn open_read(
@@ -366,7 +382,7 @@ impl OsRoot {
                 continue;
             }
 
-            let (current_dir, _) = stack.last().expect("root handle stays on stack");
+            let current_dir = stack.last().expect("root handle stays on stack");
             let observed = match ffi::nt_open(
                 current_dir,
                 &component,
@@ -387,7 +403,7 @@ impl OsRoot {
             };
             match observed {
                 Observed::NonDirectory(h) => {
-                    let id = ffi::file_id(&h)?;
+                    let id = self.identity_of(&h)?;
                     let mut file = File::from(h);
                     let bytes = read_bounded(&mut file, opts.max_bytes)?;
                     let held = HeldFile::new(OsHeldFile {
@@ -455,7 +471,7 @@ impl OsRoot {
             ));
         }
 
-        let (parent_dir, _) = stack.last().expect("root handle stays on stack");
+        let parent_dir = stack.last().expect("root handle stays on stack");
         self.fstype.require(Guarantee::Create)?;
         let h = match ffi::nt_open(
             parent_dir,
@@ -468,7 +484,7 @@ impl OsRoot {
             Err(st) => return Err(classify_create_failure(st, || probe_leaf(parent_dir, leaf))),
         };
 
-        let id = ffi::file_id(&h).map_err(|_| {
+        let id = self.identity_of(&h).map_err(|_| {
             Error::new(
                 ErrorKind::UnknownMutationOutcome,
                 "file was created but post-create FileIdInfo query failed",
@@ -512,7 +528,7 @@ impl OsRoot {
             )?;
         }
 
-        let (target_dir, _) = stack.last().expect("root handle stays on stack");
+        let target_dir = stack.last().expect("root handle stays on stack");
         let scan_handle = ffi::nt_open(
             target_dir,
             "",
@@ -639,8 +655,21 @@ fn classify_open(parent: &OwnedHandle, name: &str) -> Result<OwnedHandle> {
     .map_err(map_ntstatus)
 }
 
+/// Refusal for an identity the type allows but that was not read; unreachable
+/// while the type is fixed for the handle's life.
+const IDENTITY_NOT_READ: Error = Error::new(ErrorKind::Io, "object identity was not read");
+
+/// The filesystem type of the volume holding `h`, with locality, read from
+/// the handle. A failed query is refused as `unknown`.
+fn classify(h: &impl std::os::windows::io::AsRawHandle) -> FsType {
+    match (ffi::fs_name(h), ffi::is_remote_volume(h)) {
+        (Ok(name), Ok(remote)) => FsType::from_windows(&name, remote),
+        _ => FsType::unknown(),
+    }
+}
+
 fn step_directory(
-    stack: &mut Vec<(OwnedHandle, ObjectId)>,
+    stack: &mut Vec<OwnedHandle>,
     pending: &mut VecDeque<String>,
     component: &str,
     profile: Profile,
@@ -664,7 +693,7 @@ fn step_directory(
         return Ok(());
     }
 
-    let (current_dir, _) = stack.last().expect("root handle stays on stack");
+    let current_dir = stack.last().expect("root handle stays on stack");
     let observed = match ffi::nt_open(
         current_dir,
         component,
@@ -688,8 +717,7 @@ fn step_directory(
 
     match observed {
         Observed::Directory(Some(h)) => {
-            let id = ffi::file_id(&h)?;
-            stack.push((h, id));
+            stack.push(h);
             Ok(())
         }
         Observed::Directory(None) => Err(Error::new(

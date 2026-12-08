@@ -77,6 +77,9 @@ const NONE: Allows = Allows {
 pub(crate) struct FsType {
     name: String,
     allows: Allows,
+    /// Classified from the FUSE magic (Linux), so the type came from a
+    /// mountinfo lookup.
+    fuse: bool,
 }
 
 impl FsType {
@@ -111,7 +114,14 @@ impl FsType {
         Self {
             name: name.into(),
             allows,
+            fuse: false,
         }
+    }
+
+    /// Whether this type was classified from the Linux FUSE magic.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+    pub(crate) const fn is_fuse(&self) -> bool {
+        self.fuse
     }
 
     /// A failed type or locality query: refused, named `unknown`.
@@ -150,12 +160,19 @@ impl FsType {
             0x7371_7368 => Self::new("squashfs", READ_ONLY_MEDIA),
             0xe0f5_e1e2 => Self::new("erofs", READ_ONLY_MEDIA),
             // Linux on Android is not graded: FUSE stays refused there.
-            0x6573_5546 if cfg!(target_os = "linux") => match fuse_type() {
-                Some(t) if t == "virtiofs" => Self::new(t, READ_ONLY),
-                Some(t) => Self::new(t, NONE),
-                None => Self::new("fuse", NONE),
-            },
-            0x6573_5546 => Self::new("fuse", NONE),
+            FUSE_SUPER_MAGIC => {
+                let mut t = if cfg!(target_os = "linux") {
+                    match fuse_type() {
+                        Some(t) if t == "virtiofs" => Self::new(t, READ_ONLY),
+                        Some(t) => Self::new(t, NONE),
+                        None => Self::new("fuse", NONE),
+                    }
+                } else {
+                    Self::new("fuse", NONE)
+                };
+                t.fuse = true;
+                t
+            }
             0x6969 => Self::new("nfs", NONE),
             0x517b => Self::new("smb", NONE),
             0xff53_4d42 => Self::new("cifs", NONE),
@@ -176,7 +193,7 @@ impl FsType {
             return Self::new(format!("{type_name} (not local)"), NONE);
         }
         let allows = match type_name {
-            "apfs" | "hfs" => ALL,
+            "apfs" | "hfs" | "zfs" => ALL,
             "msdos" | "exfat" => NO_IDENTITY,
             _ => NONE,
         };
@@ -202,21 +219,31 @@ impl FsType {
     }
 }
 
+/// Linux `FUSE_SUPER_MAGIC`; virtiofs reports it too.
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+pub(crate) const FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
+
 /// Linux: the type field of the mountinfo line whose mount ID is `mount_id`.
 ///
 /// The line is matched by its first field. The type is the field after the
-/// field that is exactly `-`; mount paths and sources are not read.
+/// field that is exactly `-`; mount paths and sources are not read. The text
+/// is handled as bytes, so another mount's non-UTF-8 fields do not matter;
+/// only the matched type must be UTF-8.
 #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
-pub(crate) fn mountinfo_fstype(mountinfo: &str, mount_id: u64) -> Option<String> {
+pub(crate) fn mountinfo_fstype(mountinfo: &[u8], mount_id: u64) -> Option<String> {
     let id = mount_id.to_string();
-    for line in mountinfo.lines() {
-        let mut fields = line.split(' ');
-        if fields.next() != Some(id.as_str()) {
+    for line in mountinfo.split(|b| *b == b'\n') {
+        let mut fields = line.split(|b| *b == b' ');
+        if fields.next() != Some(id.as_bytes()) {
             continue;
         }
-        let mut fields = fields.skip_while(|f| *f != "-");
+        let mut fields = fields.skip_while(|f| *f != b"-");
         fields.next()?;
-        return fields.next().filter(|t| !t.is_empty()).map(str::to_owned);
+        return fields
+            .next()
+            .filter(|t| !t.is_empty())
+            .and_then(|t| std::str::from_utf8(t).ok())
+            .map(str::to_owned);
     }
     None
 }
@@ -227,18 +254,23 @@ mod tests {
 
     #[test]
     fn mountinfo_type_is_the_field_after_the_separator() {
-        let info = "\
+        let info: &[u8] = b"\
 21 1 0:19 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+26 21 0:36 / /mnt/\xff\xfe rw - tmpfs \xff rw
 27 21 0:37 / /scratch rw,relatime shared:9 master:3 - virtiofs ROOTFS rw
-30 21 0:40 / /mnt/a\\040-\\040b rw - fuse.sshfs host:/x rw";
+30 21 0:40 / /mnt/a\\040-\\040b rw - fuse.sshfs host:/x rw
+31 21 0:41 / /mnt/c rw - \xff\xfe x rw";
+        // Another mount's non-UTF-8 fields do not stop the match.
         assert_eq!(mountinfo_fstype(info, 27).as_deref(), Some("virtiofs"));
+        // A non-UTF-8 type is no type.
+        assert_eq!(mountinfo_fstype(info, 31), None);
         assert_eq!(mountinfo_fstype(info, 21).as_deref(), Some("ext4"));
         // Escaped spaces in the mount point do not shift the fields.
         assert_eq!(mountinfo_fstype(info, 30).as_deref(), Some("fuse.sshfs"));
         // The ID must match the first field exactly, not a prefix.
         assert_eq!(mountinfo_fstype(info, 2), None);
         assert_eq!(mountinfo_fstype(info, 99), None);
-        assert_eq!(mountinfo_fstype("27 21 0:37 / /x rw", 27), None);
+        assert_eq!(mountinfo_fstype(b"27 21 0:37 / /x rw", 27), None);
     }
 
     #[test]

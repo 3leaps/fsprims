@@ -83,9 +83,12 @@ fn traversed_unrecognised_mount_is_refused() {
 #[test]
 fn expected_identity_open_is_refused_where_identity_is() {
     let (dir, fs_name, _) = REFUSED;
-    let probe = Root::open(std::env::temp_dir()).unwrap();
+    // Any expected identity: the refusal comes before the compare.
     let opts = fsprims_root::RootOptions {
-        expected_identity: Some(probe.identity().unwrap()),
+        expected_identity: Some(fsprims_root::ObjectId::Unix {
+            device: 0,
+            inode: 0,
+        }),
         ..fsprims_root::RootOptions::default()
     };
     refused(
@@ -93,4 +96,35 @@ fn expected_identity_open_is_refused_where_identity_is() {
         fs_name,
         "expected-identity open_root",
     );
+}
+
+#[test]
+fn live_stat_classifies_the_live_handle() {
+    #[cfg(target_os = "linux")]
+    let (other, fs_name) = ("/proc/version", "0x9fa0");
+    #[cfg(target_vendor = "apple")]
+    let (other, fs_name) = ("/dev/null", "devfs");
+    let dir = std::env::temp_dir().join(format!("fsprims-fstype-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f"), b"x").unwrap();
+    let root = Root::open(&dir).unwrap();
+    let (_, mut held) = root
+        .open_read_with(
+            Profile::Containment,
+            "f",
+            &fsprims_root::ReadOptions::new(8),
+        )
+        .unwrap();
+    let acquired = held.identity();
+    // Replace the file with one on a refused type: live stat follows it,
+    // while identity() keeps describing the acquisition.
+    *held.as_file_mut() = std::fs::File::open(other).unwrap();
+    refused(
+        &held.stat().unwrap_err(),
+        fs_name,
+        "stat of the replaced file",
+    );
+    assert_eq!(held.identity().ok(), acquired.ok());
+    drop(held);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
