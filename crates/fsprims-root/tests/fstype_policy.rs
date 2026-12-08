@@ -104,8 +104,18 @@ fn live_stat_classifies_the_live_handle() {
     let (other, fs_name) = ("/proc/version", "0x9fa0");
     #[cfg(target_vendor = "apple")]
     let (other, fs_name) = ("/dev/null", "devfs");
-    let dir = std::env::temp_dir().join(format!("fsprims-fstype-live-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // Claim a fresh directory exclusively; never adopt (and later erase)
+    // one that already exists.
+    let dir = (0u32..)
+        .map(|n| {
+            std::env::temp_dir().join(format!("fsprims-fstype-live-{}-{n}", std::process::id()))
+        })
+        .find(|d| match std::fs::create_dir(d) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) => panic!("create {}: {e}", d.display()),
+        })
+        .unwrap();
     std::fs::write(dir.join("f"), b"x").unwrap();
     let root = Root::open(&dir).unwrap();
     let (_, mut held) = root
