@@ -1858,14 +1858,18 @@ fn run_jobs(jobs: &[(String, JsonVal)], expected: &BTreeMap<String, &'static str
     assert_eq!(executed, want, "natively executed jobs");
 }
 
-#[test]
-fn conformance_native_materialized() {
-    // Cases check resolved identities, so the fixtures must sit on a
-    // filesystem type where identity is allowed (not overlayfs, FAT or
-    // virtiofs).
+/// Cases check resolved identities, so the fixtures must sit on a
+/// filesystem type where identity is allowed (not overlayfs, FAT or
+/// virtiofs).
+fn require_identity_temp_dir() {
     if let Err(e) = Root::open(std::env::temp_dir()).and_then(|r| r.identity()) {
         panic!("conformance fixtures need a temp directory whose filesystem allows identity (set TMPDIR): {e}");
     }
+}
+
+#[test]
+fn conformance_native_materialized() {
+    require_identity_temp_dir();
     run_jobs(&claimed_vendored_jobs(), &expected_claim_skips());
 }
 
@@ -2108,6 +2112,7 @@ impl PathAdapter for ClobberExisting {
 /// gets wrong; the grader must fail it at the named check while fsprims passes.
 #[test]
 fn negative_control_broken_adapters() {
+    require_identity_temp_dir();
     let all_jobs: BTreeMap<String, JsonVal> = claimed_vendored_jobs().into_iter().collect();
     let controls: [(&str, &str, &dyn PathAdapter, &str); 8] = [
         (
