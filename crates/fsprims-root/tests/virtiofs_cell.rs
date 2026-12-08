@@ -1,0 +1,119 @@
+//! Native virtiofs cell.
+//!
+//! Runs only when `FSPRIMS_VIRTIOFS_ROOT` names a prepared fixture directory
+//! on a virtiofs mount (see `scripts/virtiofs-cell.sh`); otherwise the test
+//! returns at once. The script requires the completion line, so a skipped run
+//! cannot pass for a graded one.
+//!
+//! Fixture (made by the script on the host side of the export):
+//! - `root/a/file.txt`, `root/a/sub/inner.txt`
+//! - `root/a/file_link -> file.txt` (leaf link)
+//! - `root/a/dir_link -> sub` (intermediate directory link)
+//! - `root/a/escape_link -> ../../outside.txt` (escapes the root)
+//! - `root/a/escape_dir -> ../../outside_dir` (directory link that escapes)
+//! - `outside.txt`, `outside_dir/secret.txt` beside the root
+//!
+//! With `FSPRIMS_VIRTIOFS_CASE_VARIANTS=1` (a case-insensitive host export),
+//! every check is repeated with the link component spelled in a different
+//! ASCII case from the stored name.
+#![cfg(target_os = "linux")]
+
+use std::path::PathBuf;
+
+use fsprims_root::{ErrorKind, PolicyReason, Profile, Root};
+
+const VIRTIOFS_MAGIC: u64 = 0x6a65_6a63;
+
+fn statfs_magic(path: &std::path::Path) -> u64 {
+    let st = rustix::fs::statfs(path).expect("statfs");
+    #[allow(clippy::unnecessary_cast)]
+    let magic = st.f_type as u64;
+    magic
+}
+
+fn denied(err: &fsprims_root::Error, reason: PolicyReason, what: &str) {
+    assert_eq!(err.kind(), ErrorKind::PolicyDenied, "{what}: {err}");
+    assert_eq!(err.reason(), Some(reason), "{what}: {err}");
+}
+
+#[test]
+fn virtiofs_read_cell() {
+    let Some(root_dir) = std::env::var_os("FSPRIMS_VIRTIOFS_ROOT").map(PathBuf::from) else {
+        eprintln!("virtiofs cell: not configured, skipped");
+        return;
+    };
+    let case_variants = std::env::var_os("FSPRIMS_VIRTIOFS_CASE_VARIANTS").is_some();
+    assert_eq!(
+        statfs_magic(&root_dir),
+        VIRTIOFS_MAGIC,
+        "the fixture is not on virtiofs"
+    );
+    let root = Root::open(&root_dir).unwrap();
+
+    let spellings: Vec<(&str, &str, &str, &str)> = if case_variants {
+        vec![
+            ("a/file_link", "a/dir_link", "a/escape_link", "a/escape_dir"),
+            ("a/FILE_LINK", "a/Dir_Link", "a/ESCAPE_link", "a/Escape_Dir"),
+        ]
+    } else {
+        vec![("a/file_link", "a/dir_link", "a/escape_link", "a/escape_dir")]
+    };
+
+    // Control: link-free names resolve under both profiles.
+    for profile in [Profile::Containment, Profile::NoLinks] {
+        assert_eq!(root.open_read(profile, "a/file.txt", 64).unwrap(), b"file");
+        assert_eq!(root.read_dir(profile, "a/sub", 16).unwrap().len(), 1);
+    }
+
+    for (leaf, dir, esc, esc_dir) in spellings {
+        let nl = Profile::NoLinks;
+        // no-links/v0 follows no leaf link and no intermediate directory link,
+        // and does not list a directory link's target.
+        denied(
+            &root.open_read(nl, leaf, 64).unwrap_err(),
+            PolicyReason::LinkRefused,
+            leaf,
+        );
+        let through = format!("{dir}/inner.txt");
+        denied(
+            &root.open_read(nl, &through, 64).unwrap_err(),
+            PolicyReason::LinkRefused,
+            &through,
+        );
+        denied(
+            &root.read_dir(nl, dir, 16).unwrap_err(),
+            PolicyReason::LinkRefused,
+            dir,
+        );
+
+        // containment/v0 follows in-root links but never escapes the root.
+        let c = Profile::Containment;
+        assert_eq!(root.open_read(c, leaf, 64).unwrap(), b"file", "{leaf}");
+        assert_eq!(
+            root.open_read(c, &through, 64).unwrap(),
+            b"inner",
+            "{through}"
+        );
+        denied(
+            &root.open_read(c, esc, 64).unwrap_err(),
+            PolicyReason::Escape,
+            esc,
+        );
+        let esc_through = format!("{esc_dir}/secret.txt");
+        denied(
+            &root.open_read(c, &esc_through, 64).unwrap_err(),
+            PolicyReason::Escape,
+            &esc_through,
+        );
+        denied(
+            &root.read_dir(c, esc_dir, 16).unwrap_err(),
+            PolicyReason::Escape,
+            esc_dir,
+        );
+    }
+
+    println!(
+        "virtiofs cell: read passed (case variants: {})",
+        if case_variants { "yes" } else { "no" }
+    );
+}
