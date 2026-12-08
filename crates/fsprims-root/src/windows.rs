@@ -79,6 +79,7 @@ use fsprims_core::{
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_ID_BOTH_DIR_INFO;
 
+use crate::fstype::{FsType, Guarantee};
 use crate::{next_generation, CreateOptions, HeldFile, ReadDirOptions, ReadOptions, RootOptions};
 
 const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
@@ -130,7 +131,10 @@ const DIR_BUFFER_WORDS: usize = 2048;
 pub(crate) struct OsRoot {
     handle: OwnedHandle,
     identity: ObjectId,
-    filesystem: String,
+    /// The root volume's type. Resolution cannot leave the root volume:
+    /// containment refuses mount-point reparse points and no-links refuses
+    /// every reparse point, so this type governs every operation.
+    fstype: FsType,
     lifetime_generation: u64,
 }
 
@@ -139,6 +143,7 @@ pub(crate) struct OsHeldFile {
     file: File,
     identity: ObjectId,
     kind: FileKind,
+    fstype: FsType,
 }
 
 impl OsHeldFile {
@@ -154,11 +159,13 @@ impl OsHeldFile {
         &mut self.file
     }
 
-    pub(crate) fn identity(&self) -> ObjectId {
-        self.identity
+    pub(crate) fn identity(&self) -> Result<ObjectId> {
+        self.fstype.require(Guarantee::Identity)?;
+        Ok(self.identity)
     }
 
     pub(crate) fn stat(&self) -> Result<Stat> {
+        self.fstype.require(Guarantee::Identity)?;
         let id = ffi::file_id(&self.file)?;
         let byte_length = if self.kind == FileKind::RegularFile {
             Some(ffi::file_size(&self.file)?)
@@ -186,7 +193,15 @@ impl OsRoot {
         let handle = open_root_handle(&nt_path)?;
 
         let identity = ffi::file_id(&handle)?;
+        // Type and locality are read from the held handle; a failed query is
+        // refused as `unknown`.
+        let fstype = match (ffi::fs_name(&handle), ffi::is_remote_volume(&handle)) {
+            (Ok(name), Ok(remote)) => FsType::from_windows(&name, remote),
+            _ => FsType::unknown(),
+        };
         if let Some(expected) = &opts.expected_identity {
+            // An expected-identity open is refused where identity is.
+            fstype.require(Guarantee::Identity)?;
             if expected != &identity {
                 return Err(Error::new(
                     ErrorKind::Io,
@@ -195,18 +210,17 @@ impl OsRoot {
             }
         }
 
-        let filesystem = ffi::fs_name(&handle).unwrap_or_else(|_| "unknown".to_owned());
-
         Ok(Self {
             handle,
             identity,
-            filesystem,
+            fstype,
             lifetime_generation: next_generation(),
         })
     }
 
-    pub(crate) fn identity(&self) -> ObjectId {
-        self.identity
+    pub(crate) fn identity(&self) -> Result<ObjectId> {
+        self.fstype.require(Guarantee::Identity)?;
+        Ok(self.identity)
     }
 
     pub(crate) fn lifetime_generation(&self) -> u64 {
@@ -214,6 +228,7 @@ impl OsRoot {
     }
 
     pub(crate) fn stat(&self) -> Result<Stat> {
+        self.fstype.require(Guarantee::Identity)?;
         let id = ffi::file_id(&self.handle)?;
         Ok(Stat {
             kind: FileKind::Directory,
@@ -257,10 +272,23 @@ impl OsRoot {
                     MECHANISM_SAME_OBJECT,
                 ),
             ] {
+                // A cell is a claim: none for an operation this root's
+                // filesystem type refuses.
+                let allowed = self.fstype.allows(Guarantee::Resolve)
+                    && match operation {
+                        Operation::CreateExclusive => self.fstype.allows(Guarantee::Create),
+                        Operation::Stat | Operation::SameObject => {
+                            self.fstype.allows(Guarantee::Identity)
+                        }
+                        _ => true,
+                    };
+                if !allowed {
+                    continue;
+                }
                 cells.push(CapabilityCell {
                     os: "windows".to_owned(),
                     arch: std::env::consts::ARCH.to_owned(),
-                    filesystem: self.filesystem.clone(),
+                    filesystem: self.fstype.name().to_owned(),
                     backend: BackendId::WindowsNtCreateFileWalk,
                     operation,
                     profile,
@@ -276,7 +304,7 @@ impl OsRoot {
         Capabilities {
             profiles: crate::SUPPORTED_PROFILES.to_vec(),
             no_xdev_supported: false,
-            filesystem: self.filesystem.clone(),
+            filesystem: self.fstype.name().to_owned(),
             cells,
         }
     }
@@ -292,6 +320,7 @@ impl OsRoot {
     }
 
     fn walk_stack(&self) -> Result<Vec<(OwnedHandle, ObjectId)>> {
+        self.fstype.require(Guarantee::Resolve)?;
         let root_dup = self
             .handle
             .try_clone()
@@ -365,6 +394,7 @@ impl OsRoot {
                         file,
                         identity: id,
                         kind: FileKind::RegularFile,
+                        fstype: self.fstype.clone(),
                     });
                     return Ok((bytes, held));
                 }
@@ -426,6 +456,7 @@ impl OsRoot {
         }
 
         let (parent_dir, _) = stack.last().expect("root handle stays on stack");
+        self.fstype.require(Guarantee::Create)?;
         let h = match ffi::nt_open(
             parent_dir,
             leaf,
@@ -447,6 +478,7 @@ impl OsRoot {
             file: File::from(h),
             identity: id,
             kind: FileKind::RegularFile,
+            fstype: self.fstype.clone(),
         }))
     }
 
@@ -1221,8 +1253,9 @@ mod ffi {
     use fsprims_core::{Error, ErrorKind, ObjectId, Result};
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::{
-        NtCreateFile, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-        FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+        FileFsDeviceInformation, NtCreateFile, NtQueryVolumeInformationFile, FILE_CREATE,
+        FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+        FILE_SYNCHRONOUS_IO_NONALERT,
     };
     use windows_sys::Win32::Foundation::{
         GetLastError, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, HANDLE, NTSTATUS,
@@ -1476,6 +1509,50 @@ mod ffi {
         }
         let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
         Ok(String::from_utf16_lossy(&name[..len]))
+    }
+
+    /// Whether the volume holding `h` is remote: the device reports
+    /// `FILE_REMOTE_DEVICE` (or its VSMB form), or its device type is a
+    /// network or DFS type.
+    pub(super) fn is_remote_volume(h: &impl AsRawHandle) -> Result<bool> {
+        /// `FILE_FS_DEVICE_INFORMATION`.
+        #[repr(C)]
+        struct DeviceInfo {
+            device_type: u32,
+            characteristics: u32,
+        }
+        const FILE_REMOTE_DEVICE: u32 = 0x10;
+        const FILE_REMOTE_DEVICE_VSMB: u32 = 0x8_0000;
+        /// `FILE_DEVICE_DFS`, `_NETWORK`, `_NETWORK_FILE_SYSTEM`,
+        /// `_NETWORK_REDIRECTOR`, `_DFS_FILE_SYSTEM`, `_DFS_VOLUME`.
+        const NETWORK_DEVICE_TYPES: [u32; 6] = [0x06, 0x12, 0x14, 0x28, 0x35, 0x36];
+
+        let mut info = DeviceInfo {
+            device_type: 0,
+            characteristics: 0,
+        };
+        // SAFETY: `info` is a live, writable `FILE_FS_DEVICE_INFORMATION` of
+        // the stated size; the status block is a live local.
+        let status = unsafe {
+            let mut iosb: IO_STATUS_BLOCK = zeroed();
+            NtQueryVolumeInformationFile(
+                raw(h),
+                &mut iosb,
+                (&raw mut info).cast::<c_void>(),
+                size_of::<DeviceInfo>() as u32,
+                FileFsDeviceInformation,
+            )
+        };
+        if status < 0 {
+            return Err(Error::new(
+                ErrorKind::Io,
+                "NtQueryVolumeInformationFile(FileFsDeviceInformation) failed",
+            ));
+        }
+        Ok(
+            info.characteristics & (FILE_REMOTE_DEVICE | FILE_REMOTE_DEVICE_VSMB) != 0
+                || NETWORK_DEVICE_TYPES.contains(&info.device_type),
+        )
     }
 
     pub(super) fn get_reparse_point(h: &impl AsRawHandle) -> Result<Vec<u8>> {

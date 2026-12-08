@@ -7,6 +7,7 @@ export interface NativeErrorDto {
   category: string;
   reason?: string;
   detail: string;
+  filesystem?: string;
 }
 
 export interface NativeObjectIdDto {
@@ -65,6 +66,7 @@ export interface OpenRootOutcomeDto {
   handleId?: number;
   lifetimeGeneration?: number;
   identity?: NativeObjectIdDto;
+  identityError?: NativeErrorDto;
   error?: NativeErrorDto;
 }
 
@@ -75,6 +77,7 @@ export interface OpenReadOutcomeDto {
   handleId?: number;
   lifetimeGeneration?: number;
   identity?: NativeObjectIdDto;
+  identityError?: NativeErrorDto;
   error?: NativeErrorDto;
 }
 
@@ -83,6 +86,7 @@ export interface CreateExclusiveOutcomeDto {
   handleId?: number;
   lifetimeGeneration?: number;
   identity?: NativeObjectIdDto;
+  identityError?: NativeErrorDto;
   error?: NativeErrorDto;
 }
 

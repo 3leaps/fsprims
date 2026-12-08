@@ -1284,6 +1284,46 @@ function main() {
     assert.ok(g.ok(), String(g));
   }
 
+  // Filesystem-type policy: a root on an unrecognised type opens, and every
+  // operation on it, and on a mount traversed to reach it, is refused naming
+  // the type.
+  const refusedMount = {
+    linux: ["/proc", "0x9fa0", "proc/version"],
+    darwin: ["/dev", "devfs", "dev/null"],
+  }[process.platform];
+  if (refusedMount) {
+    const [dir, fsName, through] = refusedMount;
+    const expectRefused = (fn, what) => {
+      assert.throws(
+        fn,
+        (e) =>
+          e instanceof FsprimsError &&
+          e.category === "unsupported_capability" &&
+          e.filesystem === fsName &&
+          e.message.includes(`(filesystem type ${fsName})`),
+        what,
+      );
+    };
+    const root = Root.open(dir);
+    try {
+      for (const profile of ["containment/v0", "no-links/v0"]) {
+        expectRefused(() => root.openRead(profile, "anything"), "openRead");
+        expectRefused(() => root.readDir(profile, "anything"), "readDir");
+        expectRefused(() => root.createExclusive(profile, "fsprims-never"), "createExclusive");
+      }
+      expectRefused(() => root.stat(), "stat");
+      expectRefused(() => root.identity(), "identity");
+    } finally {
+      root.close();
+    }
+    const top = Root.open("/");
+    try {
+      expectRefused(() => top.openRead("containment/v0", through), "traversed mount");
+    } finally {
+      top.close();
+    }
+  }
+
   console.log(
     `[ok] @3leaps/fsprims conformance: ${logicalCount} logical cases; ` +
       `${nativeClaims}/${claimJobs.length} claim jobs and ${nativeVectors}/${vectorJobs.length} ` +

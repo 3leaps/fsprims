@@ -1323,7 +1323,7 @@ trait PathAdapter {
         opts: &ReadOptions,
     ) -> fsprims_root::Result<(Vec<u8>, Option<ObjectId>)> {
         root.open_read_with(prof, name, opts)
-            .map(|(bytes, hf)| (bytes, Some(hf.identity())))
+            .map(|(bytes, hf)| (bytes, hf.identity().ok()))
     }
 
     fn create_exclusive(
@@ -1335,7 +1335,7 @@ trait PathAdapter {
         opts: &CreateOptions,
     ) -> fsprims_root::Result<Option<ObjectId>> {
         root.create_exclusive_with(prof, name, opts)
-            .map(|hf| Some(hf.identity()))
+            .map(|hf| hf.identity().ok())
     }
 
     fn read_dir(
@@ -1424,7 +1424,9 @@ fn grade_open_root(g: &mut Grade, case: &JsonVal, work: &Path) {
     let mut expected_identity = None;
     if let Some(exp_id) = req.get("expected_identity") {
         if let Ok(probe) = Root::open(&target_full) {
-            let actual_id = probe.identity();
+            let actual_id = probe
+                .identity()
+                .expect("conformance needs a filesystem that allows identity");
             if binding.get("identity") == Some(exp_id) {
                 expected_identity = Some(actual_id);
             } else {
@@ -1459,7 +1461,7 @@ fn grade_open_root(g: &mut Grade, case: &JsonVal, work: &Path) {
     ) {
         Ok(root) => {
             if let Some(p) = expected_host_path(g, &ws, exp) {
-                check_identity_at(g, "resolved_path", &p, Some(root.identity()));
+                check_identity_at(g, "resolved_path", &p, root.identity().ok());
             }
             EvalOutcome::accepted()
         }
@@ -1554,7 +1556,7 @@ fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
                         "{id}: expected identity is not the bound object"
                     );
                 }
-                if actual.native_identity != Some(b.hf.identity()) {
+                if actual.native_identity != b.hf.identity().ok() {
                     g.fail(
                         "identity",
                         format!(
@@ -1858,6 +1860,12 @@ fn run_jobs(jobs: &[(String, JsonVal)], expected: &BTreeMap<String, &'static str
 
 #[test]
 fn conformance_native_materialized() {
+    // Cases check resolved identities, so the fixtures must sit on a
+    // filesystem type where identity is allowed (not overlayfs, FAT or
+    // virtiofs).
+    if let Err(e) = Root::open(std::env::temp_dir()).and_then(|r| r.identity()) {
+        panic!("conformance fixtures need a temp directory whose filesystem allows identity (set TMPDIR): {e}");
+    }
     run_jobs(&claimed_vendored_jobs(), &expected_claim_skips());
 }
 
@@ -2024,7 +2032,7 @@ impl PathAdapter for ChildRootDelegate {
         let child = Root::open(root_dir.join(first))?;
         child
             .open_read_with(prof, rest, opts)
-            .map(|(bytes, hf)| (bytes, Some(hf.identity())))
+            .map(|(bytes, hf)| (bytes, hf.identity().ok()))
     }
 }
 

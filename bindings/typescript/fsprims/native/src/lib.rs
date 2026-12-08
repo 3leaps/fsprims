@@ -44,6 +44,8 @@ pub struct NativeError {
     pub category: String,
     pub reason: Option<String>,
     pub detail: String,
+    /// The detected filesystem type, for a filesystem-type refusal.
+    pub filesystem: Option<String>,
 }
 
 impl NativeError {
@@ -52,6 +54,7 @@ impl NativeError {
             category: err.kind().category_id().to_owned(),
             reason: err.reason().map(|r| r.reason_id().to_owned()),
             detail: err.detail().to_owned(),
+            filesystem: err.filesystem().map(str::to_owned),
         }
     }
 
@@ -290,6 +293,9 @@ pub struct OpenRootOutcome {
     pub handle_id: Option<u32>,
     pub lifetime_generation: Option<f64>,
     pub identity: Option<NativeObjectId>,
+    /// Why `identity` is absent on success: identity is refused on this
+    /// filesystem type.
+    pub identity_error: Option<NativeError>,
     pub error: Option<NativeError>,
 }
 
@@ -302,6 +308,9 @@ pub struct OpenReadOutcome {
     pub handle_id: Option<u32>,
     pub lifetime_generation: Option<f64>,
     pub identity: Option<NativeObjectId>,
+    /// Why `identity` is absent on success: identity is refused on this
+    /// filesystem type.
+    pub identity_error: Option<NativeError>,
     pub error: Option<NativeError>,
 }
 
@@ -312,6 +321,9 @@ pub struct CreateExclusiveOutcome {
     pub handle_id: Option<u32>,
     pub lifetime_generation: Option<f64>,
     pub identity: Option<NativeObjectId>,
+    /// Why `identity` is absent on success: identity is refused on this
+    /// filesystem type.
+    pub identity_error: Option<NativeError>,
     pub error: Option<NativeError>,
 }
 
@@ -417,6 +429,7 @@ pub fn open_root_native(path: String, opts: Option<NativeRootOptions>) -> OpenRo
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(e),
             }
         }
@@ -430,6 +443,7 @@ pub fn open_root_native(path: String, opts: Option<NativeRootOptions>) -> OpenRo
                     handle_id: None,
                     lifetime_generation: None,
                     identity: None,
+                    identity_error: None,
                     error: Some(NativeError::io("malformed expected_identity")),
                 }
             }
@@ -451,19 +465,24 @@ pub fn open_root_native(path: String, opts: Option<NativeRootOptions>) -> OpenRo
                     handle_id: None,
                     lifetime_generation: None,
                     identity: None,
+                    identity_error: None,
                     error: Some(NativeError::io(
                         "lifetime_generation exceeds the JS safe range",
                     )),
                 };
             };
-            let id = NativeObjectId::from_core(&root.identity());
+            let (id, identity_error) = match root.identity() {
+                Ok(id) => (Some(NativeObjectId::from_core(&id)), None),
+                Err(e) => (None, Some(NativeError::from_core(&e))),
+            };
             let hid = alloc_handle_id();
             root_table().lock().unwrap().insert(hid, root);
             OpenRootOutcome {
                 ok: true,
                 handle_id: Some(hid),
                 lifetime_generation: Some(gen),
-                identity: Some(id),
+                identity: id,
+                identity_error,
                 error: None,
             }
         }
@@ -472,6 +491,7 @@ pub fn open_root_native(path: String, opts: Option<NativeRootOptions>) -> OpenRo
             handle_id: None,
             lifetime_generation: None,
             identity: None,
+            identity_error: None,
             error: Some(NativeError::from_core(&err)),
         },
     }
@@ -548,6 +568,7 @@ pub fn open_read_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(e),
             }
         }
@@ -563,6 +584,7 @@ pub fn open_read_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(e),
             }
         }
@@ -577,6 +599,7 @@ pub fn open_read_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(e),
             }
         }
@@ -591,6 +614,7 @@ pub fn open_read_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(e),
             }
         }
@@ -606,6 +630,7 @@ pub fn open_read_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(NativeError::io("stale or closed root handle")),
             };
         };
@@ -631,12 +656,16 @@ pub fn open_read_native(
                     handle_id: None,
                     lifetime_generation: None,
                     identity: None,
+                    identity_error: None,
                     error: Some(NativeError::io(
                         "lifetime_generation exceeds the JS safe range",
                     )),
                 };
             };
-            let id = NativeObjectId::from_core(&held.identity());
+            let (id, identity_error) = match held.identity() {
+                Ok(id) => (Some(NativeObjectId::from_core(&id)), None),
+                Err(e) => (None, Some(NativeError::from_core(&e))),
+            };
             let fid = alloc_handle_id();
             file_table().lock().unwrap().insert(fid, held);
             OpenReadOutcome {
@@ -645,7 +674,8 @@ pub fn open_read_native(
                 byte_length: Some(len),
                 handle_id: Some(fid),
                 lifetime_generation: Some(gen),
-                identity: Some(id),
+                identity: id,
+                identity_error,
                 error: None,
             }
         }
@@ -656,6 +686,7 @@ pub fn open_read_native(
             handle_id: None,
             lifetime_generation: None,
             identity: None,
+            identity_error: None,
             error: Some(NativeError::from_core(&err)),
         },
     }
@@ -677,6 +708,7 @@ pub fn create_exclusive_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(e),
             }
         }
@@ -690,6 +722,7 @@ pub fn create_exclusive_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(e),
             }
         }
@@ -702,6 +735,7 @@ pub fn create_exclusive_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(e),
             }
         }
@@ -715,6 +749,7 @@ pub fn create_exclusive_native(
                 handle_id: None,
                 lifetime_generation: None,
                 identity: None,
+                identity_error: None,
                 error: Some(NativeError::io("stale or closed root handle")),
             };
         };
@@ -736,19 +771,24 @@ pub fn create_exclusive_native(
                     handle_id: None,
                     lifetime_generation: None,
                     identity: None,
+                    identity_error: None,
                     error: Some(NativeError::io(
                         "lifetime_generation exceeds the JS safe range",
                     )),
                 };
             };
-            let id = NativeObjectId::from_core(&held.identity());
+            let (id, identity_error) = match held.identity() {
+                Ok(id) => (Some(NativeObjectId::from_core(&id)), None),
+                Err(e) => (None, Some(NativeError::from_core(&e))),
+            };
             let fid = alloc_handle_id();
             file_table().lock().unwrap().insert(fid, held);
             CreateExclusiveOutcome {
                 ok: true,
                 handle_id: Some(fid),
                 lifetime_generation: Some(gen),
-                identity: Some(id),
+                identity: id,
+                identity_error,
                 error: None,
             }
         }
@@ -757,6 +797,7 @@ pub fn create_exclusive_native(
             handle_id: None,
             lifetime_generation: None,
             identity: None,
+            identity_error: None,
             error: Some(NativeError::from_core(&err)),
         },
     }
