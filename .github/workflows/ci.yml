@@ -11,6 +11,10 @@
 #   the conformance runner under Node, Bun and Deno.
 # capprobe: runs the OS capability probe example on Windows, macOS and Linux
 #   runners and uploads its JSON-lines output as an artifact.
+# overlayfs: Linux x86_64 and arm64 mount prepared kernel overlays (one and
+#   several backing filesystems, xino auto/off, the container engines'
+#   nouserxattr, and index/redirect_dir/metacopy) and run the overlayfs
+#   create and identity cells against them.
 # go-standalone: the Go module builds and vets on its own with cgo disabled.
 # workflow-lint: actionlint.
 #
@@ -228,6 +232,48 @@ jobs:
           path: capprobe-${{ matrix.target }}.jsonl
           if-no-files-found: error
           retention-days: 30
+
+  overlayfs:
+    name: overlayfs (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # reviewed 2026-11-30 commit
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Build the overlayfs cell
+        run: |
+          set -euo pipefail
+          bin="$(cargo test -q -p fsprims-root --test overlayfs_cell --no-run --locked --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "overlayfs_cell" and .executable != null) | .executable')"
+          test -x "$bin"
+          echo "OVERLAY_CELL_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Run the overlayfs cell
+        run: |
+          set -euo pipefail
+          run() { sudo scripts/overlayfs-cell.sh --test-bin "$OVERLAY_CELL_BIN" "$@"; }
+          for layout in same-fs split-fs; do
+            for xino in auto off; do
+              run --layout "$layout" --xino "$xino" --extra-opts nouserxattr
+            done
+            run --layout "$layout" --extra-opts nouserxattr,index=on,redirect_dir=on,metacopy=on
+          done
 
   go-standalone:
     name: go-standalone

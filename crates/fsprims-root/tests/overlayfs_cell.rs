@@ -1,0 +1,288 @@
+//! Native overlayfs cell.
+//!
+//! Runs only when `scripts/overlayfs-cell.sh` has mounted a prepared overlay
+//! and exported its layout; otherwise every test returns at once. The script
+//! checks that each test printed its completion line, so a skipped run cannot
+//! pass for a graded one.
+//!
+//! Environment (set by the script):
+//! - `FSPRIMS_OVERLAY_MERGED`: the overlay mount, used as the held root.
+//! - `FSPRIMS_OVERLAY_UPPER`: the upper directory.
+//! - `FSPRIMS_OVERLAY_LOWERS`: the lower directories, `:`-separated, top first.
+#![cfg(target_os = "linux")]
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
+
+use fsprims_root::{ErrorKind, ObjectId, Profile, ReadOptions, Root};
+
+const PROFILES: [Profile; 2] = [Profile::Containment, Profile::NoLinks];
+const RACERS: usize = 8;
+
+struct Layout {
+    merged: PathBuf,
+    upper: PathBuf,
+    lowers: Vec<PathBuf>,
+}
+
+fn layout() -> Option<Layout> {
+    let merged = std::env::var_os("FSPRIMS_OVERLAY_MERGED")?;
+    let upper = std::env::var_os("FSPRIMS_OVERLAY_UPPER").expect("FSPRIMS_OVERLAY_UPPER");
+    let lowers = std::env::var("FSPRIMS_OVERLAY_LOWERS").expect("FSPRIMS_OVERLAY_LOWERS");
+    Some(Layout {
+        merged: merged.into(),
+        upper: upper.into(),
+        lowers: lowers.split(':').map(PathBuf::from).collect(),
+    })
+}
+
+fn absent(p: &Path) -> bool {
+    matches!(fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn lower_bytes(l: &Layout, name: &str) -> Vec<u8> {
+    for lower in &l.lowers {
+        if let Ok(b) = fs::read(lower.join(name)) {
+            return b;
+        }
+    }
+    panic!("{name}: not in any lower layer");
+}
+
+fn read(root: &Root, name: &str) -> Vec<u8> {
+    root.open_read(Profile::Containment, name, 1 << 16)
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+fn identity(root: &Root, name: &str) -> ObjectId {
+    let (_, held) = root
+        .open_read_with(Profile::Containment, name, &ReadOptions::new(1 << 16))
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    held.identity()
+}
+
+/// Exclusive create on overlayfs: existing entries from any layer, whiteouts,
+/// opaque directories, copy-up and concurrent creators.
+#[test]
+fn overlay_create_exclusive_cell() {
+    let Some(l) = layout() else {
+        eprintln!("overlayfs cell: not configured, skipped");
+        return;
+    };
+    let root = Root::open(&l.merged).unwrap();
+    assert_eq!(root.capabilities().filesystem, "overlayfs");
+
+    // Existing final entries visible from a lower layer, whatever their type:
+    // `already_exists` under both profiles, nothing copied up, links not
+    // followed, lower bytes unchanged.
+    for profile in PROFILES {
+        for name in [
+            "a/existing",
+            "a/deep_lower",
+            "a/link",
+            "a/dangling",
+            "a/escape_link",
+            "a/dir",
+            "a/opaque",
+            "a/upper_file",
+        ] {
+            let err = root.create_exclusive(profile, name).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{name}: {err}");
+        }
+    }
+    for name in [
+        "a/existing",
+        "a/deep_lower",
+        "a/link",
+        "a/dangling",
+        "a/escape_link",
+        "a/dir",
+    ] {
+        assert!(absent(&l.upper.join(name)), "{name}: copied up by create");
+    }
+    // The escaping link's target sits beside the overlay mount.
+    let outside = l.merged.parent().unwrap().join("escape_target");
+    assert!(absent(&outside), "escape target created");
+    assert_eq!(
+        fs::read(l.upper.join("a/upper_file")).unwrap(),
+        b"upper-bytes"
+    );
+    assert_eq!(read(&root, "a/upper_file"), b"upper-bytes");
+    assert!(
+        absent(&l.merged.join("a/missing_target")),
+        "dangling target created"
+    );
+    assert!(
+        absent(&l.upper.join("a/missing_target")),
+        "dangling target created"
+    );
+    assert_eq!(lower_bytes(&l, "a/existing"), b"lower-existing");
+    assert_eq!(read(&root, "a/existing"), b"lower-existing");
+
+    // A copied-up entry stays an existing entry.
+    {
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(l.merged.join("a/copyup"))
+            .unwrap();
+        f.write_all(b"+upper").unwrap();
+    }
+    assert!(!absent(&l.upper.join("a/copyup")), "copy-up did not happen");
+    for profile in PROFILES {
+        let err = root.create_exclusive(profile, "a/copyup").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists, "a/copyup: {err}");
+    }
+    assert_eq!(read(&root, "a/copyup"), b"lower-copyup+upper");
+    assert_eq!(lower_bytes(&l, "a/copyup"), b"lower-copyup");
+
+    // Whited-out names (a file, a directory) are free: create makes a fresh,
+    // empty upper entry and never exposes or changes the lower bytes.
+    for (i, name) in ["a/gone", "a/gone_dir"].into_iter().enumerate() {
+        assert_eq!(
+            root.open_read(Profile::Containment, name, 64)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::NotFound,
+            "{name}: whiteout not in place"
+        );
+        let mut held = root.create_exclusive(PROFILES[i % 2], name).unwrap();
+        assert_eq!(
+            held.stat().unwrap().byte_length,
+            Some(0),
+            "{name}: lower data"
+        );
+        held.as_file_mut().write_all(b"fresh").unwrap();
+        drop(held);
+        assert_eq!(read(&root, name), b"fresh");
+        for profile in PROFILES {
+            let err = root.create_exclusive(profile, name).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::AlreadyExists, "{name}: {err}");
+        }
+    }
+    assert_eq!(lower_bytes(&l, "a/gone"), b"lower-gone");
+    assert_eq!(lower_bytes(&l, "a/gone_dir/inner"), b"lower-inner");
+
+    // An opaque directory hides the lower entries beneath it.
+    assert_eq!(
+        root.open_read(Profile::Containment, "a/opaque/old", 64)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+    let held = root
+        .create_exclusive(Profile::NoLinks, "a/opaque/old")
+        .unwrap();
+    assert_eq!(held.stat().unwrap().byte_length, Some(0));
+    drop(held);
+    assert_eq!(lower_bytes(&l, "a/opaque/old"), b"lower-old");
+
+    // Concurrent creators of one name: exactly one wins, on a fresh name and
+    // on a whited-out lower name.
+    let race_names: Vec<String> = (0..32)
+        .flat_map(|i| [format!("a/race_new_{i}"), format!("a/race_lower_{i}")])
+        .collect();
+    for name in &race_names {
+        let barrier = Arc::new(Barrier::new(RACERS));
+        let handles: Vec<_> = (0..RACERS)
+            .map(|t| {
+                let barrier = Arc::clone(&barrier);
+                let merged = l.merged.clone();
+                let name = name.clone();
+                std::thread::spawn(move || {
+                    let root = Root::open(&merged).unwrap();
+                    barrier.wait();
+                    root.create_exclusive(PROFILES[t % 2], &name)
+                        .map(|mut held| {
+                            held.as_file_mut()
+                                .write_all(format!("winner-{t}").as_bytes())
+                                .unwrap();
+                            t
+                        })
+                        .map_err(|e| e.kind())
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let winners: Vec<usize> = results.iter().filter_map(|r| r.ok()).collect();
+        assert_eq!(winners.len(), 1, "{name}: {results:?}");
+        assert!(
+            results
+                .iter()
+                .all(|r| matches!(r, Ok(_) | Err(ErrorKind::AlreadyExists))),
+            "{name}: {results:?}"
+        );
+        assert_eq!(
+            read(&root, name),
+            format!("winner-{}", winners[0]).as_bytes(),
+            "{name}: not only the winner's bytes"
+        );
+    }
+    for i in 0..32 {
+        assert_eq!(
+            lower_bytes(&l, &format!("a/race_lower_{i}")),
+            format!("lower-race-{i}").as_bytes()
+        );
+    }
+
+    println!("overlayfs cell: create_exclusive passed");
+}
+
+/// Identity on overlayfs: distinct live objects never share an identity,
+/// across layers and across copy-up. Reported per layout.
+#[test]
+fn overlay_identity_cell() {
+    let Some(l) = layout() else {
+        eprintln!("overlayfs cell: not configured, skipped");
+        return;
+    };
+    let root = Root::open(&l.merged).unwrap();
+
+    let before = identity(&root, "a/ident_copyup");
+    {
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(l.merged.join("a/ident_copyup"))
+            .unwrap();
+        f.write_all(b"+upper").unwrap();
+    }
+    let after = identity(&root, "a/ident_copyup");
+    println!(
+        "overlayfs identity: copy-up {}",
+        if before == after {
+            "kept identity"
+        } else {
+            "changed identity"
+        }
+    );
+
+    for i in 0..64 {
+        drop(
+            root.create_exclusive(Profile::Containment, &format!("a/ident_upper_{i}"))
+                .unwrap(),
+        );
+    }
+    let mut names: Vec<String> = Vec::new();
+    names.extend((0..64).map(|i| format!("a/ident_lower_{i}")));
+    names.extend((0..64).map(|i| format!("a/ident_deep_{i}")));
+    names.extend((0..64).map(|i| format!("a/ident_upper_{i}")));
+    names.push("a/ident_copyup".to_owned());
+
+    let mut seen: HashMap<ObjectId, String> = HashMap::new();
+    let mut collisions = Vec::new();
+    for name in names {
+        let id = identity(&root, &name);
+        if let Some(other) = seen.insert(id, name.clone()) {
+            collisions.push(format!("{other} and {name}: {id:?}"));
+        }
+    }
+    assert!(
+        collisions.is_empty(),
+        "{} identity collisions across layers, first: {}",
+        collisions.len(),
+        collisions[0]
+    );
+    println!("overlayfs cell: identity passed");
+}
