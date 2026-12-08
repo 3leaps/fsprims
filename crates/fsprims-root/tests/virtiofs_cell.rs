@@ -2,7 +2,8 @@
 //!
 //! Runs only when `FSPRIMS_VIRTIOFS_ROOT` names a prepared fixture directory
 //! on a virtiofs mount (see `scripts/virtiofs-cell.sh`); otherwise the test
-//! returns at once. The script requires the completion line, so a skipped run
+//! returns at once. The mount is checked by `statfs` and by its type in
+//! mountinfo. The script requires the completion line, so a skipped run
 //! cannot pass for a graded one.
 //!
 //! Fixture (made by the script on the host side of the export):
@@ -22,13 +23,42 @@ use std::path::PathBuf;
 
 use fsprims_root::{ErrorKind, PolicyReason, Profile, Root};
 
-const VIRTIOFS_MAGIC: u64 = 0x6a65_6a63;
+/// virtiofs is a FUSE transport, so `statfs` reports `FUSE_SUPER_MAGIC`;
+/// the mount's type name in mountinfo is what tells it apart from other FUSE
+/// filesystems.
+const FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
 
 fn statfs_magic(path: &std::path::Path) -> u64 {
     let st = rustix::fs::statfs(path).expect("statfs");
     #[allow(clippy::unnecessary_cast)]
     let magic = st.f_type as u64;
     magic
+}
+
+/// The filesystem type mountinfo gives for the mount that holds `path`,
+/// matched by the mount ID from `statx`.
+fn mount_fstype(path: &std::path::Path) -> String {
+    use rustix::fs::{statx, AtFlags, StatxFlags, CWD};
+    let st = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID).expect("statx");
+    assert_ne!(
+        st.stx_mask & StatxFlags::MNT_ID.bits(),
+        0,
+        "statx did not return a mount ID"
+    );
+    let id = st.stx_mnt_id.to_string();
+    let info = std::fs::read_to_string("/proc/self/mountinfo").expect("mountinfo");
+    let line = info
+        .lines()
+        .find(|l| l.split(' ').next() == Some(id.as_str()))
+        .unwrap_or_else(|| panic!("no mountinfo line for mount ID {id}"));
+    let fstype = line
+        .split(" - ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .expect("mountinfo fstype")
+        .to_owned();
+    println!("virtiofs cell: fixture mount {id} fstype={fstype}");
+    fstype
 }
 
 fn denied(err: &fsprims_root::Error, reason: PolicyReason, what: &str) {
@@ -45,7 +75,12 @@ fn virtiofs_read_cell() {
     let case_variants = std::env::var_os("FSPRIMS_VIRTIOFS_CASE_VARIANTS").is_some();
     assert_eq!(
         statfs_magic(&root_dir),
-        VIRTIOFS_MAGIC,
+        FUSE_SUPER_MAGIC,
+        "the fixture is not on a FUSE transport"
+    );
+    assert_eq!(
+        mount_fstype(&root_dir),
+        "virtiofs",
         "the fixture is not on virtiofs"
     );
     let root = Root::open(&root_dir).unwrap();
