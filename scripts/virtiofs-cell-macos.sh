@@ -32,6 +32,10 @@ done
 [[ -n "$parent" && -d "$parent" ]] || { echo "virtiofs-cell-macos: --fixture-parent is required" >&2; exit 2; }
 command -v docker >/dev/null || { echo "virtiofs-cell-macos: docker not found" >&2; exit 2; }
 
+# The bind mount takes the path inside a comma-separated --mount value.
+case "$parent" in
+  *,*|*\"*) echo "virtiofs-cell-macos: --fixture-parent must not contain a comma or double quote" >&2; exit 2 ;;
+esac
 base="$(mktemp -d "$parent/fsprims-virtiofs.XXXXXX")"
 cid=""
 cleanup() {
@@ -64,16 +68,23 @@ ln -s ../../outside.txt "$base/root/a/escape_link"
 ln -s ../../outside_dir "$base/root/a/escape_dir"
 
 echo "virtiofs-cell-macos: host=$(sw_vers -productVersion) fixture host fs=$host_fs docker=$(docker version --format '{{.Server.Version}}' 2>/dev/null) vm=$(docker info --format '{{.OperatingSystem}} {{.KernelVersion}}' 2>/dev/null)"
-cid="$(docker create -v "$base:/fx:ro" \
+# The container prints the test's exit status after the diagnostics and exits
+# with it; the host requires both, and the container's recorded exit code.
+cid="$(docker create --mount "type=bind,source=$base,target=/fx,readonly" \
   -e FSPRIMS_VIRTIOFS_ROOT=/fx/root -e FSPRIMS_VIRTIOFS_CASE_VARIANTS=1 \
-  "$image" sh -c '/cell --exact virtiofs_read_cell --test-threads=1 --nocapture; awk '\''$5=="/fx" {sub(/.* - /, "fixture mount: "); print}'\'' /proc/self/mountinfo')"
+  "$image" sh -c '/cell --exact virtiofs_read_cell --test-threads=1 --nocapture; rc=$?; awk '\''$5=="/fx" {sub(/.* - /, "fixture mount: "); print}'\'' /proc/self/mountinfo; echo "virtiofs-cell-guest: test exit $rc"; exit $rc')"
 docker cp -q "$test_bin" "$cid:/cell"
-out="$(docker start -a "$cid" 2>&1)" || true
-printf '%s\n' "$out" | grep -A3 -E 'virtiofs cell:|panicked|fixture mount:' | sed "s#$base#<fixture>#g" || true
+start_rc=0
+out="$(docker start -a "$cid" 2>&1)" || start_rc=$?
+exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$cid")"
+shown="${out//"$base"/<fixture>}"
+printf '%s\n' "$shown" | grep -A3 -E 'virtiofs cell:|panicked|fixture mount:|virtiofs-cell-guest:' || true
 
-if grep -q 'virtiofs cell: read passed (case variants: yes)' <<<"$out"; then
+if grep -q 'virtiofs cell: read passed (case variants: yes)' <<<"$out" &&
+  grep -qx 'virtiofs-cell-guest: test exit 0' <<<"$out" &&
+  [[ $start_rc -eq 0 && "$exit_code" == 0 ]]; then
   echo "virtiofs-cell-macos: PASS read (macos host, case-insensitive $host_fs)"
 else
-  echo "virtiofs-cell-macos: FAIL read (macos host, $host_fs)"
+  echo "virtiofs-cell-macos: FAIL read (macos host, $host_fs, container exit ${exit_code:-unknown})"
   exit 1
 fi

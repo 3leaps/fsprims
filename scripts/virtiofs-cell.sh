@@ -58,12 +58,23 @@ ln -s ../../outside.txt "$base/root/a/escape_link"
 ln -s ../../outside_dir "$base/root/a/escape_dir"
 
 echo "virtiofs-cell: host kernel=$(uname -r) fixture host fs=$host_fs vng=$(vng --version 2>/dev/null | head -1)"
-out="$(vng --run --exec "FSPRIMS_VIRTIOFS_ROOT=$base/root $test_bin --exact virtiofs_read_cell --test-threads=1 --nocapture; awk '\$5==\"/\" {sub(/.* - /, \"guest root: \"); print}' /proc/self/mountinfo" 2>&1)" || true
-printf '%s\n' "$out" | grep -A3 -E 'virtiofs cell:|panicked|guest root:' | sed "s#$base#<fixture>#g" || true
 
-if grep -q 'virtiofs cell: read passed' <<<"$out"; then
+# Quote a value as one word for the guest's POSIX shell.
+sq() { local q="'\\''"; printf "'%s'" "${1//\'/$q}"; }
+
+# The guest prints the test's exit status after the diagnostics, so the
+# status survives the trailing commands; the host requires it to be zero.
+guest_cmd="FSPRIMS_VIRTIOFS_ROOT=$(sq "$base/root") $(sq "$test_bin") --exact virtiofs_read_cell --test-threads=1 --nocapture; rc=\$?; awk '\$5==\"/\" {sub(/.* - /, \"guest root: \"); print}' /proc/self/mountinfo; echo \"virtiofs-cell-guest: test exit \$rc\"; exit \$rc"
+vng_rc=0
+out="$(vng --run --exec "$guest_cmd" 2>&1)" || vng_rc=$?
+shown="${out//"$base"/<fixture>}"
+printf '%s\n' "$shown" | grep -A3 -E 'virtiofs cell:|panicked|guest root:|virtiofs-cell-guest:' || true
+
+if grep -q 'virtiofs cell: read passed' <<<"$out" &&
+  grep -qx 'virtiofs-cell-guest: test exit 0' <<<"${out//$'\r'/}" &&
+  [[ $vng_rc -eq 0 ]]; then
   echo "virtiofs-cell: PASS read (linux host, fixture on $host_fs)"
 else
-  echo "virtiofs-cell: FAIL read (linux host, fixture on $host_fs)"
+  echo "virtiofs-cell: FAIL read (linux host, fixture on $host_fs, vng exit $vng_rc)"
   exit 1
 fi
