@@ -5,10 +5,10 @@ and containment policy enforced at the operation, part of
 [fsprims](https://github.com/3leaps/fsprims).
 
 Implements the `filesystem-access/v0` operations under the `containment/v0`
-profile across Unix (`rustix` handle-relative `openat` / `fstat` / `statx`) and
+and `no-links/v0` profiles across Unix (`rustix` handle-relative `openat` / `fstat` / `statx`) and
 Windows (`windows-sys` `NtCreateFile` with `FILE_OPEN_REPARSE_POINT` and
-`FSCTL_GET_REPARSE_POINT`). This release refuses `no-links/v0` with
-`unsupported_capability`; `SUPPORTED_PROFILES` lists the enforced profiles.
+`FSCTL_GET_REPARSE_POINT`). `SUPPORTED_PROFILES` lists the enforced profiles;
+the `no_xdev` request capability is refused with `unsupported_capability`.
 Operations:
 
 - `Root::open` / `Root::open_with`: trusted root acquisition (`open_root`);

@@ -4,10 +4,16 @@
   ],
   "cases": [
     {
-      "id": "fsprims-nolinks-refused-missing-read",
+      "id": "fsprims-nolinks-no-xdev-refused-missing-read",
       "operation": "open_read",
       "profile": "no-links/v0",
       "name": "a/missing",
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true
+      },
       "recipe": [
         {
           "path": "a",
@@ -36,10 +42,16 @@
       }
     },
     {
-      "id": "fsprims-nolinks-refused-escape-link",
+      "id": "fsprims-nolinks-no-xdev-refused-escape-link",
       "operation": "open_read",
       "profile": "no-links/v0",
       "name": "a/link",
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true
+      },
       "recipe": [
         {
           "path": "a",
@@ -79,10 +91,16 @@
       }
     },
     {
-      "id": "fsprims-nolinks-refused-read-dir-on-file",
+      "id": "fsprims-nolinks-no-xdev-refused-read-dir-on-file",
       "operation": "read_dir",
       "profile": "no-links/v0",
       "name": "a/file",
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true
+      },
       "max_entries": 8,
       "recipe": [
         {
@@ -121,10 +139,16 @@
       }
     },
     {
-      "id": "fsprims-nolinks-refused-create-new",
+      "id": "fsprims-nolinks-no-xdev-refused-create-new",
       "operation": "create_exclusive",
       "profile": "no-links/v0",
       "name": "a/new",
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true
+      },
       "recipe": [
         {
           "path": "a",
@@ -137,10 +161,16 @@
       }
     },
     {
-      "id": "fsprims-nolinks-refused-create-missing-parent",
+      "id": "fsprims-nolinks-no-xdev-refused-create-missing-parent",
       "operation": "create_exclusive",
       "profile": "no-links/v0",
       "name": "a/b/new",
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true
+      },
       "recipe": [
         {
           "path": "a",

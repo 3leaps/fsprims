@@ -6,16 +6,16 @@ containment policy enforced at the operation.
 
 **Status:** experimental, 0.x. The package is a Node-API addon (napi-rs) built
 from the Rust tree and implements the experimental `filesystem-access/v0`
-contract; it may change when the contract does. `containment/v0` is supported;
-`no-links/v0` is refused with `unsupported_capability`.
+contract; it may change when the contract does. `containment/v0` and
+`no-links/v0` are supported.
 
 ## Profiles
 
 The `filesystem-access/v0` contract defines `containment/v0` and
-`no-links/v0` (`profileIds()`). This release enforces `containment/v0` only:
-a request under `no-links/v0` fails with `unsupported_capability` after name
-validation and before any resolution or mutation. `supportedProfileIds()`
-returns the enforced profiles.
+`no-links/v0` (`profileIds()`), and this release enforces both;
+`supportedProfileIds()` returns the enforced profiles. A request with
+`noXdev` fails with `unsupported_capability` after name validation and before
+any resolution or mutation.
 
 ## Install
 

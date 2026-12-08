@@ -20,11 +20,16 @@ is claimed beyond what the conformance evidence qualifies.
 | `containment/v0` | Links and `..` may be followed only while every visited directory object and every link target stays within the held root. Leaving and re-entering the root is an escape. |
 | `no-links/v0` | True no-follow: no symbolic link or Windows reparse point is followed on any traversed component, including directories and the final component. |
 
-This release enforces `containment/v0` only. A request under `no-links/v0`
-fails with `unsupported_capability` after name validation and before any
-resolution or mutation, in every tree. Capability reports list only the
-enforced profile (`SUPPORTED_PROFILES` in Rust, `SupportedProfiles()` in Go,
-`supportedProfileIds()` in TypeScript).
+Rust and TypeScript enforce both profiles. Go enforces `containment/v0` only:
+a request under `no-links/v0` fails with `unsupported_capability` after name
+validation and before any resolution or mutation. Capability reports list the
+enforced profiles (`SUPPORTED_PROFILES` in Rust, `SupportedProfiles()` in Go,
+`supportedProfileIds()` in TypeScript). On Windows, under `no-links/v0`, every
+reparse point met during resolution, symbolic links included, is refused as
+`policy_denied` / `reparse_refused`; on Unix a link is refused as
+`link_refused`. The `no_xdev` request capability is refused with
+`unsupported_capability` after name validation and before any resolution or
+mutation, under either profile.
 
 ## Operations (`filesystem-access/v0`)
 
@@ -44,7 +49,7 @@ TypeScript is shipped from it; Go is a planned tree with an importable preview.
 
 | Surface | Package | Status |
 | ------- | ------- | ------ |
-| Rust | `fsprims-core`, `fsprims-root` (crates.io) | shipped: `containment/v0` |
+| Rust | `fsprims-core`, `fsprims-root` (crates.io) | shipped: `containment/v0`, `no-links/v0` |
 | TypeScript | `@3leaps/fsprims` (npm) | shipped: Node-API addon built from the Rust tree (napi-rs) |
 | Go | `github.com/3leaps/fsprims/root` | planned: importable preview (pure Go, `CGO_ENABLED=0`, standard library only) |
 | Python | `fsprims` (PyPI) | planned (PyO3/maturin, from the Rust tree) |
@@ -73,7 +78,7 @@ and then opens it through `os.Root`; identity checks refuse a swapped object,
 but a concurrent swap can make an open block. It meets the `stable_tree`
 adversary only; the open-time guarantees above describe the Rust tree.
 
-**Not claimed:** `no-links/v0`; the `concurrent_rename_resistant` adversary
+**Not claimed:** `no-links/v0` in Go; the `concurrent_rename_resistant` adversary
 (every cell is `stable_tree`); `no_xdev` (refused with `unsupported_capability`
 until a mount-boundary control is graded); native fault injection for
 `unknown_mutation_outcome`; network, FUSE, or other

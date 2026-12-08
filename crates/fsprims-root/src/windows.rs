@@ -48,6 +48,7 @@
 //! | Root in the device namespace, a pipe/mailslot/`IPC$` share, a non-disk handle or `FILE_ATTRIBUTE_DEVICE` | `policy_denied` / `special_file` |
 //! | Non-directory at the root or an intermediate position | `wrong_type` |
 //! | Non-symlink reparse point during resolution | `policy_denied` / `reparse_refused` |
+//! | Any reparse point, symlinks included, during resolution under `no-links/v0` | `policy_denied` / `reparse_refused` |
 //! | Non-disk handle or `FILE_ATTRIBUTE_DEVICE` during resolution | `policy_denied` / `special_file` |
 //! | Symlink target without `SYMLINK_FLAG_RELATIVE`, rooted, or drive-qualified | `policy_denied` / `escape` |
 //! | Listed entry with `FILE_ATTRIBUTE_REPARSE_POINT` | `symlink` if `EaSize` (the reparse tag) is `IO_REPARSE_TAG_SYMLINK`, else `reparse_point` |
@@ -681,10 +682,9 @@ fn follow_symlink(
     max_hops: u8,
 ) -> Result<()> {
     if profile == Profile::NoLinks {
-        return Err(Error::policy_denied(
-            PolicyReason::LinkRefused,
-            "symbolic link refused under no-links/v0",
-        ));
+        // Under no-links/v0 every reparse point is refused as reparse_refused,
+        // symbolic links included.
+        return Err(reparse_refused());
     }
     if *hops >= max_hops {
         return Err(Error::policy_denied(
@@ -754,6 +754,11 @@ fn probe_leaf(parent: &OwnedHandle, leaf: &str) -> LeafState {
 ///
 /// - `STATUS_OBJECT_NAME_COLLISION`: `already_exists` (the existing entry, even a
 ///   dangling link, is not followed or mutated);
+/// - `STATUS_FILE_IS_A_DIRECTORY`: `already_exists`. `FILE_NON_DIRECTORY_FILE`
+///   makes NTFS report an existing directory-attributed entry (a directory, a
+///   directory symlink or a junction) this way instead of as a collision; the
+///   leaf is a single name in the held parent, so the status means that entry
+///   holds the name and nothing was created (F4: any existing final entry);
 /// - not-found statuses: `not_found`;
 /// - `STATUS_DELETE_PENDING`: `io_error`; the name may still be held by an
 ///   entry awaiting deletion, so `not_found` would misreport it;
@@ -771,7 +776,7 @@ fn probe_leaf(parent: &OwnedHandle, leaf: &str) -> LeafState {
 /// `unknown_mutation_outcome`. The caller must not retry blindly.
 fn classify_create_failure(status: i32, probe: impl FnOnce() -> LeafState) -> Error {
     match status {
-        STATUS_OBJECT_NAME_COLLISION => {
+        STATUS_OBJECT_NAME_COLLISION | STATUS_FILE_IS_A_DIRECTORY => {
             Error::new(ErrorKind::AlreadyExists, "target entry already exists")
         }
         STATUS_DELETE_PENDING => Error::new(
@@ -786,8 +791,7 @@ fn classify_create_failure(status: i32, probe: impl FnOnce() -> LeafState) -> Er
         | STATUS_OBJECT_PATH_SYNTAX_BAD
         | STATUS_NAME_TOO_LONG
         | STATUS_INVALID_PARAMETER
-        | STATUS_NOT_A_DIRECTORY
-        | STATUS_FILE_IS_A_DIRECTORY => map_ntstatus(status),
+        | STATUS_NOT_A_DIRECTORY => map_ntstatus(status),
         _ => match probe() {
             LeafState::Absent => map_ntstatus(status),
             LeafState::Present | LeafState::Unknown => Error::new(
@@ -1625,8 +1629,12 @@ mod tests {
     #[test]
     fn create_failure_classification() {
         let never = || -> LeafState { panic!("definite statuses must not probe") };
-        let e = classify_create_failure(STATUS_OBJECT_NAME_COLLISION, never);
-        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        for st in [STATUS_OBJECT_NAME_COLLISION, STATUS_FILE_IS_A_DIRECTORY] {
+            assert_eq!(
+                classify_create_failure(st, never).kind(),
+                ErrorKind::AlreadyExists
+            );
+        }
         assert_eq!(
             classify_create_failure(STATUS_DELETE_PENDING, never).kind(),
             ErrorKind::Io

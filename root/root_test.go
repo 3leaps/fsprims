@@ -643,9 +643,7 @@ var expectedClaimSkips = map[string]map[string]string{
 		"as_vendored/fifo-root":                skipFIFOWindows,
 		"as_vendored/fifo-leaf-containment":    skipFIFOWindows,
 		"refused/fifo-component":               skipFIFOWindows,
-		"also_under/fifo-component":            skipFIFOWindows,
 		"refused/read-dir-observes-fifo":       skipFIFOWindows,
-		"also_under/read-dir-observes-fifo":    skipFIFOWindows,
 	},
 }
 
@@ -1372,7 +1370,20 @@ type claimsFile struct {
 	Capabilities map[string]string `json:"capabilities"`
 	Operations   map[string]string `json:"operations"`
 	Refusal      expectedRaw       `json:"refusal"`
-	Vendored     []claimGrade      `json:"vendored"`
+	Trees        map[string]struct {
+		Profiles map[string]string `json:"profiles"`
+	} `json:"trees"`
+	Vendored []claimGrade `json:"vendored"`
+}
+
+// goProfiles is the profile claim for this tree: the Go entry under trees.
+func (c claimsFile) goProfiles(t *testing.T) map[string]string {
+	t.Helper()
+	tree, ok := c.Trees["go"]
+	if !ok || len(tree.Profiles) == 0 {
+		t.Fatal("claims.json has no trees.go profile claim")
+	}
+	return tree.Profiles
 }
 
 // unclaimedOps are the operations this release does not offer
@@ -1381,9 +1392,10 @@ type claimsFile struct {
 var unclaimedOps = map[string]bool{"walk": true, "write_atomic_exclusive": true}
 
 type claimGrade struct {
-	ID        string `json:"id"`
-	Grade     string `json:"grade"`
-	AlsoUnder string `json:"also_under,omitempty"`
+	ID    string `json:"id"`
+	Grade string `json:"grade"`
+	// Go is this tree's grade where it differs from Grade (claims.json trees).
+	Go string `json:"go,omitempty"`
 }
 
 type vectorsFile struct {
@@ -1429,10 +1441,10 @@ type claimedJob struct {
 	c   corpusCase
 }
 
-// claimedVendoredJobs grades the vendored corpus under conformance/claims.json:
-// as_vendored keeps the case; refused replaces the expectation with the claim's
-// refusal; also_under adds the case with its profile replaced and the vendored
-// expectation kept.
+// claimedVendoredJobs grades the vendored corpus under conformance/claims.json
+// for the Go tree: the entry's go grade, where set, replaces its grade.
+// as_vendored keeps the case; refused replaces the expectation with the
+// claim's refusal.
 func claimedVendoredJobs(t *testing.T) []claimedJob {
 	t.Helper()
 	claims := loadClaims(t)
@@ -1453,27 +1465,26 @@ func claimedVendoredJobs(t *testing.T) []claimedJob {
 		if !ok {
 			t.Fatalf("%s: vendored case has no claim grade", c.ID)
 		}
-		switch g.Grade {
-		case "as_vendored":
-			if g.AlsoUnder != "" {
-				t.Fatalf("%s: also_under on an as_vendored grade", c.ID)
+		grade := g.Grade
+		if g.Go != "" {
+			if g.Go != "refused" || g.Grade != "as_vendored" {
+				t.Fatalf("%s: go grade %q over %q; only refused over as_vendored", c.ID, g.Go, g.Grade)
 			}
+			grade = g.Go
+		}
+		switch grade {
+		case "as_vendored":
 			jobs = append(jobs, claimedJob{key: "as_vendored/" + c.ID, c: c})
 		case "refused":
-			if g.AlsoUnder != "" {
-				under := c
-				under.Profile = g.AlsoUnder
-				jobs = append(jobs, claimedJob{key: "also_under/" + c.ID, c: under})
-			}
 			refused := c
 			refused.Expected = claims.Refusal
 			jobs = append(jobs, claimedJob{key: "refused/" + c.ID, c: refused})
 		case "not_claimed":
-			if !unclaimedOps[c.Operation] || g.AlsoUnder != "" {
+			if !unclaimedOps[c.Operation] {
 				t.Fatalf("%s: not_claimed is only for an unclaimed operation", c.ID)
 			}
 		default:
-			t.Fatalf("%s: unknown claim grade %q", c.ID, g.Grade)
+			t.Fatalf("%s: unknown claim grade %q", c.ID, grade)
 		}
 	}
 	return jobs
@@ -1566,7 +1577,7 @@ func TestConformanceFsprimsVectors(t *testing.T) {
 func TestSupportedProfilesMatchClaim(t *testing.T) {
 	claims := loadClaims(t)
 	var claimed []string
-	for id, status := range claims.Profiles {
+	for id, status := range claims.goProfiles(t) {
 		switch status {
 		case "supported":
 			claimed = append(claimed, id)
@@ -1603,7 +1614,7 @@ func TestSupportedProfilesMatchClaim(t *testing.T) {
 		t.Fatalf("OpenRoot: %v", err)
 	}
 	defer r.Close()
-	for id, status := range claims.Profiles {
+	for id, status := range claims.goProfiles(t) {
 		_, rerr := r.OpenRead(root.Profile(id), "file", 16)
 		if status == "supported" {
 			if rerr != nil {
@@ -1999,9 +2010,9 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		{"child_root_delegate", "as_vendored/containment-sibling-link", exported, childRoot, "outcome"},
 		{"lexical_clean", "as_vendored/containment-link-dotdot", exported, lexicalClean, "resolved_path"},
 		{"truncate_existing_leaf", "as_vendored/create-existing-file-containment", exported, truncate, "snapshot"},
-		{"truncate_existing_leaf", "also_under/create-existing-file-nolinks", exported, truncate, "snapshot"},
+		{"truncate_existing_leaf", "refused/create-existing-file-nolinks", exported, truncate, "snapshot"},
 		{"overwrite_existing_leaf", "as_vendored/create-existing-file-containment", exported, overwrite, "snapshot"},
-		{"overwrite_existing_leaf", "also_under/create-existing-file-nolinks", exported, overwrite, "snapshot"},
+		{"overwrite_existing_leaf", "refused/create-existing-file-nolinks", exported, overwrite, "snapshot"},
 	}
 	for _, ctl := range controls {
 		ctl := ctl

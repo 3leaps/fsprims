@@ -12,14 +12,26 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Windows arm64 (`aarch64-pc-windows-msvc`) is a claimed cell: CI runs the
   Rust and Go tests, the capability probe and the TypeScript conformance runner
   (Node, Bun, Deno) on it, and the release builds and smoke-tests the
-  `@3leaps/fsprims-win32-arm64-msvc` package
+  `@3leaps/fsprims-win32-arm64-msvc` package.
+- `no-links/v0` is enforced in Rust and TypeScript: no symbolic link or
+  Windows reparse point is followed on any traversed component. On Windows
+  every reparse point met under `no-links/v0`, symbolic links included, is
+  refused as `reparse_refused`. Capability reports list both profiles. Go
+  still refuses `no-links/v0` with `unsupported_capability`, and every tree
+  still refuses the `no_xdev` request capability.
 
 ### Changed
 
 - Pin `crucible v0.2.19` `filesystem-access/v0` (schema tree `ef2a9493`, 109
   cases). The pin adds the `walk` and `write_atomic_exclusive` operations; the
   claim grades their cases `not_claimed` until fsprims offers them. The 62
-  cases of the previous pin are unchanged
+  cases of the previous pin are unchanged.
+
+### Fixed
+
+- Windows: `create_exclusive` at an existing directory, directory symlink or
+  junction returns `already_exists` under both profiles, as for any other
+  existing final entry; it returned `wrong_type`.
 
 ## [0.1.0] - 2026-12-03
 
