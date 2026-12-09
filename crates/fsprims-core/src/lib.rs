@@ -14,7 +14,8 @@
 //! - [`Operation`]: the six `v0` operation identifiers;
 //! - [`ErrorKind`], [`PolicyReason`], and [`Error`]: the closed error vocabulary;
 //! - [`admitted_components`] and [`validate_observed_entry_name`]: F1/F3 lexical admission;
-//! - [`FileKind`], [`DirEntry`], [`ObjectId`], and [`Stat`]: held-handle metadata and identity;
+//! - [`FileKind`], [`DirEntry`], [`WalkEntry`], [`WalkDescent`], [`ObjectId`], and [`Stat`]:
+//!   observed entries, held-handle metadata and identity;
 //! - [`Capabilities`], [`CapabilityCell`], [`BackendId`], [`EnforcementMode`], and [`ObservationPoint`].
 //!
 //! It contains no filesystem code and no `unsafe`.
@@ -33,11 +34,11 @@ pub use error::{Error, ErrorKind, PolicyReason, Result};
 pub use name::{
     admitted_components, is_rooted_spelling, is_windows_reserved_device,
     validate_observed_entry_name, DEFAULT_MAX_SYMLINK_HOPS, MAX_NAME_BYTES, MAX_READ_BYTES,
-    MAX_READ_DIR_ENTRIES, MAX_SYMLINK_HOPS,
+    MAX_READ_DIR_ENTRIES, MAX_SYMLINK_HOPS, MAX_WALK_DEPTH, MAX_WALK_ENTRIES,
 };
 pub use op::Operation;
 pub use profile::{AdversaryLevel, Profile, RequestCapabilities};
-pub use stat::{DirEntry, FileKind, ObjectId, Stat};
+pub use stat::{DirEntry, FileKind, ObjectId, Stat, WalkDescent, WalkEntry};
 
 #[cfg(test)]
 mod tests {

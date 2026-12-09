@@ -14,7 +14,6 @@
     "no_xdev": "unsupported_capability"
   },
   "operations": {
-    "walk": "not_claimed",
     "write_atomic_exclusive": "not_claimed"
   },
   "refusal": {
@@ -26,6 +25,9 @@
       "profiles": {
         "containment/v0": "supported",
         "no-links/v0": "unsupported_capability"
+      },
+      "operations": {
+        "walk": "not_claimed"
       }
     }
   },
@@ -292,71 +294,88 @@
     },
     {
       "id": "walk-nested-tree",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-containment-start-link",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-observes-outside-link-nolinks",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-observes-outside-link-containment",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-observes-link-loop",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-depth-limit-pruned",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-entry-exact-fit",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-entry-overflow-second-branch",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-observes-fifo",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-observes-reserved-file",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-refuses-reserved-dir-descent",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-prunes-reserved-dir-at-limit",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-mount-allowed",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-mount-refused-no-xdev",
-      "grade": "not_claimed"
+      "grade": "refused",
+      "go": "not_claimed"
     },
     {
       "id": "walk-mount-unsupported-no-xdev",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-dir-replaced-by-link",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "walk-start-non-directory",
-      "grade": "not_claimed"
+      "grade": "as_vendored",
+      "go": "not_claimed"
     },
     {
       "id": "atomic-publish-absent",

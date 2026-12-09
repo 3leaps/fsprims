@@ -1371,7 +1371,8 @@ type claimsFile struct {
 	Operations   map[string]string `json:"operations"`
 	Refusal      expectedRaw       `json:"refusal"`
 	Trees        map[string]struct {
-		Profiles map[string]string `json:"profiles"`
+		Profiles   map[string]string `json:"profiles"`
+		Operations map[string]string `json:"operations"`
 	} `json:"trees"`
 	Vendored []claimGrade `json:"vendored"`
 }
@@ -1386,10 +1387,32 @@ func (c claimsFile) goProfiles(t *testing.T) map[string]string {
 	return tree.Profiles
 }
 
-// unclaimedOps are the operations this release does not offer
-// (claims.json operations): their vendored cases are graded not_claimed and
-// neither modelled nor run.
+// unclaimedOps are the operations the Go tree does not offer (claims.json
+// operations, plus trees.go operations): their vendored cases are graded
+// not_claimed for Go and neither modelled nor run.
 var unclaimedOps = map[string]bool{"walk": true, "write_atomic_exclusive": true}
+
+// checkUnclaimedOps requires unclaimedOps to be exactly the claim's unclaimed
+// operations for the Go tree.
+func (c claimsFile) checkUnclaimedOps(t *testing.T) {
+	t.Helper()
+	want := map[string]bool{}
+	for op, status := range c.Operations {
+		if status != "not_claimed" {
+			t.Fatalf("claims operation %q = %q, want not_claimed", op, status)
+		}
+		want[op] = true
+	}
+	for op, status := range c.Trees["go"].Operations {
+		if status != "not_claimed" {
+			t.Fatalf("claims trees.go operation %q = %q, want not_claimed", op, status)
+		}
+		want[op] = true
+	}
+	if !reflect.DeepEqual(want, unclaimedOps) {
+		t.Fatalf("Go unclaimed operations %v, claims.json says %v", unclaimedOps, want)
+	}
+}
 
 type claimGrade struct {
 	ID    string `json:"id"`
@@ -1433,6 +1456,7 @@ func loadClaims(t *testing.T) claimsFile {
 			t.Fatalf("claims capability %q = %q; this runner grades only no_xdev unsupported_capability", capability, status)
 		}
 	}
+	claims.checkUnclaimedOps(t)
 	return claims
 }
 
@@ -1466,11 +1490,14 @@ func claimedVendoredJobs(t *testing.T) []claimedJob {
 			t.Fatalf("%s: vendored case has no claim grade", c.ID)
 		}
 		grade := g.Grade
-		if g.Go != "" {
-			if g.Go != "refused" || g.Grade != "as_vendored" {
-				t.Fatalf("%s: go grade %q over %q; only refused over as_vendored", c.ID, g.Go, g.Grade)
-			}
+		switch {
+		case g.Go == "":
+		case g.Go == "refused" && g.Grade == "as_vendored":
 			grade = g.Go
+		case g.Go == "not_claimed" && g.Grade != "not_claimed" && unclaimedOps[c.Operation]:
+			grade = g.Go
+		default:
+			t.Fatalf("%s: go grade %q over %q is not a valid Go regrade", c.ID, g.Go, g.Grade)
 		}
 		switch grade {
 		case "as_vendored":

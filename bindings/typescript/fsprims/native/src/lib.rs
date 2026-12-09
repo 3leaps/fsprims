@@ -15,8 +15,8 @@ use std::sync::{Mutex, OnceLock};
 use fsprims_root::{
     admitted_components, same_object_with, validate_observed_entry_name, AdversaryLevel,
     CreateOptions, Error, ErrorKind, HeldFile, ObjectId, Profile, ReadDirOptions, ReadOptions,
-    RequestCapabilities, Root, RootOptions, DEFAULT_MAX_SYMLINK_HOPS, MAX_READ_BYTES,
-    MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
+    RequestCapabilities, Root, RootOptions, Walk, WalkOptions, DEFAULT_MAX_SYMLINK_HOPS,
+    MAX_READ_BYTES, MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
 };
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
@@ -46,6 +46,8 @@ pub struct NativeError {
     pub detail: String,
     /// The detected filesystem type, for a filesystem-type refusal.
     pub filesystem: Option<String>,
+    /// For a refused walk: the observed in-root path where it failed.
+    pub observed_path: Option<Vec<String>>,
 }
 
 impl NativeError {
@@ -55,6 +57,7 @@ impl NativeError {
             reason: err.reason().map(|r| r.reason_id().to_owned()),
             detail: err.detail().to_owned(),
             filesystem: err.filesystem().map(str::to_owned),
+            observed_path: err.observed_path().map(<[String]>::to_vec),
         }
     }
 
@@ -269,6 +272,36 @@ pub struct NativeReadDirOptions {
 pub struct NativeDirEntry {
     pub name: String,
     pub kind: String,
+}
+
+/// Options for `walk_native`. Both bounds are mandatory.
+#[napi(object)]
+#[derive(Debug, Clone)]
+pub struct NativeWalkOptions {
+    pub max_entries: f64,
+    pub max_depth: f64,
+    pub max_symlink_hops: Option<f64>,
+    pub capabilities: Option<NativeCapabilities>,
+}
+
+/// One entry returned by `walk_native`.
+#[napi(object)]
+#[derive(Debug, Clone)]
+pub struct NativeWalkEntry {
+    pub observed_path: Vec<String>,
+    pub kind: String,
+    pub depth: u32,
+    pub descent: String,
+}
+
+/// Outcome of `walk_native`.
+#[napi(object)]
+pub struct WalkOutcome {
+    pub ok: bool,
+    pub resolved_path: Option<Vec<String>>,
+    pub entries: Option<Vec<NativeWalkEntry>>,
+    pub depth_pruned: Option<bool>,
+    pub error: Option<NativeError>,
 }
 
 /// Outcome of `admitted_components_native`.
@@ -893,6 +926,76 @@ pub fn read_dir_native(
             error: Some(NativeError::from_core(&err)),
         },
     }
+}
+
+/// Walk below the start directory `name` relative to `root_id` (`walk`).
+#[napi]
+pub fn walk_native(
+    root_id: u32,
+    profile: String,
+    name: String,
+    opts: NativeWalkOptions,
+) -> WalkOutcome {
+    match walk_inner(root_id, &profile, &name, opts) {
+        Ok(w) => WalkOutcome {
+            ok: true,
+            resolved_path: Some(w.resolved_path),
+            entries: Some(
+                w.entries
+                    .into_iter()
+                    .map(|e| NativeWalkEntry {
+                        observed_path: e.observed_path,
+                        kind: e.kind.id().to_owned(),
+                        depth: e.depth,
+                        descent: e.descent.id().to_owned(),
+                    })
+                    .collect(),
+            ),
+            depth_pruned: Some(w.depth_pruned),
+            error: None,
+        },
+        Err(e) => WalkOutcome {
+            ok: false,
+            resolved_path: None,
+            entries: None,
+            depth_pruned: None,
+            error: Some(e),
+        },
+    }
+}
+
+fn walk_inner(
+    root_id: u32,
+    profile: &str,
+    name: &str,
+    opts: NativeWalkOptions,
+) -> std::result::Result<Walk, NativeError> {
+    let prof = parse_profile(profile)?;
+    let capabilities = parse_capabilities(opts.capabilities)?;
+    // Exact non-negative safe integers; the operation applies its own ranges
+    // (max_entries 0..=131072, max_depth 1..=256).
+    let max_entries = js_safe_integer(opts.max_entries)
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(|| NativeError::invalid_name("invalid max_entries"))?;
+    let max_depth = js_safe_integer(opts.max_depth)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| NativeError::invalid_name("invalid max_depth"))?;
+    let max_symlink_hops = parse_max_symlink_hops(opts.max_symlink_hops)?;
+    let table = root_table().lock().unwrap();
+    let root = table
+        .get(&root_id)
+        .ok_or_else(|| NativeError::io("stale or closed root handle"))?;
+    root.walk_with(
+        prof,
+        name,
+        &WalkOptions {
+            max_entries,
+            max_depth,
+            max_symlink_hops,
+            capabilities,
+        },
+    )
+    .map_err(|e| NativeError::from_core(&e))
 }
 
 /// Inspect metadata and identity of a held file handle (`stat`).

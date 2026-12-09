@@ -14,8 +14,8 @@
 //! - `root/a/escape_dir -> ../../outside_dir` (directory link that escapes)
 //! - `outside.txt`, `outside_dir/secret.txt` beside the root
 //!
-//! The cell also checks that `create_exclusive`, `stat` and identity are
-//! refused there, before acting and naming the type.
+//! The cell also checks that `create_exclusive`, `stat`, identity and `walk`
+//! are refused there, before acting and naming the type.
 //!
 //! With `FSPRIMS_VIRTIOFS_CASE_VARIANTS=1` (a case-insensitive host export),
 //! every check is repeated with the link component spelled in a different
@@ -103,8 +103,8 @@ fn virtiofs_read_cell() {
         assert_eq!(root.read_dir(profile, "a/sub", 16).unwrap().len(), 1);
     }
 
-    // Only open_read and read_dir are allowed on virtiofs: create and
-    // identity are refused before acting, naming the type.
+    // Only open_read and read_dir are allowed on virtiofs: create, identity
+    // and walk are refused before acting, naming the type.
     let refused_on_virtiofs = |err: fsprims_root::Error, what: &str| {
         assert_eq!(
             err.kind(),
@@ -127,9 +127,14 @@ fn virtiofs_read_cell() {
             .unwrap();
         refused_on_virtiofs(held.identity().unwrap_err(), "held identity");
         refused_on_virtiofs(held.stat().unwrap_err(), "held stat");
+        refused_on_virtiofs(root.walk(profile, "a", 64, 4).unwrap_err(), "walk");
     }
     refused_on_virtiofs(root.identity().unwrap_err(), "root identity");
     refused_on_virtiofs(root.stat().unwrap_err(), "root stat");
+    refused_on_virtiofs(
+        root.walk(Profile::Containment, ".", 64, 4).unwrap_err(),
+        "root walk",
+    );
 
     for (leaf, dir, esc, esc_dir) in spellings {
         let nl = Profile::NoLinks;

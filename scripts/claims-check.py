@@ -21,9 +21,11 @@ fsprims implementation:
   refusal expectation without mutation, and every vector meets its own
   expectation;
 - per tree: `trees` lists the profiles a tree enforces when it differs from
-  `profiles`, and an entry's per-tree grade (`go`) replaces `grade` for that
-  tree. Under that tree's reference model every case meets its per-tree grade,
-  a per-tree `refused` is used only where that tree refuses the request, and
+  `profiles`, and the operations it does not offer yet; an entry's per-tree
+  grade (`go`) replaces `grade` for that tree. Under that tree's reference
+  model every case meets its per-tree grade, a per-tree `refused` is used only
+  where that tree refuses the request, a per-tree `not_claimed` is the grade
+  for, and only for, a case of an operation that tree does not offer, and
   every vector meets its expectation unchanged.
 
 Standard library only. The vendored interpreter is loaded without running its
@@ -48,13 +50,19 @@ PIN = ROOT / "contract" / "PIN.md"
 CLAIMS = ROOT / "conformance" / "claims.json"
 VECTORS = ROOT / "conformance" / "vectors.json"
 
-PATH_OPS = {"open_read", "create_exclusive", "read_dir"}
+PATH_OPS = {"open_read", "create_exclusive", "read_dir", "walk"}
 # Operations this release does not offer; their cases are graded not_claimed.
-UNCLAIMED_OPS = {"walk", "write_atomic_exclusive"}
+UNCLAIMED_OPS = {"write_atomic_exclusive"}
 HELD_OR_ROOT_OPS = {"open_root", "stat", "same_object"}
 # Trees whose enforced profiles differ from `profiles`, with the claim they make.
-# Go refuses no-links/v0 until it opens each component no-follow.
-TREES = {"go": {"profiles": {"containment/v0": "supported", "no-links/v0": "unsupported_capability"}}}
+# Go refuses no-links/v0 until it opens each component no-follow, and does not
+# offer walk until its openat engine lands.
+TREES = {
+    "go": {
+        "profiles": {"containment/v0": "supported", "no-links/v0": "unsupported_capability"},
+        "operations": {"walk": "not_claimed"},
+    }
+}
 VECTOR_ID = re.compile(r"^fsprims-[a-z0-9-]{1,88}$")
 
 
@@ -223,6 +231,14 @@ def main() -> int:
         counts[grade] += 1
         for name, (enforced, tree_ref) in tree_refs.items():
             tree_grade = entry.get(name)
+            tree_unclaimed = set(TREES[name].get("operations", {}))
+            if (tree_grade == "not_claimed") != (op in tree_unclaimed):
+                fail(f"{cid}: a {name} not_claimed grade is for, and only for, an operation {name} does not offer")
+            if tree_grade == "not_claimed":
+                if grade == "not_claimed":
+                    fail(f"{cid}: a {name} not_claimed grade only overrides a claimed grade")
+                tree_counts[name] += 1
+                continue
             if tree_grade is None:
                 if grade == "as_vendored":
                     check_case(copy.deepcopy(case), tree_ref)
@@ -255,8 +271,10 @@ def main() -> int:
         seen.add(vid)
         if case.get("profile") not in supported:
             fail(f"{vid}: unknown profile")
-        if case.get("operation") in UNCLAIMED_OPS:
-            fail(f"{vid}: a vector cannot exercise an unclaimed operation")
+        if case.get("operation") in UNCLAIMED_OPS or any(
+            case.get("operation") in spec.get("operations", {}) for spec in TREES.values()
+        ):
+            fail(f"{vid}: a vector cannot exercise an operation a tree does not claim")
         check_expectation_complete(case)
         check_case(copy.deepcopy(case), reference)
         for _, tree_ref in tree_refs.values():
@@ -267,7 +285,7 @@ def main() -> int:
     if refusal_profiles != set(supported):
         fail("vectors.json needs a capability refusal vector under every supported profile")
 
-    per_tree = "".join(f"{n} refused in {name}, " for name, n in tree_counts.items())
+    per_tree = "".join(f"{n} regraded in {name}, " for name, n in tree_counts.items())
     print(
         "[ok] claims-check: "
         f"{counts['as_vendored']} as_vendored, {counts['refused']} refused (no_xdev), "

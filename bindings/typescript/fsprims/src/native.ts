@@ -8,6 +8,7 @@ export interface NativeErrorDto {
   reason?: string;
   detail: string;
   filesystem?: string;
+  observedPath?: string[];
 }
 
 export interface NativeObjectIdDto {
@@ -43,6 +44,28 @@ export interface NativeReadDirOptionsDto {
   maxEntries?: number;
   maxSymlinkHops?: number;
   capabilities?: NativeCapabilitiesDto;
+}
+
+export interface NativeWalkOptionsDto {
+  maxEntries: number;
+  maxDepth: number;
+  maxSymlinkHops?: number;
+  capabilities?: NativeCapabilitiesDto;
+}
+
+export interface NativeWalkEntryDto {
+  observedPath: string[];
+  kind: string;
+  depth: number;
+  descent: string;
+}
+
+export interface WalkOutcomeDto {
+  ok: boolean;
+  resolvedPath?: string[];
+  entries?: NativeWalkEntryDto[];
+  depthPruned?: boolean;
+  error?: NativeErrorDto;
 }
 
 export interface NativeDirEntryDto {
@@ -145,6 +168,12 @@ export interface NativeBinding {
     name: string,
     opts?: NativeReadDirOptionsDto,
   ): ReadDirOutcomeDto;
+  walkNative(
+    rootId: number,
+    profile: string,
+    name: string,
+    opts: NativeWalkOptionsDto,
+  ): WalkOutcomeDto;
   statFileNative(
     fileId: number,
     generation: number,

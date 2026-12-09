@@ -13,6 +13,7 @@ import {
   type NativeDirEntryDto,
   type NativeErrorDto,
   type NativeObjectIdDto,
+  type NativeWalkEntryDto,
 } from "./native";
 
 let cached: NativeBinding | undefined;
@@ -96,6 +97,40 @@ export interface DirEntry {
   kind: FileKind;
 }
 
+/** Options for `Root.walk`. Both bounds are mandatory. */
+export interface WalkOptions {
+  /** Entries across the whole walk (`0..131072`); one more refuses the walk with `bound_exceeded`. */
+  maxEntries: number;
+  /** `1..256`: directories at this depth are reported, not opened. */
+  maxDepth: number;
+  /** Hop budget for resolving the start name under `containment/v0` (`1..40`). */
+  maxSymlinkHops?: number;
+  capabilities?: RequestCapabilities;
+}
+
+/** How a walk treated an observed entry. */
+export type WalkDescent = "descended" | "not_descended_depth_limit" | "not_applicable";
+
+/** One entry observed by `Root.walk`. */
+export interface WalkEntry {
+  /** Physical path relative to the held root, one raw observed name per component. */
+  observedPath: string[];
+  kind: FileKind;
+  /** `1` for children of the start directory. */
+  depth: number;
+  descent: WalkDescent;
+}
+
+/** A completed walk: complete within `maxDepth` for a tree that does not change during it. */
+export interface WalkResult {
+  /** Physical path of the start directory relative to the held root (empty for the root). */
+  resolvedPath: string[];
+  /** Every observed entry below the start directory, sorted by `observedPath`. */
+  entries: WalkEntry[];
+  /** `true` when any directory was reported at `maxDepth` without descent. */
+  depthPruned: boolean;
+}
+
 export interface Stat {
   kind: FileKind;
   identity: ObjectId;
@@ -115,12 +150,19 @@ export class FsprimsError extends Error {
   readonly detail: string;
   /** The detected filesystem type, for a filesystem-type refusal. */
   readonly filesystem?: string;
+  /**
+   * For a refused walk: the observed in-root path of the failing entry or of
+   * the directory whose listing failed. Names read from the tree, so they are
+   * not part of `message`.
+   */
+  readonly observedPath?: string[];
 
   constructor(
     category: ErrorCategory,
     reason: PolicyReason | undefined,
     detail: string,
     filesystem?: string,
+    observedPath?: string[],
   ) {
     const label = reason ? `${category} (${reason})` : category;
     const base = detail ? `${label}: ${detail}` : label;
@@ -130,6 +172,7 @@ export class FsprimsError extends Error {
     this.reason = reason;
     this.detail = detail;
     this.filesystem = filesystem;
+    this.observedPath = observedPath;
   }
 }
 
@@ -142,6 +185,7 @@ function throwFromNative(err: NativeErrorDto | undefined): never {
     err.reason as PolicyReason | undefined,
     err.detail,
     err.filesystem,
+    err.observedPath,
   );
 }
 
@@ -428,6 +472,33 @@ export class Root {
       name: e.name,
       kind: e.kind as FileKind,
     }));
+  }
+
+  /**
+   * Resolve the start directory `name` under `profile`, then walk below it
+   * without following any link (`walk`). Refuses the whole walk, with no
+   * partial entries, on the first failure; see `FsprimsError.observedPath`.
+   */
+  walk(profile: ProfileId, name: string, options: WalkOptions): WalkResult {
+    const res = native().walkNative(this.handleId, profile, name, {
+      maxEntries: options.maxEntries,
+      maxDepth: options.maxDepth,
+      maxSymlinkHops: options.maxSymlinkHops,
+      capabilities: toNativeCaps(options.capabilities),
+    });
+    if (!res.ok || !res.entries || !res.resolvedPath || res.depthPruned === undefined) {
+      throwFromNative(res.error);
+    }
+    return {
+      resolvedPath: res.resolvedPath,
+      entries: res.entries.map((e: NativeWalkEntryDto) => ({
+        observedPath: e.observedPath,
+        kind: e.kind as FileKind,
+        depth: e.depth,
+        descent: e.descent as WalkDescent,
+      })),
+      depthPruned: res.depthPruned,
+    };
   }
 
   close(): void {

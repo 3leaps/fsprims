@@ -17,7 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
-use fsprims_root::{ErrorKind, ObjectId, Profile, ReadOptions, Root};
+use fsprims_root::{ErrorKind, FileKind, ObjectId, Profile, ReadOptions, Root, WalkDescent};
 
 const PROFILES: [Profile; 2] = [Profile::Containment, Profile::NoLinks];
 const RACERS: usize = 8;
@@ -53,7 +53,8 @@ fn lower_bytes(l: &Layout, name: &str) -> Vec<u8> {
 }
 
 /// Every entry under `dir`: regular files with their bytes, directories,
-/// and links with their targets.
+/// links with their targets, and other objects (an upper layer's whiteouts)
+/// with their device numbers.
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, String>) {
         for entry in fs::read_dir(dir).unwrap() {
@@ -66,6 +67,9 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
             } else if meta.is_dir() {
                 out.insert(rel, "dir".to_owned());
                 walk(base, &path, out);
+            } else if !meta.is_file() {
+                use std::os::unix::fs::MetadataExt;
+                out.insert(rel, format!("other {:o} {}", meta.mode(), meta.rdev()));
             } else {
                 let bytes = fs::read(&path).unwrap();
                 out.insert(rel, format!("file {}", String::from_utf8_lossy(&bytes)));
@@ -104,6 +108,140 @@ fn identity(root: &Root, name: &str) -> ObjectId {
         device: meta.dev(),
         inode: meta.ino(),
     }
+}
+
+/// `walk` on overlayfs: the merged view, graded against an independent
+/// no-follow walk of the mount. Entries from every layer and from a
+/// copied-up directory appear; whited-out names and an opaque directory's
+/// hidden lower entries do not; links are reported, not descended; nothing is
+/// copied up. Runs before the create cell, which reuses the whited-out names.
+#[test]
+fn overlay_walk_cell() {
+    let Some(l) = layout() else {
+        eprintln!("overlayfs cell: not configured, skipped");
+        return;
+    };
+    let root = Root::open(&l.merged).unwrap();
+    assert_eq!(root.capabilities().filesystem, "overlayfs");
+    let upper_before = snapshot(&l.upper);
+    let lowers_before: Vec<_> = l.lowers.iter().map(|d| snapshot(d)).collect();
+
+    // Independent walk of the mount: std, no link followed, every directory
+    // descended (the fixture is shallower than the bound).
+    fn host_rows(
+        base: &Path,
+        dir: &[String],
+        depth: u32,
+        out: &mut Vec<(Vec<String>, FileKind, u32)>,
+    ) {
+        let host = dir.iter().fold(base.to_path_buf(), |p, c| p.join(c));
+        for e in fs::read_dir(&host).unwrap() {
+            let e = e.unwrap();
+            let ft = fs::symlink_metadata(e.path()).unwrap().file_type();
+            let mut path = dir.to_vec();
+            path.push(e.file_name().into_string().unwrap());
+            let kind = if ft.is_symlink() {
+                FileKind::Symlink
+            } else if ft.is_dir() {
+                FileKind::Directory
+            } else if ft.is_file() {
+                FileKind::RegularFile
+            } else {
+                FileKind::Other
+            };
+            if kind == FileKind::Directory {
+                host_rows(base, &path, depth + 1, out);
+            }
+            out.push((path, kind, depth + 1));
+        }
+    }
+    let mut expected = Vec::new();
+    host_rows(&l.merged, &["a".to_owned()], 0, &mut expected);
+    expected.sort();
+
+    let p = |s: &str| -> Vec<String> { s.split('/').map(str::to_owned).collect() };
+    for profile in PROFILES {
+        let w = root
+            .walk(profile, "a", 4096, 8)
+            .unwrap_or_else(|e| panic!("{profile}: {e}"));
+        assert_eq!(w.resolved_path, p("a"), "{profile}");
+        assert!(!w.depth_pruned, "{profile}");
+        let mut got: Vec<_> = w
+            .entries
+            .iter()
+            .map(|e| (e.observed_path.clone(), e.kind, e.depth))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got, expected,
+            "{profile}: walk differs from the merged view"
+        );
+        for e in &w.entries {
+            let want = if e.kind == FileKind::Directory {
+                WalkDescent::Descended
+            } else {
+                WalkDescent::NotApplicable
+            };
+            assert_eq!(e.descent, want, "{profile}: {:?}", e.observed_path);
+        }
+
+        let kind_of = |name: &str| {
+            w.entries
+                .iter()
+                .find(|e| e.observed_path == p(name))
+                .map(|e| e.kind)
+        };
+        for (name, kind) in [
+            ("a/upper_file", FileKind::RegularFile),
+            ("a/deep_lower", FileKind::RegularFile),
+            ("a/existing", FileKind::RegularFile),
+            ("a/dir/inner", FileKind::RegularFile),
+            ("a/opaque", FileKind::Directory),
+            ("a/walk_merged/lower_entry", FileKind::RegularFile),
+            ("a/walk_merged/upper_entry", FileKind::RegularFile),
+            ("a/walk_merged/sub/deep", FileKind::RegularFile),
+            ("a/link", FileKind::Symlink),
+            ("a/dangling", FileKind::Symlink),
+            ("a/escape_link", FileKind::Symlink),
+        ] {
+            assert_eq!(kind_of(name), Some(kind), "{profile}: {name}");
+        }
+        for name in [
+            "a/gone_c",
+            "a/gone_n",
+            "a/gone_dir_c",
+            "a/gone_dir_n",
+            "a/gone_dir_c/inner",
+            "a/opaque/old_c",
+            "a/opaque/old_n",
+            "a/walk_merged/gone",
+            "a/race_lower_0",
+        ] {
+            assert_eq!(kind_of(name), None, "{profile}: {name} must be hidden");
+        }
+
+        // Pruned at depth 1: directories reported without descent.
+        let pruned = root.walk(profile, "a", 4096, 1).unwrap();
+        assert!(pruned.depth_pruned, "{profile}");
+        assert!(pruned.entries.iter().all(|e| e.depth == 1), "{profile}");
+        let opaque = pruned
+            .entries
+            .iter()
+            .find(|e| e.observed_path == p("a/opaque"))
+            .expect("a/opaque");
+        assert_eq!(opaque.descent, WalkDescent::NotDescendedDepthLimit);
+
+        // The bound counts merged entries.
+        let over = root.walk(profile, "a", expected.len() - 1, 8).unwrap_err();
+        assert_eq!(over.kind(), ErrorKind::BoundExceeded, "{profile}: {over}");
+        assert!(over.observed_path().is_none(), "{profile}");
+    }
+
+    assert_eq!(snapshot(&l.upper), upper_before, "walk must not copy up");
+    for (dir, before) in l.lowers.iter().zip(&lowers_before) {
+        assert_eq!(&snapshot(dir), before, "walk must not change a lower layer");
+    }
+    println!("overlayfs cell: walk passed");
 }
 
 /// Exclusive create on overlayfs: existing entries from any layer, whiteouts,

@@ -29,6 +29,18 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `create_exclusive` is refused on squashfs, EROFS and virtiofs. virtiofs is
   identified on Linux by the mountinfo type of the handle's mount. Errors
   carry the detected type (`Error::filesystem`, `FsprimsError.filesystem`).
+- `walk` in Rust (`Root::walk`, `Root::walk_with`) and TypeScript
+  (`Root.walk`): bounded enumeration of the tree below a resolved directory
+  under either profile. Each directory is opened from its parent's held
+  handle without following links; links and reparse points are reported and
+  never descended; `max_entries` counts every entry and `max_depth` stops
+  descent, reporting `depth_pruned`. A failure refuses the whole walk. Each
+  descended directory's filesystem type must allow `walk`; it is refused on
+  virtiofs. The vendored `walk` cases are graded in both trees, and the
+  overlayfs and virtiofs cells cover it. Go does not offer `walk` yet.
+- Errors carry the observed path where the contract allows one
+  (`Error::observed_path`, `FsprimsError.observedPath`): for `invalid_name`,
+  `wrong_type`, `policy_denied`, `io_error` and `not_found` met during `walk`.
 
 ### Changed
 
@@ -38,9 +50,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   same case, and opening or creating no longer requires an identity.
 - Capability reports list no cell for an operation the root's filesystem type
   refuses.
+- The conformance claim records per-tree unoffered operations: the Go tree
+  lists `walk`, and its cases carry `"go": "not_claimed"`.
 - Pin `crucible v0.2.19` `filesystem-access/v0` (schema tree `ef2a9493`, 109
-  cases). The pin adds the `walk` and `write_atomic_exclusive` operations; the
-  claim grades their cases `not_claimed` until fsprims offers them. The 62
+  cases). The pin adds the `walk` and `write_atomic_exclusive` operations;
+  `walk` is graded as above, and `write_atomic_exclusive` cases are graded
+  `not_claimed` until fsprims offers it. The 62
   cases of the previous pin are unchanged.
 
 ### Fixed

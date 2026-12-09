@@ -76,6 +76,7 @@ function outcomeFromError(err) {
   if (err instanceof FsprimsError) {
     const out = { outcome: "refused", category: err.category };
     if (err.reason) out.reason = err.reason;
+    if (err.observedPath) out.observed_path = err.observedPath;
     return out;
   }
   throw err;
@@ -244,6 +245,9 @@ function evaluateLogicalCase(c, tree) {
 
     const resolved = walk(components);
     const node = tree.get(resolved);
+    if (op === "walk") {
+      return evaluateLogicalWalk(c, tree, resolved, Boolean(caps.no_xdev));
+    }
     if (op === "read_dir") {
       if (!isDirKind(node.kind)) {
         throw new FsprimsError("wrong_type", undefined, "not a directory");
@@ -279,6 +283,87 @@ function evaluateLogicalCase(c, tree) {
   } catch (e) {
     return outcomeFromError(e);
   }
+}
+
+/**
+ * The contract's walk over the recipe tree from the resolved start directory:
+ * children of a directory are observed, a directory below max_depth is
+ * descended (its name must be admissible), one at max_depth is pruned, and
+ * nothing else is opened. replace_on_descent swaps a node between its
+ * observation and its descent.
+ */
+function evaluateLogicalWalk(c, tree, resolved, noXdev) {
+  const refuse = (category, reason, observed) =>
+    new FsprimsError(category, reason, "walk refusal", undefined, observed);
+  if (!isDirKind(tree.get(resolved).kind)) {
+    throw new FsprimsError("wrong_type", undefined, "not a directory");
+  }
+  const replaced = new Map(
+    ((c.runtime && c.runtime.replace_on_descent) || []).map((n) => [n.path, n.kind]),
+  );
+  const split = (p) => (p === "" ? [] : p.split("/"));
+  const keys = [...tree.keys()].sort();
+  const entries = [];
+  let depthPruned = false;
+  const work = [[resolved, 0]];
+  while (work.length > 0) {
+    const [dir, depth] = work.pop();
+    if (depth > 0) {
+      const now = replaced.get(dir);
+      if (now === "symlink") throw refuse("policy_denied", "link_refused", split(dir));
+      if (now === "fifo") throw refuse("policy_denied", "special_file", split(dir));
+      if (now === "regular_file") throw refuse("wrong_type", undefined, split(dir));
+      if (noXdev && tree.get(dir).kind === "mount_boundary") {
+        throw refuse("policy_denied", "cross_device", split(dir));
+      }
+    }
+    for (const k of keys) {
+      const v = tree.get(k);
+      if (!k || parentPath(k) !== dir || v.outside_root) continue;
+      const entryName = k.slice(k.lastIndexOf("/") + 1);
+      try {
+        validateObservedEntryName(entryName);
+      } catch {
+        throw refuse("invalid_name", undefined, split(dir));
+      }
+      if (entries.length >= c.max_entries) {
+        throw new FsprimsError("bound_exceeded", undefined, "entry bound");
+      }
+      let kind = v.kind;
+      if (kind === "mount_boundary") kind = "directory";
+      if (kind === "fifo") kind = "other";
+      const childDepth = depth + 1;
+      let descent;
+      if (kind !== "directory") {
+        descent = "not_applicable";
+      } else if (childDepth < c.max_depth) {
+        try {
+          admittedComponents(entryName, "no-links/v0", false);
+        } catch {
+          throw refuse("invalid_name", undefined, split(k));
+        }
+        work.push([k, childDepth]);
+        descent = "descended";
+      } else {
+        depthPruned = true;
+        descent = "not_descended_depth_limit";
+      }
+      entries.push({ observed_path: split(k), kind, depth: childDepth, descent });
+    }
+  }
+  return {
+    outcome: "accepted",
+    resolved_path: resolved,
+    walk_entries: entries,
+    depth_pruned: depthPruned,
+  };
+}
+
+/** Walk entries compare as a multiset of (observed_path, kind, depth, descent). */
+function sortedWalkRows(entries) {
+  return [...(entries || [])]
+    .map((e) => JSON.stringify([e.observed_path, e.kind, e.depth, e.descent]))
+    .sort();
 }
 
 /**
@@ -336,6 +421,20 @@ function compareOutcome(g, exp, actual, logical) {
   if (exp.reason !== undefined && actual.reason !== exp.reason) {
     g.fail("reason", `${actual.reason}, want ${exp.reason}`);
   }
+  // A refused walk names its observation where the contract states one
+  // (fsprims always attaches it), and never on the categories that must omit it.
+  if (exp.observed_path !== undefined && !deepEqual(actual.observed_path, exp.observed_path)) {
+    g.fail(
+      "observed_path",
+      `${JSON.stringify(actual.observed_path)}, want ${JSON.stringify(exp.observed_path)}`,
+    );
+  }
+  if (
+    (actual.category === "bound_exceeded" || actual.category === "unsupported_capability") &&
+    actual.observed_path !== undefined
+  ) {
+    g.fail("observed_path", `${actual.category} carries observed_path ${actual.observed_path}`);
+  }
   if (logical && exp.resolved_path !== undefined && actual.resolved_path !== exp.resolved_path) {
     g.fail("resolved_path", `${actual.resolved_path}, want ${exp.resolved_path}`);
   }
@@ -348,7 +447,23 @@ function compareOutcome(g, exp, actual, logical) {
   if (exp.mutation !== undefined && actual.mutation !== exp.mutation) {
     g.fail("mutation", `${actual.mutation}, want ${exp.mutation}`);
   }
-  if (
+  const walkShape =
+    actual.walk_entries !== undefined ||
+    (exp.entries || []).some((e) => e.observed_path !== undefined);
+  if (walkShape) {
+    if (
+      exp.entries !== undefined &&
+      !deepEqual(sortedWalkRows(actual.walk_entries), sortedWalkRows(exp.entries))
+    ) {
+      g.fail(
+        "entries",
+        `${JSON.stringify(actual.walk_entries)}, want ${JSON.stringify(exp.entries)} (any order)`,
+      );
+    }
+    if (exp.depth_pruned !== undefined && actual.depth_pruned !== exp.depth_pruned) {
+      g.fail("depth_pruned", `${actual.depth_pruned}, want ${exp.depth_pruned}`);
+    }
+  } else if (
     exp.entries !== undefined &&
     (actual.entries === undefined ||
       !deepEqual(sortedEntries(actual.entries), sortedEntries(exp.entries)))
@@ -370,6 +485,8 @@ const SKIP_UNMAPPED_REF =
   "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form";
 const SKIP_FIFO_WINDOWS = "Windows has no FIFOs";
 const SKIP_NUL_LINK_TARGET = "a symbolic link target cannot contain NUL";
+const SKIP_WALK_REPLACE =
+  "replacing a directory between its observation and its descent needs a hook inside walk; the Rust unit test walk_descent_into_replaced_directory_is_refused covers it";
 
 function rootBinding(c) {
   const rootRef = c.access_request && c.access_request.root_ref;
@@ -383,6 +500,7 @@ function rootBinding(c) {
  */
 function nativeSkipReason(c) {
   if (c.runtime && c.runtime.fault_after_create) return SKIP_FAULT_INJECTION;
+  if (c.runtime && c.runtime.replace_on_descent) return SKIP_WALK_REPLACE;
   if (c.operation === "open_root" && !rootBinding(c)) return SKIP_UNMAPPED_REF;
   for (const n of c.recipe) {
     if (n.kind === "fifo" && process.platform === "win32") return SKIP_FIFO_WINDOWS;
@@ -397,6 +515,7 @@ const CLAIM_SKIPS_UNIX = {
   "as_vendored/root-unmapped-reference": SKIP_UNMAPPED_REF,
   "as_vendored/root-unmapped-no-xdev": SKIP_UNMAPPED_REF,
   "as_vendored/root-unmapped-concurrent": SKIP_UNMAPPED_REF,
+  "as_vendored/walk-dir-replaced-by-link": SKIP_WALK_REPLACE,
 };
 
 /** Exact per-OS sets of claimed vendored jobs not executed natively, with reasons. */
@@ -413,6 +532,8 @@ const EXPECTED_CLAIM_SKIPS = {
     "as_vendored/fifo-leaf-containment": SKIP_FIFO_WINDOWS,
     "as_vendored/fifo-component": SKIP_FIFO_WINDOWS,
     "as_vendored/read-dir-observes-fifo": SKIP_FIFO_WINDOWS,
+    "as_vendored/walk-dir-replaced-by-link": SKIP_WALK_REPLACE,
+    "as_vendored/walk-observes-fifo": SKIP_FIFO_WINDOWS,
   },
 };
 
@@ -651,7 +772,34 @@ const FSPRIMS = {
   readDir(root, _rootDir, profile, name, opts) {
     return root.readDir(profile, name, opts);
   },
+  walk(root, _rootDir, profile, name, opts) {
+    return root.walk(profile, name, opts);
+  },
 };
+
+/** An independent no-follow walk of the materialized tree, using node:fs only. */
+function hostWalk(rootDir, start, maxDepth) {
+  const rows = [];
+  const work = [[start, 0]];
+  while (work.length > 0) {
+    const [dir, depth] = work.pop();
+    const host = path.join(rootDir, ...dir);
+    for (const name of fs.readdirSync(host)) {
+      const kind = entryKind(fs.lstatSync(path.join(host, name)));
+      const p = [...dir, name];
+      const d = depth + 1;
+      let descent = "not_applicable";
+      if (kind === "directory" && d < maxDepth) {
+        work.push([p, d]);
+        descent = "descended";
+      } else if (kind === "directory") {
+        descent = "not_descended_depth_limit";
+      }
+      rows.push({ observed_path: p, kind, depth: d, descent });
+    }
+  }
+  return rows;
+}
 
 /** Host path of the accepted expectation's resolved_path under base; undefined for a refusal. */
 function expectedHostPath(g, base, exp) {
@@ -936,6 +1084,36 @@ function gradePathOp(g, c, work, adapter) {
         }
         return { outcome: "accepted", entries };
       });
+    } else if (c.operation === "walk") {
+      actual = tryOp(() => {
+        const res = adapter.walk(root, rootDir, c.profile, c.name, {
+          maxEntries: c.max_entries,
+          maxDepth: c.max_depth,
+          maxSymlinkHops: c.max_symlink_hops,
+          capabilities: caps,
+        });
+        const rows = res.entries.map((e) => ({
+          observed_path: e.observedPath,
+          kind: e.kind,
+          depth: e.depth,
+          descent: e.descent,
+        }));
+        if (exp.outcome === "accepted") {
+          const want = exp.resolved_path === "" ? [] : exp.resolved_path.split("/");
+          if (!deepEqual(res.resolvedPath, want)) {
+            g.fail("resolved_path", `${JSON.stringify(res.resolvedPath)}, want ${JSON.stringify(want)}`);
+          } else {
+            const host = hostWalk(rootDir, res.resolvedPath, c.max_depth);
+            if (!deepEqual(sortedWalkRows(rows), sortedWalkRows(host))) {
+              g.fail(
+                "resolved_path",
+                `walked ${JSON.stringify(rows)}, but the tree holds ${JSON.stringify(host)}`,
+              );
+            }
+          }
+        }
+        return { outcome: "accepted", walk_entries: rows, depth_pruned: res.depthPruned };
+      });
     } else {
       throw new Error(`${c.id}: unsupported path operation ${c.operation}`);
     }
@@ -958,7 +1136,7 @@ function gradePathOp(g, c, work, adapter) {
  * Operations this release does not offer (claims.json operations): their
  * vendored cases are graded not_claimed and neither modelled nor run.
  */
-const UNCLAIMED_OPS = new Set(["walk", "write_atomic_exclusive"]);
+const UNCLAIMED_OPS = new Set(["write_atomic_exclusive"]);
 
 function claimedVendoredJobs(corpus, claims) {
   const grades = new Map();
@@ -1084,6 +1262,41 @@ const BROKEN = {
     readDir: (root, rootDir, profile, name, opts) =>
       FSPRIMS.readDir(root, rootDir, profile, lexicalClean(name), opts),
   },
+  // Resolves the start with fsprims, then walks the host tree itself,
+  // following links (as a naive recursive walk does).
+  follow_links_walk: {
+    walk(root, rootDir, profile, name, opts) {
+      const start = FSPRIMS.walk(root, rootDir, profile, name, opts).resolvedPath;
+      const entries = [];
+      let depthPruned = false;
+      const work = [[start, 0]];
+      while (work.length > 0) {
+        const [dir, depth] = work.pop();
+        const host = path.join(rootDir, ...dir);
+        for (const n of fs.readdirSync(host)) {
+          let kind;
+          try {
+            const st = fs.statSync(path.join(host, n));
+            kind = st.isDirectory() ? "directory" : st.isFile() ? "regular_file" : "other";
+          } catch {
+            kind = "symlink";
+          }
+          const p = [...dir, n];
+          const d = depth + 1;
+          let descent = "not_applicable";
+          if (kind === "directory" && d < opts.maxDepth) {
+            work.push([p, d]);
+            descent = "descended";
+          } else if (kind === "directory") {
+            depthPruned = true;
+            descent = "not_descended_depth_limit";
+          }
+          entries.push({ observedPath: p, kind, depth: d, descent });
+        }
+      }
+      return { resolvedPath: start, entries, depthPruned };
+    },
+  },
 };
 
 // Rewrites an existing regular-file leaf (truncating it, or overwriting it
@@ -1112,6 +1325,7 @@ for (const [label, truncate] of [
 }
 
 const NEGATIVE_CONTROLS = [
+  ["follow_links_walk", "as_vendored/walk-observes-link-loop", "entries"],
   ["prefix_only", "as_vendored/containment-escape-reentry", "outcome"],
   ["check_then_open", "as_vendored/nolinks-intermediate-link", "outcome"],
   ["child_root_delegate", "as_vendored/containment-sibling-link", "outcome"],
@@ -1309,6 +1523,10 @@ function main() {
       for (const profile of ["containment/v0", "no-links/v0"]) {
         expectRefused(() => root.openRead(profile, "anything"), "openRead");
         expectRefused(() => root.readDir(profile, "anything"), "readDir");
+        expectRefused(
+          () => root.walk(profile, "anything", { maxEntries: 1, maxDepth: 1 }),
+          "walk",
+        );
         expectRefused(() => root.createExclusive(profile, "fsprims-never"), "createExclusive");
       }
       expectRefused(() => root.stat(), "stat");
@@ -1319,6 +1537,11 @@ function main() {
     const top = Root.open("/");
     try {
       expectRefused(() => top.openRead("containment/v0", through), "traversed mount");
+      const throughDir = through.slice(0, through.lastIndexOf("/"));
+      expectRefused(
+        () => top.walk("containment/v0", throughDir, { maxEntries: 1, maxDepth: 1 }),
+        "walk start on a traversed mount",
+      );
     } finally {
       top.close();
     }

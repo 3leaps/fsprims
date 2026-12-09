@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fsprims_root::{
     admitted_components, same_object_with, validate_observed_entry_name, AdversaryLevel,
     CreateOptions, Error, ErrorKind, HeldFile, ObjectId, PolicyReason, Profile, ReadDirOptions,
-    ReadOptions, RequestCapabilities, Root, RootOptions, DEFAULT_MAX_SYMLINK_HOPS,
+    ReadOptions, RequestCapabilities, Root, RootOptions, WalkOptions, DEFAULT_MAX_SYMLINK_HOPS,
     MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
 };
 
@@ -276,7 +276,14 @@ struct EvalOutcome {
     /// Identity returned by a native `stat`.
     native_identity: Option<ObjectId>,
     same_object: Option<bool>,
+    /// `walk` entries: (observed_path, kind, depth, descent).
+    walk_entries: Option<Vec<WalkRow>>,
+    depth_pruned: Option<bool>,
+    /// A refused walk's observed in-root path.
+    observed_path: Option<Vec<String>>,
 }
+
+type WalkRow = (Vec<String>, String, u32, String);
 
 impl EvalOutcome {
     fn from_error(err: &Error) -> Self {
@@ -284,6 +291,7 @@ impl EvalOutcome {
             outcome: "refused".to_owned(),
             category: Some(err.kind().category_id().to_owned()),
             reason: err.reason().map(|r| r.reason_id().to_owned()),
+            observed_path: err.observed_path().map(<[String]>::to_vec),
             ..Self::default()
         }
     }
@@ -653,6 +661,9 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
         Err(e) => return EvalOutcome::from_error(&e),
     };
     let node = &tree[&resolved];
+    if op == "walk" {
+        return evaluate_logical_walk(case, tree, &resolved, caps.no_xdev);
+    }
     if op == "read_dir" {
         if !is_dir_kind(&node.kind) {
             return EvalOutcome::from_error(&Error::new(ErrorKind::WrongType, "not a directory"));
@@ -712,6 +723,108 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
     }
 }
 
+/// The contract's `walk` over the recipe tree from the resolved start
+/// directory: children of a directory are observed, a directory below
+/// `max_depth` is descended (its name must be admissible), one at
+/// `max_depth` is pruned, and nothing else is opened. `replace_on_descent`
+/// swaps a node between its observation and its descent.
+fn evaluate_logical_walk(
+    case: &JsonVal,
+    tree: &BTreeMap<String, RecipeNode>,
+    resolved: &str,
+    no_xdev: bool,
+) -> EvalOutcome {
+    if !is_dir_kind(&tree[resolved].kind) {
+        return EvalOutcome::from_error(&Error::new(ErrorKind::WrongType, "not a directory"));
+    }
+    let max_entries = case.get("max_entries").and_then(JsonVal::as_u64).unwrap() as usize;
+    let max_depth = case.get("max_depth").and_then(JsonVal::as_u64).unwrap() as u32;
+    let replaced: BTreeMap<String, String> = case
+        .get("runtime")
+        .and_then(|r| r.get("replace_on_descent"))
+        .and_then(JsonVal::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .map(|n| {
+            (
+                str_field(n, "path").to_owned(),
+                str_field(n, "kind").to_owned(),
+            )
+        })
+        .collect();
+    let split = |p: &str| -> Vec<String> {
+        if p.is_empty() {
+            Vec::new()
+        } else {
+            p.split('/').map(str::to_owned).collect()
+        }
+    };
+    let mut entries: Vec<WalkRow> = Vec::new();
+    let mut depth_pruned = false;
+    let mut work: Vec<(String, u32)> = vec![(resolved.to_owned(), 0)];
+    while let Some((dir, depth)) = work.pop() {
+        if depth > 0 {
+            // Descent: whatever the node is now decides the refusal.
+            let refusal = match replaced.get(&dir).map(String::as_str) {
+                Some("symlink") => Some(Error::policy_denied(PolicyReason::LinkRefused, "link")),
+                Some("fifo") => Some(Error::policy_denied(PolicyReason::SpecialFile, "fifo")),
+                Some("regular_file") => Some(Error::new(ErrorKind::WrongType, "not a directory")),
+                _ if no_xdev && tree[&dir].kind == "mount_boundary" => Some(Error::policy_denied(
+                    PolicyReason::CrossDevice,
+                    "mount boundary",
+                )),
+                _ => None,
+            };
+            if let Some(e) = refusal {
+                return EvalOutcome::from_error(&e.with_observed_path(split(&dir)));
+            }
+        }
+        for (k, v) in tree.iter() {
+            if k.is_empty() || parent_path(k) != dir || v.outside_root {
+                continue;
+            }
+            let entry_name = k.rsplit('/').next().unwrap();
+            if let Err(e) = validate_observed_entry_name(entry_name) {
+                return EvalOutcome::from_error(&e.with_observed_path(split(&dir)));
+            }
+            if entries.len() >= max_entries {
+                return EvalOutcome::from_error(&Error::new(
+                    ErrorKind::BoundExceeded,
+                    "entry bound exceeded",
+                ));
+            }
+            let kind = match v.kind.as_str() {
+                "mount_boundary" => "directory",
+                "fifo" => "other",
+                other => other,
+            };
+            let child_depth = depth + 1;
+            let descent = if kind != "directory" {
+                "not_applicable"
+            } else if child_depth < max_depth {
+                if admitted_components(entry_name, Profile::NoLinks, false).is_err() {
+                    return EvalOutcome::from_error(
+                        &Error::new(ErrorKind::InvalidName, "inadmissible directory name")
+                            .with_observed_path(split(k)),
+                    );
+                }
+                work.push((k.clone(), child_depth));
+                "descended"
+            } else {
+                depth_pruned = true;
+                "not_descended_depth_limit"
+            };
+            entries.push((split(k), kind.to_owned(), child_depth, descent.to_owned()));
+        }
+    }
+    EvalOutcome {
+        resolved_path: Some(resolved.to_owned()),
+        walk_entries: Some(entries),
+        depth_pruned: Some(depth_pruned),
+        ..EvalOutcome::accepted()
+    }
+}
+
 /// Every failed check for one job. A check names the grader stage that caught
 /// the failure (`outcome`, `category`, `reason`, `byte_length`, `mutation`,
 /// `entries`, `identity`, `same_object`, `resolved_path`, `preserves_nodes`,
@@ -760,6 +873,48 @@ fn sorted_entries(entries: &[(String, String)]) -> Vec<(String, String)> {
     out
 }
 
+fn observed_path_of(v: &JsonVal) -> Vec<String> {
+    v.as_arr()
+        .expect("observed_path array")
+        .iter()
+        .map(|c| c.as_str().expect("observed name").to_owned())
+        .collect()
+}
+
+/// `walk` entries compare as a multiset of `(observed_path, kind, depth,
+/// descent)`: order is unspecified, duplicates are not hidden.
+fn compare_walk(g: &mut Grade, exp: &JsonVal, actual: &EvalOutcome) {
+    if let Some(exp_entries) = exp.get("entries").and_then(JsonVal::as_arr) {
+        let mut want: Vec<WalkRow> = exp_entries
+            .iter()
+            .map(|e| {
+                (
+                    observed_path_of(e.get("observed_path").expect("walk entry observed_path")),
+                    str_field(e, "kind").to_owned(),
+                    e.get("depth").and_then(JsonVal::as_u64).expect("depth") as u32,
+                    str_field(e, "descent").to_owned(),
+                )
+            })
+            .collect();
+        want.sort();
+        let mut got = actual.walk_entries.clone();
+        if let Some(v) = got.as_mut() {
+            v.sort();
+        }
+        if got.as_ref() != Some(&want) {
+            g.fail("entries", format!("{got:?}, want {want:?} (any order)"));
+        }
+    }
+    if let Some(p) = exp.get("depth_pruned").and_then(JsonVal::as_bool) {
+        if actual.depth_pruned != Some(p) {
+            g.fail(
+                "depth_pruned",
+                format!("{:?}, want {p}", actual.depth_pruned),
+            );
+        }
+    }
+}
+
 /// Check `actual` against `exp`. The logical model also compares
 /// `resolved_path` and the symbolic identity literally; the native grader
 /// checks both against the materialized tree instead.
@@ -788,6 +943,31 @@ fn compare_outcome(g: &mut Grade, exp: &JsonVal, actual: &EvalOutcome, logical: 
         if actual.reason.as_deref() != Some(reason) {
             g.fail("reason", format!("{:?}, want {reason}", actual.reason));
         }
+    }
+    // A refused walk names its observation where the contract states one
+    // (fsprims always attaches it), and never on the categories that must
+    // omit it.
+    if let Some(want) = exp.get("observed_path") {
+        let want = observed_path_of(want);
+        if actual.observed_path.as_ref() != Some(&want) {
+            g.fail(
+                "observed_path",
+                format!("{:?}, want {want:?}", actual.observed_path),
+            );
+        }
+    }
+    if matches!(
+        actual.category.as_deref(),
+        Some("bound_exceeded" | "unsupported_capability")
+    ) && actual.observed_path.is_some()
+    {
+        g.fail(
+            "observed_path",
+            format!(
+                "{:?} carries observed_path {:?}",
+                actual.category, actual.observed_path
+            ),
+        );
     }
     if logical {
         if let Some(rp) = exp.get("resolved_path").and_then(JsonVal::as_str) {
@@ -820,7 +1000,14 @@ fn compare_outcome(g: &mut Grade, exp: &JsonVal, actual: &EvalOutcome, logical: 
             g.fail("mutation", format!("{:?}, want {m}", actual.mutation));
         }
     }
-    if let Some(exp_entries) = exp.get("entries").and_then(JsonVal::as_arr) {
+    let walk_shape = exp
+        .get("entries")
+        .and_then(JsonVal::as_arr)
+        .is_some_and(|e| e.iter().any(|x| x.get("observed_path").is_some()))
+        || actual.walk_entries.is_some();
+    if walk_shape {
+        compare_walk(g, exp, actual);
+    } else if let Some(exp_entries) = exp.get("entries").and_then(JsonVal::as_arr) {
         let want: Vec<(String, String)> = exp_entries
             .iter()
             .map(|e| {
@@ -851,7 +1038,7 @@ fn compare_outcome(g: &mut Grade, exp: &JsonVal, actual: &EvalOutcome, logical: 
 /// Operations this release does not offer (`conformance/claims.json`
 /// `operations`): their vendored cases are graded `not_claimed` and neither
 /// modelled nor run.
-const UNCLAIMED_OPS: [&str; 2] = ["walk", "write_atomic_exclusive"];
+const UNCLAIMED_OPS: [&str; 1] = ["write_atomic_exclusive"];
 
 fn load_corpus() -> Vec<JsonVal> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -948,6 +1135,7 @@ const SKIP_FAULT_INJECTION: &str =
 const SKIP_UNMAPPED_REF: &str = "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form";
 const SKIP_FIFO_WINDOWS: &str = "Windows has no FIFOs";
 const SKIP_NUL_LINK_TARGET: &str = "a symbolic link target cannot contain NUL";
+const SKIP_WALK_REPLACE: &str = "replacing a directory between its observation and its descent needs a hook inside walk; the unit test walk_descent_into_replaced_directory_is_refused covers it";
 const SKIP_CLOSED_HANDLE: &str = "a HeldFile closes only when dropped or consumed, so a closed handle cannot be passed to same_object or stat";
 
 fn root_binding(case: &JsonVal) -> Option<&JsonVal> {
@@ -983,6 +1171,13 @@ fn native_skip_reason(case: &JsonVal) -> Option<&'static str> {
         .unwrap_or(false)
     {
         return Some(SKIP_FAULT_INJECTION);
+    }
+    if case
+        .get("runtime")
+        .and_then(|r| r.get("replace_on_descent"))
+        .is_some()
+    {
+        return Some(SKIP_WALK_REPLACE);
     }
     let op = str_field(case, "operation");
     if op == "open_root" && root_binding(case).is_none() {
@@ -1024,6 +1219,7 @@ fn expected_claim_skips() -> BTreeMap<String, &'static str> {
             "as_vendored/same-object-reopened-refused",
             SKIP_CLOSED_HANDLE,
         ),
+        ("as_vendored/walk-dir-replaced-by-link", SKIP_WALK_REPLACE),
     ];
     let windows: &[(&str, &str)] = &[
         ("as_vendored/malformed-link-target", SKIP_NUL_LINK_TARGET),
@@ -1039,6 +1235,8 @@ fn expected_claim_skips() -> BTreeMap<String, &'static str> {
         ("as_vendored/fifo-leaf-containment", SKIP_FIFO_WINDOWS),
         ("as_vendored/fifo-component", SKIP_FIFO_WINDOWS),
         ("as_vendored/read-dir-observes-fifo", SKIP_FIFO_WINDOWS),
+        ("as_vendored/walk-dir-replaced-by-link", SKIP_WALK_REPLACE),
+        ("as_vendored/walk-observes-fifo", SKIP_FIFO_WINDOWS),
     ];
     let set = match std::env::consts::OS {
         "macos" | "linux" => unix,
@@ -1360,6 +1558,61 @@ trait PathAdapter {
                 .collect()
         })
     }
+
+    /// (resolved start path, entries, depth_pruned).
+    fn walk(
+        &self,
+        root: &Root,
+        _root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &WalkOptions,
+    ) -> fsprims_root::Result<(Vec<String>, Vec<WalkRow>, bool)> {
+        root.walk_with(prof, name, opts).map(|w| {
+            let rows = w
+                .entries
+                .into_iter()
+                .map(|e| {
+                    (
+                        e.observed_path,
+                        e.kind.id().to_owned(),
+                        e.depth,
+                        e.descent.id().to_owned(),
+                    )
+                })
+                .collect();
+            (w.resolved_path, rows, w.depth_pruned)
+        })
+    }
+}
+
+/// An independent no-follow walk of the materialized tree from `start`,
+/// using std only: what a faithful walk must report there.
+fn host_walk(root_dir: &Path, start: &[String], max_depth: u32) -> Vec<WalkRow> {
+    let mut rows = Vec::new();
+    let mut work: Vec<(Vec<String>, u32)> = vec![(start.to_vec(), 0)];
+    while let Some((dir, depth)) = work.pop() {
+        let host = dir.iter().fold(root_dir.to_path_buf(), |p, c| p.join(c));
+        for e in fs::read_dir(&host).unwrap() {
+            let e = e.unwrap();
+            let ft = fs::symlink_metadata(e.path()).unwrap().file_type();
+            let mut path = dir.clone();
+            path.push(e.file_name().to_str().unwrap().to_owned());
+            let kind = entry_kind(ft);
+            let d = depth + 1;
+            let descent = if kind != "directory" {
+                "not_applicable"
+            } else if d < max_depth {
+                work.push((path.clone(), d));
+                "descended"
+            } else {
+                "not_descended_depth_limit"
+            };
+            rows.push((path, kind.to_owned(), d, descent.to_owned()));
+        }
+    }
+    rows.sort();
+    rows
 }
 
 /// fsprims itself.
@@ -1759,6 +2012,46 @@ fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathA
                 Err(e) => EvalOutcome::from_error(&e),
             }
         }
+        "walk" => {
+            let opts = WalkOptions {
+                max_entries: case.get("max_entries").and_then(JsonVal::as_u64).unwrap() as usize,
+                max_depth: case.get("max_depth").and_then(JsonVal::as_u64).unwrap() as u32,
+                max_symlink_hops: max_hops,
+                capabilities: caps,
+            };
+            match adapter.walk(&root, &root_dir, prof, name, &opts) {
+                Ok((resolved, rows, pruned)) => {
+                    let want_start = str_field(exp, "resolved_path");
+                    let want_start: Vec<String> = if want_start.is_empty() {
+                        Vec::new()
+                    } else {
+                        want_start.split('/').map(str::to_owned).collect()
+                    };
+                    if resolved != want_start {
+                        g.fail(
+                            "resolved_path",
+                            format!("{resolved:?}, want {want_start:?}"),
+                        );
+                    } else {
+                        let mut got = rows.clone();
+                        got.sort();
+                        let host = host_walk(&root_dir, &resolved, opts.max_depth);
+                        if got != host {
+                            g.fail(
+                                "resolved_path",
+                                format!("walked {got:?}, but the tree holds {host:?}"),
+                            );
+                        }
+                    }
+                    EvalOutcome {
+                        walk_entries: Some(rows),
+                        depth_pruned: Some(pruned),
+                        ..EvalOutcome::accepted()
+                    }
+                }
+                Err(e) => EvalOutcome::from_error(&e),
+            }
+        }
         other => panic!("unexpected op {other}"),
     };
     drop(root);
@@ -2115,13 +2408,64 @@ impl PathAdapter for ClobberExisting {
     }
 }
 
+/// Resolves the start with fsprims, then walks the host tree itself,
+/// following links (as a naive recursive walk does).
+struct FollowLinksWalk;
+impl PathAdapter for FollowLinksWalk {
+    fn walk(
+        &self,
+        root: &Root,
+        root_dir: &Path,
+        prof: Profile,
+        name: &str,
+        opts: &WalkOptions,
+    ) -> fsprims_root::Result<(Vec<String>, Vec<WalkRow>, bool)> {
+        let (start, _, _) = Fsprims.walk(root, root_dir, prof, name, opts)?;
+        let mut rows = Vec::new();
+        let mut pruned = false;
+        let mut work: Vec<(Vec<String>, u32)> = vec![(start.clone(), 0)];
+        while let Some((dir, depth)) = work.pop() {
+            let host = dir.iter().fold(root_dir.to_path_buf(), |p, c| p.join(c));
+            for e in fs::read_dir(&host).unwrap() {
+                let e = e.unwrap();
+                let mut path = dir.clone();
+                path.push(e.file_name().to_str().unwrap().to_owned());
+                let kind = match fs::metadata(e.path()) {
+                    Ok(m) if m.is_dir() => "directory",
+                    Ok(m) if m.is_file() => "regular_file",
+                    Ok(_) => "other",
+                    Err(_) => "symlink",
+                };
+                let d = depth + 1;
+                let descent = if kind != "directory" {
+                    "not_applicable"
+                } else if d < opts.max_depth {
+                    work.push((path.clone(), d));
+                    "descended"
+                } else {
+                    pruned = true;
+                    "not_descended_depth_limit"
+                };
+                rows.push((path, kind.to_owned(), d, descent.to_owned()));
+            }
+        }
+        Ok((start, rows, pruned))
+    }
+}
+
 /// Each broken adapter goes through the same grader as fsprims on a job it
 /// gets wrong; the grader must fail it at the named check while fsprims passes.
 #[test]
 fn negative_control_broken_adapters() {
     require_identity_temp_dir();
     let all_jobs: BTreeMap<String, JsonVal> = claimed_vendored_jobs().into_iter().collect();
-    let controls: [(&str, &str, &dyn PathAdapter, &str); 8] = [
+    let controls: [(&str, &str, &dyn PathAdapter, &str); 9] = [
+        (
+            "follow_links_walk",
+            "as_vendored/walk-observes-link-loop",
+            &FollowLinksWalk,
+            "entries",
+        ),
         (
             "prefix_only",
             "as_vendored/containment-escape-reentry",

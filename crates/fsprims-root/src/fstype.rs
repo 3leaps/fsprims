@@ -24,6 +24,9 @@ pub(crate) enum Guarantee {
     Create,
     /// Object identity: `stat`, `same_object`, expected-identity `open_root`.
     Identity,
+    /// `walk`: enumerating and descending a tree on this filesystem. Graded
+    /// separately from `read_dir` (a listing cell never implies `walk`).
+    Walk,
 }
 
 impl Guarantee {
@@ -32,6 +35,7 @@ impl Guarantee {
             Self::Resolve => "resolution and reading are not supported on this filesystem type",
             Self::Create => "create_exclusive is not supported on this filesystem type",
             Self::Identity => "object identity is not supported on this filesystem type",
+            Self::Walk => "walk is not supported on this filesystem type",
         }
     }
 }
@@ -42,34 +46,41 @@ struct Allows {
     resolve: bool,
     create: bool,
     identity: bool,
+    walk: bool,
 }
 
 const ALL: Allows = Allows {
     resolve: true,
     create: true,
     identity: true,
+    walk: true,
 };
 const NO_IDENTITY: Allows = Allows {
     resolve: true,
     create: true,
     identity: false,
+    walk: true,
 };
 #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 const READ_ONLY_MEDIA: Allows = Allows {
     resolve: true,
     create: false,
     identity: true,
+    walk: true,
 };
 #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+/// virtiofs: contained reads and listings only; `walk` waits for its own cell.
 const READ_ONLY: Allows = Allows {
     resolve: true,
     create: false,
     identity: false,
+    walk: false,
 };
 const NONE: Allows = Allows {
     resolve: false,
     create: false,
     identity: false,
+    walk: false,
 };
 
 /// A detected filesystem type and the guarantees it allows.
@@ -93,6 +104,7 @@ impl FsType {
         match guarantee {
             Guarantee::Resolve => self.allows.resolve,
             Guarantee::Create => self.allows.create,
+            Guarantee::Walk => self.allows.walk,
             Guarantee::Identity => self.allows.identity,
         }
     }
@@ -290,14 +302,16 @@ mod tests {
         let none = || -> Option<String> { panic!("mountinfo read for a non-FUSE type") };
         let t = FsType::from_linux_magic(0xef53, none);
         assert!(t.allows(Guarantee::Resolve) && t.allows(Guarantee::Create));
-        assert!(t.allows(Guarantee::Identity));
+        assert!(t.allows(Guarantee::Identity) && t.allows(Guarantee::Walk));
         let o = FsType::from_linux_magic(0x794c_7630, none);
         assert!(o.allows(Guarantee::Create) && !o.allows(Guarantee::Identity));
+        assert!(o.allows(Guarantee::Walk));
         let sq = FsType::from_linux_magic(0x7371_7368, none);
         assert!(sq.allows(Guarantee::Identity) && !sq.allows(Guarantee::Create));
         for magic in [0x6969, 0x517b, 0xff53_4d42, 0x0102_1997, 0x1234_5678] {
             let t = FsType::from_linux_magic(magic, none);
             assert!(!t.allows(Guarantee::Resolve), "{}", t.name());
+            assert!(!t.allows(Guarantee::Walk), "{}", t.name());
         }
         assert_eq!(
             FsType::from_linux_magic(0x1234_5678, none).name(),
@@ -312,6 +326,8 @@ mod tests {
         assert_eq!(v.name(), "virtiofs");
         assert!(v.allows(Guarantee::Resolve));
         assert!(!v.allows(Guarantee::Create) && !v.allows(Guarantee::Identity));
+        // virtiofs walk waits for its own graded cell.
+        assert!(!v.allows(Guarantee::Walk));
         for t in [Some("fuse"), Some("fuse.sshfs"), Some("Virtiofs"), None] {
             let f = FsType::from_linux_magic(0x6573_5546, || t.map(str::to_owned));
             assert!(!f.allows(Guarantee::Resolve), "{}", f.name());

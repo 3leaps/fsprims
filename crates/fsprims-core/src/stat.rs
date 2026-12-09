@@ -60,6 +60,59 @@ pub struct DirEntry {
     pub kind: FileKind,
 }
 
+/// How `walk` treated an observed entry (`access-result.schema.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum WalkDescent {
+    /// A directory opened and enumerated (`"descended"`).
+    Descended,
+    /// A directory at `max_depth`, reported but not opened (`"not_descended_depth_limit"`).
+    NotDescendedDepthLimit,
+    /// Not a directory: never opened or descended (`"not_applicable"`).
+    NotApplicable,
+}
+
+impl WalkDescent {
+    /// The contract wire identifier.
+    pub const fn id(self) -> &'static str {
+        match self {
+            WalkDescent::Descended => "descended",
+            WalkDescent::NotDescendedDepthLimit => "not_descended_depth_limit",
+            WalkDescent::NotApplicable => "not_applicable",
+        }
+    }
+
+    /// Parse a contract wire identifier.
+    pub fn from_id(id: &str) -> Option<WalkDescent> {
+        match id {
+            "descended" => Some(WalkDescent::Descended),
+            "not_descended_depth_limit" => Some(WalkDescent::NotDescendedDepthLimit),
+            "not_applicable" => Some(WalkDescent::NotApplicable),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for WalkDescent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.id())
+    }
+}
+
+/// One entry observed by `walk`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WalkEntry {
+    /// Physical path relative to the held root, one raw observed name per
+    /// component (start directory components first).
+    pub observed_path: Vec<String>,
+    /// Observed kind at enumeration time.
+    pub kind: FileKind,
+    /// `1` for children of the start directory, `d + 1` below a depth-`d` directory.
+    pub depth: u32,
+    /// Whether the entry was descended.
+    pub descent: WalkDescent,
+}
+
 /// Raw platform object identity (`common.schema.json#/$defs/object_identity`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]

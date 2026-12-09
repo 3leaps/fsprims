@@ -15,6 +15,7 @@ Operations:
 - `Root::open_read` / `Root::open_read_with`: bounded regular-file read (`open_read`);
 - `Root::create_exclusive` / `Root::create_exclusive_with`: exclusive regular-file creation (`create_exclusive`);
 - `Root::read_dir` / `Root::read_dir_with`: bounded non-recursive directory listing (`read_dir`);
+- `Root::walk` / `Root::walk_with`: bounded tree enumeration that descends from held directory handles and never through a link (`walk`);
 - `Root::stat`, `HeldFile::stat`, and `same_object`: held-handle metadata and raw object-identity comparison (`stat`, `same_object`).
 
 ## License
