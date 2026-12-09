@@ -599,7 +599,13 @@ impl OsRoot {
                 opts.max_symlink_hops,
             )?;
             match stack.len().cmp(&before) {
-                std::cmp::Ordering::Greater => resolved.push(component),
+                std::cmp::Ordering::Greater => {
+                    // Report the stored spelling, not the requested one: on a
+                    // case-insensitive directory, or through a short name,
+                    // they differ.
+                    let n = stack.len();
+                    resolved.push(stored_spelling(&stack[n - 2], &stack[n - 1], &component)?);
+                }
                 std::cmp::Ordering::Less => {
                     resolved.pop();
                 }
@@ -1123,6 +1129,45 @@ fn classify_dir_entry(attributes: u32, ea_size: u32) -> FileKind {
 
 /// Enumerate `scan`, calling `visit` with each entry's name and kind (`.` and
 /// `..` excluded). The first error, from the query or from `visit`, stops it.
+/// The stored spelling of the directory `child`, just opened from `parent`
+/// by `requested`: the leaf of the held handle's normalized name (long name,
+/// stored case). Where the filesystem does not report a normalized name, the
+/// requested spelling is kept only when the parent's listing holds exactly
+/// that name; otherwise the walk is refused.
+fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -> Result<String> {
+    if let Ok(leaf) = ffi::normalized_name_leaf(child) {
+        let name = String::from_utf16(&leaf).map_err(|_| {
+            Error::new(
+                ErrorKind::InvalidName,
+                "ill-formed UTF-16 stored name for a resolved directory",
+            )
+        })?;
+        validate_observed_entry_name(&name)?;
+        return Ok(name);
+    }
+    let scan = ffi::nt_open(
+        parent,
+        "",
+        ffi::DIR_ACCESS,
+        ffi::DISP_OPEN,
+        ffi::OPT_DIRECTORY | ffi::OPT_OPEN_REPARSE_POINT,
+    )
+    .map_err(map_ntstatus)?;
+    let mut exact = false;
+    for_each_dir_entry(&scan, |name, _| {
+        exact |= name == requested;
+        Ok(())
+    })?;
+    if exact {
+        Ok(requested.to_owned())
+    } else {
+        Err(Error::new(
+            ErrorKind::Io,
+            "the stored spelling of a resolved directory could not be read",
+        ))
+    }
+}
+
 fn for_each_dir_entry(
     scan: &OwnedHandle,
     mut visit: impl FnMut(String, FileKind) -> Result<()>,
@@ -1525,12 +1570,12 @@ mod ffi {
     use windows_sys::Win32::Security::{SecurityIdentification, SECURITY_QUALITY_OF_SERVICE};
     use windows_sys::Win32::Storage::FileSystem::{
         FileAttributeTagInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo,
-        FileStandardInfo, GetFileInformationByHandleEx, GetFileType, GetFullPathNameW,
-        GetVolumeInformationByHandleW, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_128, FILE_ID_INFO, FILE_LIST_DIRECTORY,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK, SYNCHRONIZE,
+        FileNormalizedNameInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFileType,
+        GetFullPathNameW, GetVolumeInformationByHandleW, FILE_ATTRIBUTE_DEVICE,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_TAG_INFO, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_128, FILE_ID_INFO,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK, IO_STATUS_BLOCK_0};
 
@@ -1726,6 +1771,51 @@ mod ffi {
             volume_serial: info.VolumeSerialNumber,
             file_id_128: info.FileId.Identifier,
         })
+    }
+
+    /// The last component of the handle's normalized name
+    /// (`FileNormalizedNameInfo`: long names, stored case).
+    pub(super) fn normalized_name_leaf(h: &impl AsRawHandle) -> Result<Vec<u16>> {
+        let failed = || Error::new(ErrorKind::Io, "FileNormalizedNameInfo query failed");
+        // A u32-aligned buffer for FILE_NAME_INFO plus a 32767-unit name.
+        let mut words = vec![0u32; 1 + 32_768 / 2 + 1];
+        let bytes = u32::try_from(words.len() * 4).map_err(|_| failed())?;
+        // SAFETY: `words` is writable for `bytes` bytes and aligned for
+        // `FILE_NAME_INFO`.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                raw(h),
+                FileNormalizedNameInfo,
+                words.as_mut_ptr().cast::<c_void>(),
+                bytes,
+            )
+        };
+        if ok == 0 {
+            return Err(failed());
+        }
+        let name_bytes = words[0] as usize;
+        let units: Vec<u16> = words[1..]
+            .iter()
+            .flat_map(|w| {
+                let b = w.to_ne_bytes();
+                [
+                    u16::from_ne_bytes([b[0], b[1]]),
+                    u16::from_ne_bytes([b[2], b[3]]),
+                ]
+            })
+            .collect();
+        if !name_bytes.is_multiple_of(2) || name_bytes / 2 > units.len() {
+            return Err(failed());
+        }
+        let name = &units[..name_bytes / 2];
+        let leaf = match name.iter().rposition(|&u| u == u16::from(b'\\')) {
+            Some(i) => &name[i + 1..],
+            None => name,
+        };
+        if leaf.is_empty() {
+            return Err(failed());
+        }
+        Ok(leaf.to_vec())
     }
 
     pub(super) fn file_size(h: &impl AsRawHandle) -> Result<u64> {

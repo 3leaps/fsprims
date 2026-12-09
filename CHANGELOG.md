@@ -34,9 +34,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   under either profile. Each directory is opened from its parent's held
   handle without following links; links and reparse points are reported and
   never descended; `max_entries` counts every entry and `max_depth` stops
-  descent, reporting `depth_pruned`. A failure refuses the whole walk. Each
-  descended directory's filesystem type must allow `walk`; it is refused on
-  virtiofs. The vendored `walk` cases are graded in both trees, and the
+  descent, reporting `depth_pruned`. Observed paths carry stored spellings:
+  where the start name reaches a directory through another case or Unicode
+  normalization, the stored name is reported. A failure refuses the whole
+  walk. Each descended directory's filesystem type must allow `walk`; it is
+  refused on virtiofs. The vendored `walk` cases are graded in both trees, and the
   overlayfs and virtiofs cells cover it. Go does not offer `walk` yet.
 - Errors carry the observed path where the contract allows one
   (`Error::observed_path`, `FsprimsError.observedPath`): for `invalid_name`,

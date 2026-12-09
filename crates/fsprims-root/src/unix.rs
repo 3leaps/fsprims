@@ -605,7 +605,16 @@ impl OsRoot {
                 opts.max_symlink_hops,
             )?;
             match stack.len().cmp(&before) {
-                std::cmp::Ordering::Greater => resolved.push(component),
+                std::cmp::Ordering::Greater => {
+                    // Report the stored spelling, not the requested one: on a
+                    // case- or normalization-insensitive directory they differ.
+                    let n = stack.len();
+                    resolved.push(stored_spelling(
+                        &stack[n - 2].0,
+                        &stack[n - 1].0,
+                        &component,
+                    )?);
+                }
                 std::cmp::Ordering::Less => {
                     resolved.pop();
                 }
@@ -738,6 +747,57 @@ struct WalkDir {
     fd: Option<StackEntry>,
     path: Vec<String>,
     depth: u32,
+}
+
+/// The stored spelling of the directory `child`, just opened from `parent`
+/// by `requested`. The parent is listed through its held handle: the
+/// requested spelling is kept only when the listing holds exactly that name
+/// for the same object; otherwise the entry whose no-follow `statat` matches
+/// the child's device and inode supplies it. On a case- or
+/// normalization-insensitive directory the two can differ, and a walk reports
+/// observed spellings only.
+fn stored_spelling(parent: &OwnedFd, child: &OwnedFd, requested: &str) -> Result<String> {
+    let want = fs::fstat(child).map_err(map_errno)?;
+    let same = |name: &std::ffi::CStr| {
+        fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| st.st_dev == want.st_dev && st.st_ino == want.st_ino)
+    };
+    let stream_fd = fs::openat(
+        parent,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(map_errno)?;
+    let mut stream = Dir::new(stream_fd).map_err(map_errno)?;
+    let mut names: Vec<std::ffi::CString> = Vec::new();
+    while let Some(read) = stream.read() {
+        let entry = read.map_err(map_errno)?;
+        let raw = entry.file_name();
+        if raw.to_bytes() == b"." || raw.to_bytes() == b".." {
+            continue;
+        }
+        if raw.to_bytes() == requested.as_bytes() && same(raw) {
+            return Ok(requested.to_owned());
+        }
+        names.push(raw.to_owned());
+    }
+    for raw in &names {
+        if same(raw) {
+            let name = std::str::from_utf8(raw.to_bytes()).map_err(|_| {
+                Error::new(
+                    ErrorKind::InvalidName,
+                    "non-UTF-8 stored name for a resolved directory",
+                )
+            })?;
+            validate_observed_entry_name(name)?;
+            return Ok(name.to_owned());
+        }
+    }
+    Err(Error::new(
+        ErrorKind::Io,
+        "a resolved directory is not in its parent's listing",
+    ))
 }
 
 /// Open a directory observed during a walk for descent: directory-only and
