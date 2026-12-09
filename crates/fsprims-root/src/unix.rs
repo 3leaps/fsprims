@@ -750,25 +750,67 @@ struct WalkDir {
 }
 
 /// The stored spelling of the directory `child`, just opened from `parent`
-/// by `requested`. The parent is listed through its held handle: the
-/// requested spelling is kept only when the listing holds exactly that name
-/// for the same object; otherwise the entry whose no-follow `statat` matches
-/// the child's device and inode supplies it. On a case- or
-/// normalization-insensitive directory the two can differ, and a walk reports
-/// observed spellings only.
+/// by `requested`. On a case- or normalization-insensitive directory the two
+/// can differ, and a walk reports observed spellings only. Only search
+/// permission on `parent` is assumed, as for resolution itself:
+///
+/// - Apple: the leaf of the held handle's path (`F_GETPATH`), which carries
+///   the stored name, accepted when a no-follow `statat` of it from `parent`
+///   is the child.
+/// - Otherwise, where `parent` can be listed: the entry that is the child
+///   (no-follow `statat` device and inode), preferring the requested name.
+/// - Where it cannot be listed: the requested spelling, only when lookup in
+///   `parent` is shown to be exact for it ([`lookup_is_exact`]); otherwise
+///   the walk is refused.
 fn stored_spelling(parent: &OwnedFd, child: &OwnedFd, requested: &str) -> Result<String> {
     let want = fs::fstat(child).map_err(map_errno)?;
-    let same = |name: &std::ffi::CStr| {
+    let is_child = |name: &std::ffi::CStr| {
         fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
             .is_ok_and(|st| st.st_dev == want.st_dev && st.st_ino == want.st_ino)
     };
-    let stream_fd = fs::openat(
+    let accept = |raw: &std::ffi::CStr| -> Result<String> {
+        let name = std::str::from_utf8(raw.to_bytes()).map_err(|_| {
+            Error::new(
+                ErrorKind::InvalidName,
+                "non-UTF-8 stored name for a resolved directory",
+            )
+        })?;
+        validate_observed_entry_name(name)?;
+        Ok(name.to_owned())
+    };
+
+    #[cfg(target_vendor = "apple")]
+    if let Ok(path) = fs::getpath(child) {
+        let bytes = path.to_bytes();
+        let leaf = &bytes[bytes.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1)..];
+        if let Ok(leaf) = std::ffi::CString::new(leaf) {
+            if !leaf.as_bytes().is_empty() && is_child(&leaf) {
+                return accept(&leaf);
+            }
+        }
+    }
+
+    let listing = fs::openat(
         parent,
         ".",
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    )
-    .map_err(map_errno)?;
+    );
+    let stream_fd = match listing {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => {
+            return if lookup_is_exact(parent, requested, &want) {
+                Ok(requested.to_owned())
+            } else {
+                Err(Error::new(
+                    ErrorKind::Io,
+                    "the stored spelling of a resolved directory cannot be read: its parent \
+                     cannot be listed and may not compare names exactly",
+                ))
+            };
+        }
+        Err(e) => return Err(map_errno(e)),
+    };
     let mut stream = Dir::new(stream_fd).map_err(map_errno)?;
     let mut names: Vec<std::ffi::CString> = Vec::new();
     while let Some(read) = stream.read() {
@@ -777,27 +819,48 @@ fn stored_spelling(parent: &OwnedFd, child: &OwnedFd, requested: &str) -> Result
         if raw.to_bytes() == b"." || raw.to_bytes() == b".." {
             continue;
         }
-        if raw.to_bytes() == requested.as_bytes() && same(raw) {
+        if raw.to_bytes() == requested.as_bytes() && is_child(raw) {
             return Ok(requested.to_owned());
         }
         names.push(raw.to_owned());
     }
-    for raw in &names {
-        if same(raw) {
-            let name = std::str::from_utf8(raw.to_bytes()).map_err(|_| {
-                Error::new(
-                    ErrorKind::InvalidName,
-                    "non-UTF-8 stored name for a resolved directory",
-                )
-            })?;
-            validate_observed_entry_name(name)?;
-            return Ok(name.to_owned());
-        }
+    match names.iter().find(|raw| is_child(raw)) {
+        Some(raw) => accept(raw),
+        None => Err(Error::new(
+            ErrorKind::Io,
+            "a resolved directory is not in its parent's listing",
+        )),
     }
-    Err(Error::new(
-        ErrorKind::Io,
-        "a resolved directory is not in its parent's listing",
-    ))
+}
+
+/// Whether a successful lookup of `requested` in `parent` shows that
+/// `requested` is the stored spelling, using lookups only (search
+/// permission). Case-insensitive and normalizing directories (casefold,
+/// FAT short names, normalization-insensitive datasets) can alias a name;
+/// they are ruled out only for ASCII names:
+///
+/// - with letters: no other-case variant reaches the same object, so the
+///   directory compares this name's case exactly, and an ASCII name has no
+///   other normalization form;
+/// - without letters: no casefold or normalization maps another name onto
+///   it; a `~` is still refused, since a FAT short name can alias a long one.
+fn lookup_is_exact(parent: &OwnedFd, requested: &str, want: &rustix::fs::Stat) -> bool {
+    if !requested.is_ascii() {
+        return false;
+    }
+    if !requested.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return !requested.contains('~');
+    }
+    [
+        requested.to_ascii_lowercase(),
+        requested.to_ascii_uppercase(),
+    ]
+    .iter()
+    .filter(|v| v.as_str() != requested)
+    .all(|v| {
+        !fs::statat(parent, v.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| st.st_dev == want.st_dev && st.st_ino == want.st_ino)
+    })
 }
 
 /// Open a directory observed during a walk for descent: directory-only and
@@ -1851,5 +1914,65 @@ mod tests {
         stx.stx_mask &= !rustix::fs::StatxFlags::MNT_ID.bits();
         let err = super::compare_mount_id(&stx, mnt).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Io);
+    }
+
+    /// The search-only spelling rule: an ASCII name with letters is accepted
+    /// only where no other-case variant reaches the same object; an ASCII
+    /// name without letters unless it has a `~`; never a non-ASCII name.
+    #[test]
+    fn lookup_is_exact_needs_case_exact_ascii_lookup() {
+        use rustix::fs::{self, Mode, OFlags};
+        let s = Scratch::new();
+        for name in ["StartFolder", "2026-12", "abc~1", "12~1", "Caf\u{e9}"] {
+            std::fs::create_dir(s.0.join(name)).unwrap();
+        }
+        let insensitive = std::fs::symlink_metadata(s.0.join("startfolder")).is_ok();
+        let parent = fs::open(&s.0, OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()).unwrap();
+        let stat = |name: &str| fs::stat(s.0.join(name)).unwrap();
+        assert_eq!(
+            super::lookup_is_exact(&parent, "StartFolder", &stat("StartFolder")),
+            !insensitive,
+            "a case-insensitive directory must not verify a name with letters"
+        );
+        assert!(super::lookup_is_exact(&parent, "2026-12", &stat("2026-12")));
+        // A FAT short name has a `~`: with letters, the case check decides;
+        // without, it is refused.
+        assert_eq!(
+            super::lookup_is_exact(&parent, "abc~1", &stat("abc~1")),
+            !insensitive
+        );
+        assert!(!super::lookup_is_exact(&parent, "12~1", &stat("12~1")));
+        assert!(!super::lookup_is_exact(
+            &parent,
+            "Caf\u{e9}",
+            &stat("Caf\u{e9}")
+        ));
+        // Another object under the other-case name does not alias this one.
+        if !insensitive {
+            std::fs::create_dir(s.0.join("startfolder")).unwrap();
+            assert!(super::lookup_is_exact(
+                &parent,
+                "StartFolder",
+                &stat("StartFolder")
+            ));
+        }
+    }
+
+    /// A spelling is accepted only when it names the child in `parent` now:
+    /// a directory moved under another parent after it was opened is refused,
+    /// not reported by its new name.
+    #[test]
+    fn stored_spelling_refuses_a_child_moved_away() {
+        use rustix::fs::{self, Mode, OFlags};
+        let s = Scratch::new();
+        std::fs::create_dir_all(s.0.join("p/A")).unwrap();
+        std::fs::create_dir(s.0.join("q")).unwrap();
+        let dir = OFlags::RDONLY | OFlags::DIRECTORY;
+        let parent = fs::open(s.0.join("p"), dir, Mode::empty()).unwrap();
+        let child = fs::open(s.0.join("p/A"), dir, Mode::empty()).unwrap();
+        assert_eq!(super::stored_spelling(&parent, &child, "A").unwrap(), "A");
+        std::fs::rename(s.0.join("p/A"), s.0.join("q/B")).unwrap();
+        let err = super::stored_spelling(&parent, &child, "A").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io, "{err}");
     }
 }

@@ -148,3 +148,43 @@ fn walk_start_through_link_reports_stored_case() {
         assert_eq!(result.unwrap_err().kind(), ErrorKind::NotFound);
     }
 }
+
+/// Start resolution needs only search permission on an ancestor; reporting
+/// stored spellings must not add a read requirement. Skipped as root, which
+/// bypasses directory permissions.
+#[cfg(unix)]
+#[test]
+fn walk_start_below_a_search_only_ancestor() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        println!("walk spelling: search-only ancestor skipped as root");
+        return;
+    }
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+    let s = Scratch::new("search");
+    fixture(&s.0, "Locked/StartFolder");
+    fixture(&s.0, "Locked/2026");
+    let insensitive = aliases(&s.0.join("Locked"), "StartFolder", "startfolder");
+    let locked = s.0.join("Locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).unwrap();
+    let _restore = Restore(locked.clone());
+    assert!(
+        fs::read_dir(&locked).is_err(),
+        "the ancestor must not be listable"
+    );
+
+    check(&s.0, "Locked/StartFolder", "Locked/StartFolder", true);
+    check(&s.0, "Locked/2026", "Locked/2026", true);
+    check(
+        &s.0,
+        "Locked/startfolder",
+        "Locked/StartFolder",
+        insensitive,
+    );
+    println!("walk spelling: search-only ancestor checked (case-insensitive: {insensitive})");
+}
