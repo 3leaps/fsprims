@@ -43,9 +43,11 @@ jobs:
   check-linux:
     name: check (x86_64-unknown-linux-gnu)
     runs-on: ubuntu-latest
+    # The container's /tmp is overlayfs, which refuses object identity; the
+    # tests need a temp directory whose filesystem type allows it.
     container:
       image: ghcr.io/fulmenhq/goneat-tools-runner-glibc:v0.5.15@sha256:8c6324556e0e8c951b0ad2225f1cb87fad13445b6dcbc83717ace41c6959608e
-      options: --user 1001:1001
+      options: --user 1001:1001 --tmpfs /tmp:exec,mode=1777
     env:
       HOME: /github/home
       RUSTUP_HOME: /github/home/.rustup

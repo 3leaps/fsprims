@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -18,6 +18,7 @@ use fsprims_core::{
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, CWD};
 use rustix::io::Errno;
 
+use crate::fstype::{FsType, Guarantee};
 use crate::{next_generation, CreateOptions, HeldFile, ReadDirOptions, ReadOptions, RootOptions};
 
 /// Darwin `O_EXEC`; combined with `O_DIRECTORY` this is `O_SEARCH` (traverses `0o111` dirs).
@@ -29,15 +30,20 @@ pub(crate) struct OsRoot {
     fd: OwnedFd,
     identity: ObjectId,
     mount_id: Option<u64>,
-    filesystem: String,
+    fstype: FsType,
     lifetime_generation: u64,
 }
+
+/// A directory handle on the resolution stack, with its identity and the
+/// filesystem type it is on.
+type StackEntry = (OwnedFd, ObjectId, FsType);
 
 #[derive(Debug)]
 pub(crate) struct OsHeldFile {
     file: File,
     identity: ObjectId,
     kind: FileKind,
+    fstype: FsType,
 }
 
 impl OsHeldFile {
@@ -53,11 +59,15 @@ impl OsHeldFile {
         &mut self.file
     }
 
-    pub(crate) fn identity(&self) -> ObjectId {
-        self.identity
+    pub(crate) fn identity(&self) -> Result<ObjectId> {
+        self.fstype.require(Guarantee::Identity)?;
+        Ok(self.identity)
     }
 
     pub(crate) fn stat(&self) -> Result<Stat> {
+        // `as_file_mut` can replace the file, so a live query classifies the
+        // live handle rather than reusing the type recorded at acquisition.
+        detect_fstype(self.file.as_fd()).require(Guarantee::Identity)?;
         let st = fs::fstat(&self.file).map_err(map_errno)?;
         let byte_length = if self.kind == FileKind::RegularFile {
             Some(
@@ -127,7 +137,10 @@ impl OsRoot {
         let _ = fs::fcntl_setfl(&fd, OFlags::RDONLY);
 
         let identity = stat_object_id(&st);
+        let fstype = detect_fstype(fd.as_fd());
         if let Some(expected) = &opts.expected_identity {
+            // An expected-identity open is refused where identity is.
+            fstype.require(Guarantee::Identity)?;
             if expected != &identity {
                 return Err(Error::new(
                     ErrorKind::Io,
@@ -137,19 +150,19 @@ impl OsRoot {
         }
 
         let mount_id = query_fd_mount_id(&fd);
-        let filesystem = detect_filesystem_name(&fd);
 
         Ok(Self {
             fd,
             identity,
             mount_id,
-            filesystem,
+            fstype,
             lifetime_generation: next_generation(),
         })
     }
 
-    pub(crate) fn identity(&self) -> ObjectId {
-        self.identity
+    pub(crate) fn identity(&self) -> Result<ObjectId> {
+        self.fstype.require(Guarantee::Identity)?;
+        Ok(self.identity)
     }
 
     pub(crate) fn lifetime_generation(&self) -> u64 {
@@ -157,6 +170,7 @@ impl OsRoot {
     }
 
     pub(crate) fn stat(&self) -> Result<Stat> {
+        self.fstype.require(Guarantee::Identity)?;
         let st = fs::fstat(&self.fd).map_err(map_errno)?;
         Ok(Stat {
             kind: FileKind::Directory,
@@ -193,10 +207,23 @@ impl OsRoot {
                 (Operation::Stat, ObservationPoint::HeldHandleStat),
                 (Operation::SameObject, ObservationPoint::IdentityComparison),
             ] {
+                // A cell is a claim: none for an operation this root's
+                // filesystem type refuses.
+                let allowed = self.fstype.allows(Guarantee::Resolve)
+                    && match operation {
+                        Operation::CreateExclusive => self.fstype.allows(Guarantee::Create),
+                        Operation::Stat | Operation::SameObject => {
+                            self.fstype.allows(Guarantee::Identity)
+                        }
+                        _ => true,
+                    };
+                if !allowed {
+                    continue;
+                }
                 cells.push(CapabilityCell {
                     os: os_name.to_owned(),
                     arch: std::env::consts::ARCH.to_owned(),
-                    filesystem: self.filesystem.clone(),
+                    filesystem: self.fstype.name().to_owned(),
                     backend,
                     operation,
                     profile,
@@ -212,7 +239,7 @@ impl OsRoot {
         Capabilities {
             profiles: crate::SUPPORTED_PROFILES.to_vec(),
             no_xdev_supported: crate::NO_XDEV_QUALIFIED && self.mount_id.is_some(),
-            filesystem: self.filesystem.clone(),
+            filesystem: self.fstype.name().to_owned(),
             cells,
         }
     }
@@ -262,8 +289,9 @@ impl OsRoot {
         let required_mnt_id =
             self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
 
+        self.fstype.require(Guarantee::Resolve)?;
         let root_dup = rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(map_errno)?;
-        let mut stack: Vec<(OwnedFd, ObjectId)> = vec![(root_dup, self.identity)];
+        let mut stack: Vec<StackEntry> = vec![(root_dup, self.identity, self.fstype.clone())];
         let mut pending: VecDeque<String> = components
             .into_iter()
             .map(std::borrow::ToOwned::to_owned)
@@ -290,7 +318,7 @@ impl OsRoot {
                 continue;
             }
 
-            let (current_fd, _) = stack.last().expect("root handle stays on stack");
+            let (current_fd, _, _) = stack.last().expect("root handle stays on stack");
             if let Some(want_mnt) = required_mnt_id {
                 check_child_mount_id(current_fd, &component, want_mnt)?;
             }
@@ -308,19 +336,26 @@ impl OsRoot {
                     let st = fs::fstat(&fd).map_err(map_errno)?;
                     match FileType::from_raw_mode(st.st_mode) {
                         FileType::RegularFile => {
+                            // The leaf can be a file mount from another
+                            // filesystem, and an overlayfs file can report its
+                            // layer's device: read the type from the leaf's
+                            // own handle before reading.
+                            let id = stat_object_id(&st);
+                            let leaf_type = detect_fstype(fd.as_fd());
+                            leaf_type.require(Guarantee::Resolve)?;
                             fs::fcntl_setfl(&fd, OFlags::RDONLY).map_err(|_| {
                                 Error::new(
                                     ErrorKind::Io,
                                     "failed to clear O_NONBLOCK on regular file",
                                 )
                             })?;
-                            let id = stat_object_id(&st);
                             let mut file = File::from(fd);
                             let bytes = read_bounded(&mut file, opts.max_bytes)?;
                             let held = HeldFile::new(OsHeldFile {
                                 file,
                                 identity: id,
                                 kind: FileKind::RegularFile,
+                                fstype: leaf_type,
                             });
                             return Ok((bytes, held));
                         }
@@ -387,8 +422,9 @@ impl OsRoot {
             .split_last()
             .expect("admitted_components never returns an empty slice");
 
+        self.fstype.require(Guarantee::Resolve)?;
         let root_dup = rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(map_errno)?;
-        let mut stack: Vec<(OwnedFd, ObjectId)> = vec![(root_dup, self.identity)];
+        let mut stack: Vec<StackEntry> = vec![(root_dup, self.identity, self.fstype.clone())];
         let mut pending: VecDeque<String> = parent_parts.iter().map(|s| (*s).to_owned()).collect();
         let mut hops: u8 = 0;
 
@@ -411,7 +447,8 @@ impl OsRoot {
             ));
         }
 
-        let (parent_fd, _) = stack.last().expect("root handle stays on stack");
+        let (parent_fd, _, parent_type) = stack.last().expect("root handle stays on stack");
+        parent_type.require(Guarantee::Create)?;
         let create_flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = match create_leaf(parent_fd, leaf, create_flags) {
@@ -432,6 +469,7 @@ impl OsRoot {
             file: File::from(fd),
             identity: stat_object_id(&st),
             kind: FileKind::RegularFile,
+            fstype: parent_type.clone(),
         }))
     }
 
@@ -448,8 +486,9 @@ impl OsRoot {
         let required_mnt_id =
             self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
 
+        self.fstype.require(Guarantee::Resolve)?;
         let root_dup = rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(map_errno)?;
-        let mut stack: Vec<(OwnedFd, ObjectId)> = vec![(root_dup, self.identity)];
+        let mut stack: Vec<StackEntry> = vec![(root_dup, self.identity, self.fstype.clone())];
         let mut pending: VecDeque<String> = components
             .into_iter()
             .map(std::borrow::ToOwned::to_owned)
@@ -468,7 +507,7 @@ impl OsRoot {
             )?;
         }
 
-        let (target_dir, _) = stack.last().expect("root handle stays on stack");
+        let (target_dir, _, _) = stack.last().expect("root handle stays on stack");
         let stream_fd = fs::openat(
             target_dir,
             ".",
@@ -722,7 +761,7 @@ fn traverse_dir_flags() -> OFlags {
 }
 
 fn step_directory(
-    stack: &mut Vec<(OwnedFd, ObjectId)>,
+    stack: &mut Vec<StackEntry>,
     pending: &mut VecDeque<String>,
     component: &str,
     profile: Profile,
@@ -740,7 +779,7 @@ fn step_directory(
                 "dot-dot step escapes held root",
             ));
         }
-        let (current_fd, _) = stack.last().expect("non-empty stack");
+        let (current_fd, _, _) = stack.last().expect("non-empty stack");
         let expected_parent_id = stack[stack.len() - 2].1;
         let parent_st =
             fs::statat(current_fd, "..", AtFlags::SYMLINK_NOFOLLOW).map_err(map_errno)?;
@@ -754,7 +793,7 @@ fn step_directory(
         return Ok(());
     }
 
-    let (current_fd, _) = stack.last().expect("root handle stays on stack");
+    let (current_fd, parent_id, parent_type) = stack.last().expect("root handle stays on stack");
     if let Some(want_mnt) = required_mnt_id {
         check_child_mount_id(current_fd, component, want_mnt)?;
     }
@@ -767,7 +806,12 @@ fn step_directory(
             let st = fs::fstat(&child_fd).map_err(map_errno)?;
             match FileType::from_raw_mode(st.st_mode) {
                 FileType::Directory => {
-                    stack.push((child_fd, stat_object_id(&st)));
+                    // A traversed mount is checked before anything is looked
+                    // up in it.
+                    let id = stat_object_id(&st);
+                    let child_type = fstype_below(parent_id, parent_type, &id, child_fd.as_fd());
+                    child_type.require(Guarantee::Resolve)?;
+                    stack.push((child_fd, id, child_type));
                     Ok(())
                 }
                 FileType::Symlink => Err(Error::policy_denied(
@@ -962,7 +1006,7 @@ fn map_errno(err: Errno) -> Error {
 /// Mount id of the held root, used only to decide whether `no_xdev` is
 /// available. `None` makes every `no_xdev` request `unsupported_capability`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn query_fd_mount_id(fd: &OwnedFd) -> Option<u64> {
+fn query_fd_mount_id(fd: impl AsFd) -> Option<u64> {
     use rustix::fs::{statx, StatxFlags};
     statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
         .ok()
@@ -970,7 +1014,7 @@ fn query_fd_mount_id(fd: &OwnedFd) -> Option<u64> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn query_fd_mount_id(_fd: &OwnedFd) -> Option<u64> {
+fn query_fd_mount_id(_fd: impl AsFd) -> Option<u64> {
     None
 }
 
@@ -1040,44 +1084,108 @@ fn check_child_mount_id(_parent_fd: &OwnedFd, _name: &str, _want_mnt: u64) -> Re
     ))
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn detect_filesystem_name(fd: &OwnedFd) -> String {
-    let Ok(st) = fs::fstatfs(fd) else {
-        return "unknown".to_owned();
-    };
-    #[allow(clippy::unnecessary_cast)]
-    let magic = st.f_type as u64;
-    match magic {
-        0x794c_7630 => "overlayfs".to_owned(),
-        0xef53 => "ext4".to_owned(),
-        0x0102_1994 => "tmpfs".to_owned(),
-        0x9123_683e => "btrfs".to_owned(),
-        0x5846_5342 => "xfs".to_owned(),
-        _ => format!("0x{magic:x}"),
+/// The filesystem type of a directory opened below `parent`, read from the
+/// child's own handle.
+///
+/// One FUSE lookup is reused: a FUSE child on the same device as a parent
+/// already classified from the FUSE magic is on the same FUSE superblock, so
+/// the mountinfo lookup is not repeated for every component.
+fn fstype_below(
+    parent: &ObjectId,
+    parent_type: &FsType,
+    child: &ObjectId,
+    child_fd: BorrowedFd<'_>,
+) -> FsType {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let Ok(st) = fs::fstatfs(child_fd) else {
+            return FsType::unknown();
+        };
+        #[allow(clippy::unnecessary_cast)]
+        let magic = st.f_type as u64;
+        let same_device = matches!(
+            (parent, child),
+            (ObjectId::Unix { device: p, .. }, ObjectId::Unix { device: c, .. }) if p == c
+        );
+        if magic == crate::fstype::FUSE_SUPER_MAGIC && same_device && parent_type.is_fuse() {
+            return parent_type.clone();
+        }
+        FsType::from_linux_magic(magic, || fuse_mount_type(child_fd))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (parent, parent_type, child);
+        detect_fstype(child_fd)
     }
 }
 
-#[cfg(target_vendor = "apple")]
-fn detect_filesystem_name(fd: &OwnedFd) -> String {
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn detect_fstype(fd: BorrowedFd<'_>) -> FsType {
     let Ok(st) = fs::fstatfs(fd) else {
-        return "unknown".to_owned();
+        return FsType::unknown();
     };
+    #[allow(clippy::unnecessary_cast)]
+    let magic = st.f_type as u64;
+    FsType::from_linux_magic(magic, || fuse_mount_type(fd))
+}
+
+/// Largest mountinfo read when telling virtiofs apart from other FUSE mounts.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const MOUNTINFO_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The mountinfo type of the mount holding `fd`, keyed by the mount ID read
+/// from `fd`. `None` (refused as FUSE) if the ID is unavailable, the file is
+/// not procfs, it cannot be read within the bound, or no line has that ID.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn fuse_mount_type(fd: BorrowedFd<'_>) -> Option<String> {
+    const PROC_SUPER_MAGIC: u64 = 0x9fa0;
+    let mount_id = query_fd_mount_id(fd)?;
+    let info_fd = fs::openat(
+        CWD,
+        "/proc/self/mountinfo",
+        OFlags::RDONLY | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    #[allow(clippy::unnecessary_cast)]
+    let magic = fs::fstatfs(&info_fd).ok()?.f_type as u64;
+    if magic != PROC_SUPER_MAGIC {
+        return None;
+    }
+    let mut text = Vec::new();
+    let read = File::from(info_fd)
+        .take(MOUNTINFO_MAX_BYTES + 1)
+        .read_to_end(&mut text)
+        .ok()?;
+    if read as u64 > MOUNTINFO_MAX_BYTES {
+        return None;
+    }
+    crate::fstype::mountinfo_fstype(&text, mount_id)
+}
+
+#[cfg(target_vendor = "apple")]
+fn detect_fstype(fd: BorrowedFd<'_>) -> FsType {
+    /// `MNT_LOCAL` from `<sys/mount.h>`.
+    const MNT_LOCAL: u32 = 0x0000_1000;
+    let Ok(st) = fs::fstatfs(fd) else {
+        return FsType::unknown();
+    };
+    #[allow(clippy::cast_sign_loss)]
     let name: String = st
         .f_fstypename
         .iter()
         .take_while(|c| **c != 0)
         .map(|c| char::from(*c as u8))
         .collect();
-    if name.is_empty() {
-        "unknown".to_owned()
-    } else {
-        name
-    }
+    #[allow(clippy::unnecessary_cast)]
+    let local = (st.f_flags as u32) & MNT_LOCAL != 0;
+    FsType::from_darwin(&name, local)
 }
 
+/// Other Unix hosts are not graded: every filesystem type is refused there.
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn detect_filesystem_name(_fd: &OwnedFd) -> String {
-    "unix".to_owned()
+fn detect_fstype(_fd: BorrowedFd<'_>) -> FsType {
+    FsType::ungraded_host()
 }
 
 #[cfg(test)]

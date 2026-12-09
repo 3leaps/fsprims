@@ -20,8 +20,24 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   still refuses `no-links/v0` with `unsupported_capability`, and every tree
   still refuses the `no_xdev` request capability.
 
+- Filesystem-type policy in Rust and TypeScript: each operation checks the
+  type of every directory it resolves through and of the object it acts on,
+  read from the open handle, and refuses an operation the type does not allow
+  with `unsupported_capability` naming the type (see the README table).
+  Network, remote, FUSE, 9p and unrecognised types are refused; identity
+  operations are refused on FAT, exFAT, overlayfs and virtiofs;
+  `create_exclusive` is refused on squashfs, EROFS and virtiofs. virtiofs is
+  identified on Linux by the mountinfo type of the handle's mount. Errors
+  carry the detected type (`Error::filesystem`, `FsprimsError.filesystem`).
+
 ### Changed
 
+- **Breaking (Rust):** `Root::identity` and `HeldFile::identity` return
+  `Result<ObjectId>`; they are refused where the filesystem type refuses
+  identity. In TypeScript, `identity()` throws `unsupported_capability` in the
+  same case, and opening or creating no longer requires an identity.
+- Capability reports list no cell for an operation the root's filesystem type
+  refuses.
 - Pin `crucible v0.2.19` `filesystem-access/v0` (schema tree `ef2a9493`, 109
   cases). The pin adds the `walk` and `write_atomic_exclusive` operations; the
   claim grades their cases `not_claimed` until fsprims offers them. The 62

@@ -82,11 +82,28 @@ fn read(root: &Root, name: &str) -> Vec<u8> {
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
+/// The raw `(st_dev, st_ino)` of `name`, read from the held handle. The
+/// product refuses identity on overlayfs, so this asserts that refusal and
+/// then measures the raw values for the report.
 fn identity(root: &Root, name: &str) -> ObjectId {
+    use std::os::unix::fs::MetadataExt;
     let (_, held) = root
         .open_read_with(Profile::Containment, name, &ReadOptions::new(1 << 16))
         .unwrap_or_else(|e| panic!("{name}: {e}"));
-    held.identity()
+    let refused = held
+        .identity()
+        .expect_err("identity must be refused on overlayfs");
+    assert_eq!(
+        refused.kind(),
+        ErrorKind::UnsupportedCapability,
+        "{refused}"
+    );
+    assert_eq!(refused.filesystem(), Some("overlayfs"), "{refused}");
+    let meta = held.as_file().metadata().unwrap();
+    ObjectId::Unix {
+        device: meta.dev(),
+        inode: meta.ino(),
+    }
 }
 
 /// Exclusive create on overlayfs: existing entries from any layer, whiteouts,
@@ -185,9 +202,16 @@ fn overlay_create_exclusive_cell() {
             let mut held = root
                 .create_exclusive(profile, &name)
                 .unwrap_or_else(|e| panic!("{name} ({}): {e}", profile.id()));
+            // `stat` is identity-bearing and refused on overlayfs; the
+            // length comes from the held file instead.
             assert_eq!(
-                held.stat().unwrap().byte_length,
-                Some(0),
+                held.stat().unwrap_err().kind(),
+                ErrorKind::UnsupportedCapability,
+                "{name}: stat must be refused on overlayfs"
+            );
+            assert_eq!(
+                held.as_file().metadata().unwrap().len(),
+                0,
                 "{name}: lower data"
             );
             held.as_file_mut().write_all(b"fresh").unwrap();

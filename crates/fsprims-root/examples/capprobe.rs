@@ -639,9 +639,10 @@ mod unix {
                 0x0102_1994 => "tmpfs",
                 0x9123_683e => "btrfs",
                 0x5846_5342 => "xfs",
-                0x6a65_6a63 => "virtiofs",
                 0x0102_1997 => "9p",
-                0x6573_5546 => "fuse",
+                // virtiofs reports the FUSE magic; its mountinfo type tells
+                // it apart.
+                0x6573_5546 => "fuse or virtiofs",
                 0x6566_6567 => "fakeowner",
                 0x0000_9fa0 => "proc",
                 _ => "unknown",

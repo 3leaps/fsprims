@@ -113,14 +113,23 @@ export class FsprimsError extends Error {
   readonly category: ErrorCategory;
   readonly reason?: PolicyReason;
   readonly detail: string;
+  /** The detected filesystem type, for a filesystem-type refusal. */
+  readonly filesystem?: string;
 
-  constructor(category: ErrorCategory, reason: PolicyReason | undefined, detail: string) {
+  constructor(
+    category: ErrorCategory,
+    reason: PolicyReason | undefined,
+    detail: string,
+    filesystem?: string,
+  ) {
     const label = reason ? `${category} (${reason})` : category;
-    super(detail ? `${label}: ${detail}` : label);
+    const base = detail ? `${label}: ${detail}` : label;
+    super(filesystem ? `${base} (filesystem type ${filesystem})` : base);
     this.name = "FsprimsError";
     this.category = category;
     this.reason = reason;
     this.detail = detail;
+    this.filesystem = filesystem;
   }
 }
 
@@ -132,7 +141,25 @@ function throwFromNative(err: NativeErrorDto | undefined): never {
     err.category as ErrorCategory,
     err.reason as PolicyReason | undefined,
     err.detail,
+    err.filesystem,
   );
+}
+
+/** Identity captured at acquisition, or the refusal that withheld it. */
+type HeldIdentity = { id: ObjectId } | { refused: NativeErrorDto | undefined };
+
+function heldIdentity(
+  identity: NativeObjectIdDto | undefined,
+  identityError: NativeErrorDto | undefined,
+): HeldIdentity {
+  return identity ? { id: toObjectId(identity) } : { refused: identityError };
+}
+
+function identityOf(held: HeldIdentity): ObjectId {
+  if ("id" in held) {
+    return held.id;
+  }
+  throwFromNative(held.refused);
 }
 
 function toObjectId(dto: NativeObjectIdDto): ObjectId {
@@ -208,11 +235,11 @@ export function validateObservedEntryName(name: string): void {
 export class HeldFile {
   private readonly handleId: number;
   private readonly generation: number;
-  private readonly objId: ObjectId;
+  private readonly objId: HeldIdentity;
   private closed = false;
 
   /** @internal */
-  constructor(handleId: number, generation: number, identity: ObjectId) {
+  constructor(handleId: number, generation: number, identity: HeldIdentity) {
     this.handleId = handleId;
     this.generation = generation;
     this.objId = identity;
@@ -223,8 +250,12 @@ export class HeldFile {
     return this.handleId;
   }
 
+  /**
+   * The raw object identity captured when this handle was acquired. Throws
+   * `unsupported_capability` when identity is refused on the filesystem type.
+   */
   identity(): ObjectId {
-    return this.objId;
+    return identityOf(this.objId);
   }
 
   lifetimeGeneration(): number {
@@ -277,10 +308,10 @@ export function sameObject(
 export class Root {
   private readonly handleId: number;
   private readonly generation: number;
-  private readonly objId: ObjectId;
+  private readonly objId: HeldIdentity;
   private closed = false;
 
-  private constructor(handleId: number, generation: number, identity: ObjectId) {
+  private constructor(handleId: number, generation: number, identity: HeldIdentity) {
     this.handleId = handleId;
     this.generation = generation;
     this.objId = identity;
@@ -294,14 +325,22 @@ export class Root {
         ? fromObjectId(options.expectedIdentity)
         : undefined,
     });
-    if (!res.ok || res.handleId === undefined || res.lifetimeGeneration === undefined || !res.identity) {
+    if (!res.ok || res.handleId === undefined || res.lifetimeGeneration === undefined) {
       throwFromNative(res.error);
     }
-    return new Root(res.handleId, res.lifetimeGeneration, toObjectId(res.identity));
+    return new Root(
+      res.handleId,
+      res.lifetimeGeneration,
+      heldIdentity(res.identity, res.identityError),
+    );
   }
 
+  /**
+   * The raw object identity captured when this handle was acquired. Throws
+   * `unsupported_capability` when identity is refused on the filesystem type.
+   */
   identity(): ObjectId {
-    return this.objId;
+    return identityOf(this.objId);
   }
 
   lifetimeGeneration(): number {
@@ -340,15 +379,18 @@ export class Root {
       !res.data ||
       res.byteLength === undefined ||
       res.handleId === undefined ||
-      res.lifetimeGeneration === undefined ||
-      !res.identity
+      res.lifetimeGeneration === undefined
     ) {
       throwFromNative(res.error);
     }
     return {
       bytes: res.data,
       byteLength: res.byteLength,
-      handle: new HeldFile(res.handleId, res.lifetimeGeneration, toObjectId(res.identity)),
+      handle: new HeldFile(
+        res.handleId,
+        res.lifetimeGeneration,
+        heldIdentity(res.identity, res.identityError),
+      ),
     };
   }
 
@@ -361,12 +403,15 @@ export class Root {
     if (
       !res.ok ||
       res.handleId === undefined ||
-      res.lifetimeGeneration === undefined ||
-      !res.identity
+      res.lifetimeGeneration === undefined
     ) {
       throwFromNative(res.error);
     }
-    return new HeldFile(res.handleId, res.lifetimeGeneration, toObjectId(res.identity));
+    return new HeldFile(
+      res.handleId,
+      res.lifetimeGeneration,
+      heldIdentity(res.identity, res.identityError),
+    );
   }
 
   /** Enumerate immediate directory entries relative to this root (`read_dir`). */

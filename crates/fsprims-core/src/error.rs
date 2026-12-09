@@ -140,18 +140,25 @@ impl fmt::Display for PolicyReason {
     }
 }
 
-/// An fsprims error: a kind, an optional policy reason, and a static detail.
+/// An fsprims error: a kind, an optional policy reason, a static detail, and,
+/// for a filesystem-type refusal, the detected filesystem type.
 ///
-/// The detail is a fixed string chosen by the library. Neither it nor the
-/// [`Display`](fmt::Display) output ever contains a host path or a
-/// caller-supplied name, so errors are safe to log and to surface across a
-/// trust boundary.
+/// The detail is a fixed string chosen by the library. The filesystem type is
+/// the name the library detected (or the raw value it read, or `unknown`),
+/// limited to a short run of ASCII letters, digits, spaces and `._+-()`.
+/// Neither it nor the [`Display`](fmt::Display) output ever contains a host
+/// path or a caller-supplied name, so errors are safe to log and to surface
+/// across a trust boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     kind: ErrorKind,
     reason: Option<PolicyReason>,
     detail: &'static str,
+    filesystem: Option<Box<str>>,
 }
+
+/// Longest filesystem type name an [`Error`] carries.
+const MAX_FILESYSTEM_NAME: usize = 64;
 
 impl Error {
     /// Build an error from a kind and a static detail.
@@ -162,6 +169,32 @@ impl Error {
             kind,
             reason: None,
             detail,
+            filesystem: None,
+        }
+    }
+
+    /// Build an [`ErrorKind::UnsupportedCapability`] refusal for a filesystem
+    /// type that does not support the requested guarantee.
+    ///
+    /// Characters outside ASCII letters, digits, spaces and `._+-()` become
+    /// `?`, and the name is cut to 64 characters.
+    pub fn unsupported_filesystem(detail: &'static str, filesystem: &str) -> Self {
+        let name: String = filesystem
+            .chars()
+            .take(MAX_FILESYSTEM_NAME)
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || " ._+-()".contains(c) {
+                    c
+                } else {
+                    '?'
+                }
+            })
+            .collect();
+        Error {
+            kind: ErrorKind::UnsupportedCapability,
+            reason: None,
+            detail,
+            filesystem: Some(name.into_boxed_str()),
         }
     }
 
@@ -171,6 +204,7 @@ impl Error {
             kind: ErrorKind::PolicyDenied,
             reason: Some(reason),
             detail,
+            filesystem: None,
         }
     }
 
@@ -188,6 +222,11 @@ impl Error {
     pub const fn detail(&self) -> &'static str {
         self.detail
     }
+
+    /// The detected filesystem type, for a filesystem-type refusal.
+    pub fn filesystem(&self) -> Option<&str> {
+        self.filesystem.as_deref()
+    }
 }
 
 impl fmt::Display for Error {
@@ -197,7 +236,11 @@ impl fmt::Display for Error {
             (Some(r), false) => write!(f, "{} ({}): {}", self.kind, r, self.detail),
             (None, true) => write!(f, "{}", self.kind),
             (None, false) => write!(f, "{}: {}", self.kind, self.detail),
+        }?;
+        if let Some(fs) = &self.filesystem {
+            write!(f, " (filesystem type {fs})")?;
         }
+        Ok(())
     }
 }
 

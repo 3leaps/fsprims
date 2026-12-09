@@ -31,6 +31,7 @@ pub use fsprims_core::{
     MAX_SYMLINK_HOPS,
 };
 
+mod fstype;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -203,7 +204,12 @@ impl HeldFile {
     /// This is acquisition-time identity. It is not refreshed if the caller
     /// replaces the underlying [`File`] through [`HeldFile::as_file_mut`];
     /// [`HeldFile::stat`] and [`same_object`] query the live handle instead.
-    pub fn identity(&self) -> ObjectId {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::UnsupportedCapability`] when object identity is refused on
+    /// the filesystem type the file is on.
+    pub fn identity(&self) -> Result<ObjectId> {
         self.inner.identity()
     }
 
@@ -333,7 +339,12 @@ impl Root {
     }
 
     /// Raw object identity of the held root directory.
-    pub fn identity(&self) -> ObjectId {
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::UnsupportedCapability`] when object identity is refused on
+    /// the root's filesystem type.
+    pub fn identity(&self) -> Result<ObjectId> {
         self.inner.identity()
     }
 

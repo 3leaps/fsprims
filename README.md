@@ -84,6 +84,47 @@ until a mount-boundary control is graded); native fault injection for
 `unknown_mutation_outcome`; network, FUSE, or other
 remote filesystems; Linux musl.
 
+### Filesystem types
+
+Rust and TypeScript check the filesystem type of every directory an
+operation resolves through and of the object it acts on. The type is read from
+the open handle, never from a path. An operation that a type does not allow is
+refused with `unsupported_capability` before it acts, and the error names the
+detected type. A root on such a type still opens; its capability report lists
+no cell for an operation the type refuses. The Go preview does not apply this
+policy yet.
+
+| Filesystem type | `open_read`, `read_dir` | `create_exclusive` | `stat`, `same_object`, expected-identity `open_root` |
+| --------------- | ----------------------- | ------------------ | ---------------------------------------------------- |
+| APFS, ext4, NTFS | allowed | allowed | allowed |
+| tmpfs, btrfs, XFS, ZFS, F2FS, bcachefs, HFS+, ReFS | allowed (not graded) | allowed (not graded) | allowed (not graded) |
+| FAT, exFAT | allowed (not graded) | allowed (not graded) | refused |
+| overlayfs | allowed | allowed | refused |
+| squashfs, EROFS | allowed (not graded) | refused | allowed (not graded) |
+| virtiofs (Linux guest) | allowed | refused | refused |
+| NFS, SMB/CIFS, 9p, other FUSE, any remote volume, any other or unknown type | refused | refused | refused |
+
+ext2 and ext3 report the same type as ext4 and are treated alike.
+
+- **Remote volumes.** A remote volume is refused whatever type it reports:
+  on macOS a volume without `MNT_LOCAL`, on Windows a device that reports
+  `FILE_REMOTE_DEVICE` or a network device type.
+- **overlayfs.** `create_exclusive` is graded on kernel overlayfs mounted with
+  `nouserxattr` (lower and upper on the same filesystem or on separate ones),
+  with `xino=off` when the upper and lowers are on separate filesystems, and
+  with `index=on` and `metacopy=on`. Other option combinations, including
+  `redirect_dir=on`, are not graded. The underlying layer types are not
+  verified. fuse-overlayfs is FUSE and is refused.
+- **virtiofs.** virtiofs reports the FUSE type; on Linux it is told apart by
+  the type mountinfo gives for the handle's mount ID, and any other FUSE type
+  is refused. `open_read` and `read_dir` are graded for an export of a
+  host-local directory, from a Linux host and from a case-insensitive APFS
+  directory on a macOS host; names are not case-folded. A virtiofs export of
+  a network or FUSE filesystem is not covered.
+- **Containers.** A container's own root filesystem is usually overlayfs:
+  identity checks are refused there. Put files that need them on a volume or
+  bind mount of a local filesystem.
+
 ### Contract
 
 fsprims implements `filesystem-access/v0`, pinned to `3leaps/crucible`
