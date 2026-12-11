@@ -50,7 +50,7 @@ TypeScript is shipped from it; Go is a pure-Go twin with an importable preview.
 | ------- | ------- | ------ |
 | Rust | `fsprims-core`, `fsprims-root` (crates.io) | shipped: `containment/v0`, `no-links/v0` |
 | TypeScript | `@3leaps/fsprims` (npm) | shipped: Node-API addon built from the Rust tree (napi-rs) |
-| Go | `github.com/3leaps/fsprims/root` | importable preview: `containment/v0`, `no-links/v0` (pure Go, `CGO_ENABLED=0`, standard library only) |
+| Go | `github.com/3leaps/fsprims/root` | importable preview: `containment/v0`, `no-links/v0` (pure Go, `CGO_ENABLED=0`, standard library and `golang.org/x/sys`) |
 | Python | `fsprims` (PyPI) | planned (PyO3/maturin, from the Rust tree) |
 
 ### Graded cells
@@ -71,8 +71,10 @@ The TypeScript package ships prebuilt addons for exactly these five targets.
 **Go preview.** The Go module is importable from the `v0.1.0` tag, but it
 carries no compatibility promise until the repository reaches `locked`.
 Both profiles are graded in Go only in the cells above; they are not verified
-in Go on any other OS or architecture and must not be relied on there, and
-`walk` is refused with `unsupported_capability` on any other OS. On Linux and
+in Go on any other OS or architecture and must not be relied on there. On any
+other OS (for example FreeBSD) the Go tree keeps a portable `os.Root` engine:
+`walk` is refused with `unsupported_capability`, and the filesystem-type policy
+is not applied. On Linux and
 macOS the Go tree
 resolves names with handle-relative `openat` like the Rust tree: directories
 are opened directory-only and no-follow from their held parent, and the leaf

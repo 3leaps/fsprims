@@ -9,8 +9,11 @@ through the claim in this directory. The vendored corpus is never edited.
 
 This release enforces `containment/v0` and `no-links/v0` in Rust, TypeScript
 and Go, and refuses the `no_xdev` request capability with
-`unsupported_capability`. It offers `walk` in every tree, and does not offer
-`write_atomic_exclusive`. `walk` refuses
+`unsupported_capability`. It offers `walk` in every tree on the graded cells
+(Linux, macOS and Windows; see the README), and does not offer
+`write_atomic_exclusive`. Nothing is claimed outside the graded cells: on other
+systems the Go tree's portable `os.Root` engine refuses `walk` with
+`unsupported_capability` and does not apply the filesystem-type policy. `walk` refuses
 with `unsupported_capability`, before enumeration and with no observed path, a
 start whose stored spelling cannot be verified with the caller's permissions:
 on Unix other than macOS, a start component below an ancestor that can be
@@ -37,7 +40,7 @@ exactly one grade:
 
 `trees` would record a tree whose enforced profiles or offered operations
 differ from the claim, with a per-entry grade for that tree; it is empty:
-every tree enforces the whole claim.
+on the graded cells every tree enforces the whole claim.
 
 On Windows every runner grades a `no-links/v0` expectation of `link_refused` natively as `reparse_refused`: the
 contract refuses every reparse point under `no-links/v0` on Windows, and the
