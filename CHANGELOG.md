@@ -43,8 +43,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   from the held handle; on other Unix systems a start name there is kept only
   when lookups prove it exact (an ASCII name in a case-exact directory), so a
   non-ASCII name, or any name in a case-insensitive directory, is refused. On
-  Windows, where the filesystem does not report the normalized name, the start
-  name is kept only when the parent's listing holds it exactly. A failure
+  Windows the stored name comes from the held handle's normalized name; where
+  the filesystem does not report one, from the parent's listing matched by
+  file id, and a parent that cannot be listed refuses the walk. A failure
   refuses the whole walk. Each descended directory's filesystem type must
   allow `walk`; it is refused on virtiofs. The vendored `walk` cases are
   graded in both trees, and the overlayfs and virtiofs cells cover it. Go does

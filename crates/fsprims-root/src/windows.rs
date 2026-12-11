@@ -553,7 +553,7 @@ impl OsRoot {
         .map_err(map_ntstatus)?;
 
         let mut entries = Vec::new();
-        for_each_dir_entry(&scan_handle, |name, kind| {
+        for_each_dir_entry(&scan_handle, |name, kind, _| {
             entries.push(DirEntry { name, kind });
             if entries.len() > opts.max_entries {
                 return Err(Error::new(
@@ -646,7 +646,7 @@ impl OsRoot {
             )
             .map_err(|st| map_ntstatus(st).with_observed_path(item.path.clone()))?;
             let depth = item.depth + 1;
-            for_each_dir_entry(&scan, |entry_name, kind| {
+            for_each_dir_entry(&scan, |entry_name, kind, _| {
                 if entries.len() >= opts.max_entries {
                     return Err(Error::new(
                         ErrorKind::BoundExceeded,
@@ -1130,8 +1130,12 @@ fn classify_dir_entry(attributes: u32, ea_size: u32) -> FileKind {
 /// The stored spelling of the directory `child`, just opened from `parent`
 /// by `requested`: the leaf of the held handle's normalized name (long name,
 /// stored case). Where the filesystem does not report a normalized name, the
-/// requested spelling is kept only when the parent's listing holds exactly
-/// that name. Otherwise the walk is refused with `unsupported_capability`.
+/// parent's listing supplies the entry whose file id is the child's,
+/// preferring the requested name; with no usable file id, the requested
+/// spelling is kept only when the listing holds exactly that name. A parent
+/// that cannot be listed, or a listing that cannot verify the name, refuses
+/// the walk with `unsupported_capability`; a child missing from its parent's
+/// listing gives `io_error`.
 fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -> Result<String> {
     if let Ok(leaf) = ffi::normalized_name_leaf(child) {
         let name = String::from_utf16(&leaf).map_err(|_| {
@@ -1160,23 +1164,58 @@ fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -
         Err(STATUS_ACCESS_DENIED) => return Err(unverifiable()),
         Err(status) => return Err(map_ntstatus(status)),
     };
+    // The listing's 64-bit file id names the child only where the held
+    // handle's 128-bit id is a zero-extended 64-bit one.
+    let want = ffi::file_id(child).ok().and_then(|id| short_file_id(&id));
     let mut exact = false;
-    for_each_dir_entry(&scan, |name, _| {
-        exact |= name == requested;
+    let mut matched: Option<String> = None;
+    for_each_dir_entry(&scan, |name, _, file_id| {
+        match want {
+            Some(want) if file_id == want => {
+                if name == requested {
+                    exact = true;
+                } else if matched.is_none() {
+                    matched = Some(name);
+                }
+            }
+            Some(_) => {}
+            None => exact |= name == requested,
+        }
         Ok(())
     })?;
     if exact {
-        Ok(requested.to_owned())
-    } else {
-        Err(unverifiable())
+        return Ok(requested.to_owned());
+    }
+    match (want, matched) {
+        (Some(_), Some(name)) => Ok(name),
+        (Some(_), None) => Err(Error::new(
+            ErrorKind::Io,
+            "a resolved directory is not in its parent's listing",
+        )),
+        (None, _) => Err(unverifiable()),
     }
 }
 
-/// Enumerate `scan`, calling `visit` with each entry's name and kind (`.` and
-/// `..` excluded). The first error, from the query or from `visit`, stops it.
+/// The 64-bit file id a directory listing reports for `id`: its low eight
+/// bytes, when the upper eight are zero and the id is not zero.
+fn short_file_id(id: &ObjectId) -> Option<u64> {
+    let ObjectId::Windows { file_id_128, .. } = id else {
+        return None;
+    };
+    let (low, high) = file_id_128.split_at(8);
+    if high.iter().any(|&b| b != 0) {
+        return None;
+    }
+    let low = u64::from_le_bytes(low.try_into().ok()?);
+    (low != 0).then_some(low)
+}
+
+/// Enumerate `scan`, calling `visit` with each entry's name, kind and 64-bit
+/// file id (`.` and `..` excluded). The first error, from the query or from
+/// `visit`, stops it.
 fn for_each_dir_entry(
     scan: &OwnedHandle,
-    mut visit: impl FnMut(String, FileKind) -> Result<()>,
+    mut visit: impl FnMut(String, FileKind, u64) -> Result<()>,
 ) -> Result<()> {
     let mut words = vec![0u64; DIR_BUFFER_WORDS];
     let mut restart = true;
@@ -1197,7 +1236,11 @@ fn for_each_dir_entry(
                 )
             })?;
             validate_observed_entry_name(&name)?;
-            visit(name, classify_dir_entry(record.attributes, record.ea_size))?;
+            visit(
+                name,
+                classify_dir_entry(record.attributes, record.ea_size),
+                record.file_id,
+            )?;
         }
     }
     Ok(())
@@ -1207,8 +1250,15 @@ fn for_each_dir_entry(
 struct DirRecord {
     attributes: u32,
     ea_size: u32,
+    file_id: u64,
     name: Vec<u16>,
     next_offset: Option<usize>,
+}
+
+fn ne_u64_at(b: &[u8], off: usize) -> Option<u64> {
+    Some(u64::from_ne_bytes(
+        b.get(off..off.checked_add(8)?)?.try_into().ok()?,
+    ))
 }
 
 fn ne_u32_at(b: &[u8], off: usize) -> Option<u32> {
@@ -1246,6 +1296,8 @@ fn decode_dir_record(bytes: &[u8], offset: usize) -> Result<DirRecord> {
     .ok_or_else(malformed)? as usize;
     let ea_size = ne_u32_at(bytes, field(offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize))?)
         .ok_or_else(malformed)?;
+    let file_id = ne_u64_at(bytes, field(offset_of!(FILE_ID_BOTH_DIR_INFO, FileId))?)
+        .ok_or_else(malformed)?;
 
     let (record_bound, next_offset) = if next_entry == 0 {
         (bytes.len(), None)
@@ -1271,6 +1323,7 @@ fn decode_dir_record(bytes: &[u8], offset: usize) -> Result<DirRecord> {
     Ok(DirRecord {
         attributes,
         ea_size,
+        file_id,
         name,
         next_offset,
     })
@@ -2207,6 +2260,10 @@ mod tests {
     }
 
     fn record(next: u32, attrs: u32, ea: u32, name: &str) -> Vec<u8> {
+        record_with_id(next, attrs, ea, name, 0)
+    }
+
+    fn record_with_id(next: u32, attrs: u32, ea: u32, name: &str, id: u64) -> Vec<u8> {
         let name_off = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
         let units = w(name);
         let mut rec = vec![0u8; name_off + units.len() * 2];
@@ -2229,6 +2286,8 @@ mod tests {
             (units.len() * 2) as u32,
         );
         put(&mut rec, offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize), ea);
+        let id_off = offset_of!(FILE_ID_BOTH_DIR_INFO, FileId);
+        rec[id_off..id_off + 8].copy_from_slice(&id.to_ne_bytes());
         for (i, u) in units.iter().enumerate() {
             rec[name_off + i * 2..name_off + i * 2 + 2].copy_from_slice(&u.to_ne_bytes());
         }
@@ -2253,7 +2312,13 @@ mod tests {
             "ab",
         );
         buf.resize(padded.len(), 0);
-        buf.extend(record(0, ffi::ATTRIBUTE_DIRECTORY, 0, "dir"));
+        buf.extend(record_with_id(
+            0,
+            ffi::ATTRIBUTE_DIRECTORY,
+            0,
+            "dir",
+            0x0001_0000_0000_002a,
+        ));
 
         let r0 = decode_dir_record(&buf, 0).unwrap();
         assert_eq!(r0.name, w("ab"));
@@ -2262,6 +2327,8 @@ mod tests {
         let r1 = decode_dir_record(&buf, padded.len()).unwrap();
         assert_eq!(r1.name, w("dir"));
         assert_eq!(r1.attributes, ffi::ATTRIBUTE_DIRECTORY);
+        assert_eq!(r1.file_id, 0x0001_0000_0000_002a);
+        assert_eq!(r0.file_id, 0);
         assert_eq!(r1.next_offset, None);
 
         // A name running past the buffer, a misaligned offset, and a next offset
@@ -2282,6 +2349,21 @@ mod tests {
             decode_dir_record(&bad_next, 0).unwrap_err().kind(),
             ErrorKind::Io
         );
+    }
+
+    #[test]
+    fn short_file_id_needs_a_zero_extended_nonzero_id() {
+        let id = |bytes: [u8; 16]| ObjectId::Windows {
+            volume_serial: 7,
+            file_id_128: bytes,
+        };
+        let mut ntfs = [0u8; 16];
+        ntfs[..8].copy_from_slice(&0x0001_0000_0000_002a_u64.to_le_bytes());
+        assert_eq!(short_file_id(&id(ntfs)), Some(0x0001_0000_0000_002a));
+        let mut wide = ntfs;
+        wide[15] = 1;
+        assert_eq!(short_file_id(&id(wide)), None);
+        assert_eq!(short_file_id(&id([0; 16])), None);
     }
 
     #[test]

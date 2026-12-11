@@ -18,7 +18,11 @@ searched but not listed, unless it is an ASCII name in a case-exact directory.
 That cell needs directory permissions the recipe corpus does not express; it is
 graded natively by `crates/fsprims-root/tests/walk_spelling.rs`
 (`walk_start_below_a_search_only_ancestor`: a non-ASCII name is refused, while
-ASCII names and the same names below a listable ancestor resolve).
+ASCII names and the same names below a listable ancestor resolve). On Windows
+the stored spelling comes from the held handle's normalized name, which NTFS
+and ReFS always report; the fallback refusal, for a filesystem that reports
+neither a normalized name nor a file id the parent's listing can match, or
+whose parent cannot be listed, is not exercised on any graded cell.
 [`claims.json`](claims.json) records that and gives every vendored case
 exactly one grade:
 
