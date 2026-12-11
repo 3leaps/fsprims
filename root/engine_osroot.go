@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package root
 
@@ -11,11 +11,11 @@ import (
 	"strings"
 )
 
-// On Windows and on Unix systems other than Linux and macOS, names are
-// resolved component by component through os.Root: each component is
-// inspected with Lstat on the held parent, then opened through os.Root, and
-// the opened object's identity is compared with the inspected one. The
-// filesystem-type policy is not applied here.
+// On Unix systems other than Linux and macOS, names are resolved component by
+// component through os.Root: each component is inspected with Lstat on the
+// held parent, then opened through os.Root, and the opened object's identity
+// is compared with the inspected one. The filesystem-type policy is not
+// applied here.
 
 // rootSys is the held root directory.
 type rootSys struct {

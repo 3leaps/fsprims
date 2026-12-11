@@ -205,6 +205,25 @@ func fsTypeFromDarwin(typeName string, local bool) fsType {
 	}
 }
 
+// fsTypeFromWindows classifies a Windows volume's filesystem name and whether
+// its device is remote. A remote device is refused whatever name it reports.
+func fsTypeFromWindows(fsName string, remote bool) fsType {
+	if fsName == "" {
+		return unknownFsType()
+	}
+	if remote {
+		return newFsType(fsName+" (remote)", allowsNone)
+	}
+	switch fsName {
+	case "NTFS", "ReFS":
+		return newFsType(fsName, allowsAll)
+	case "FAT", "FAT32", "exFAT":
+		return newFsType(fsName, allowsNoIdentity)
+	default:
+		return newFsType(fsName, allowsNone)
+	}
+}
+
 // mountinfoFsType is the type field of the Linux mountinfo line whose mount ID
 // is mountID.
 //

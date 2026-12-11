@@ -13,4 +13,10 @@
 // read. The filesystem type of every directory resolved through, and of the
 // object acted on, is read from its open handle; an operation the type does
 // not allow is refused with ErrUnsupportedCapability before it acts.
+//
+// On Windows every name is resolved with NtCreateFile relative to the held
+// parent handle and FILE_OPEN_REPARSE_POINT, so a reparse point is opened as
+// itself and classified from that handle before it is used. The filesystem
+// type of the root volume governs every operation; a held file's type is read
+// from its own handle when it is inspected.
 package root

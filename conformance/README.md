@@ -41,10 +41,10 @@ tree's `operations` lists the operations it does not offer (`walk`); every
 case of such an operation carries `"go": "not_claimed"`, and no other case
 does.
 
-On Windows the Rust and TypeScript runners grade a `no-links/v0` expectation of
-`link_refused` natively as `reparse_refused`: the contract refuses every
-reparse point under `no-links/v0` on Windows, and the recipe states the portable
-reason.
+On Windows the Rust and TypeScript runners, and the Go walker jobs, grade a
+`no-links/v0` expectation of `link_refused` natively as `reparse_refused`: the
+contract refuses every reparse point under `no-links/v0` on Windows, and the
+recipe states the portable reason.
 
 [`vectors.json`](vectors.json) adds fsprims-authored vectors, in the corpus's
 own case shape, with `fsprims-` ids: `no_xdev` refusals under `no-links/v0`

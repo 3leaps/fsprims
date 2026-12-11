@@ -35,6 +35,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   no-follow and non-blocking, and the filesystem-type policy applies, naming
   the type in the error text. Go adds the `golang.org/x/sys` dependency. The
   Go claim is unchanged: `containment/v0` only.
+- Go on Windows resolves names with `NtCreateFile` relative to the held
+  parent handle and `FILE_OPEN_REPARSE_POINT` instead of `os.Root`, as the
+  Rust tree does: root spellings in the device namespace and pipe, mailslot
+  and `IPC$` shares are refused before any open, reparse points are
+  classified from the opened handle (`reparse_refused` for any reparse point
+  other than a symbolic link), listings read `FileIdBothDirectoryInfo`, and
+  the filesystem-type policy applies to the root volume. The Go claim is
+  unchanged: `containment/v0` only.
 - `walk` in Rust (`Root::walk`, `Root::walk_with`) and TypeScript
   (`Root.walk`): bounded enumeration of the tree below a resolved directory
   under either profile. Each directory is opened from its parent's held

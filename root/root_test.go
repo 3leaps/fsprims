@@ -1066,9 +1066,21 @@ func gradeNative(t *testing.T, c corpusCase, mk adapterFactory) *grade {
 	case "stat", "same_object":
 		gradeHeldHandle(t, g, c, work)
 	default:
-		gradePathOp(t, g, c, work, mk)
+		gradePathOp(t, g, nativeExpectation(c), work, mk)
 	}
 	return g
+}
+
+// nativeExpectation is the case with the expectation this host must meet
+// natively. On Windows every reparse point met under no-links/v0 is refused
+// as reparse_refused (filesystem-access.md, no-links/v0); the portable recipe
+// states link_refused.
+func nativeExpectation(c corpusCase) corpusCase {
+	if runtime.GOOS == "windows" && root.Profile(c.Profile) == root.ProfileNoLinks &&
+		c.Expected.Reason == string(root.ReasonLinkRefused) {
+		c.Expected.Reason = string(root.ReasonReparseRefused)
+	}
+	return c
 }
 
 func gradeOpenRoot(t *testing.T, g *grade, c corpusCase, work string) {

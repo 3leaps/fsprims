@@ -78,10 +78,10 @@ is refused with `unsupported_capability`. On Linux and macOS the Go tree
 resolves names with handle-relative `openat` like the Rust tree: directories
 are opened directory-only and no-follow from their held parent, and the leaf
 is opened no-follow and non-blocking and checked with `fstat` before it is
-read. On Windows the Go walker checks each component and then opens it
-through `os.Root`; identity checks refuse a swapped object, but a concurrent
-swap can make an open block. Every Go cell meets the `stable_tree` adversary
-only.
+read. On Windows the Go tree resolves names with `NtCreateFile` relative to
+the held parent handle and `FILE_OPEN_REPARSE_POINT`, like the Rust tree: a
+reparse point is opened as itself and classified before it is used. Every Go
+cell meets the `stable_tree` adversary only.
 
 **Not claimed:** `walk` in Go; `no-links/v0` in Go; the `concurrent_rename_resistant` adversary
 (every cell is `stable_tree`); `no_xdev` (refused with `unsupported_capability`
@@ -97,8 +97,7 @@ the open handle, never from a path. An operation that a type does not allow is
 refused with `unsupported_capability` before it acts, and the error names the
 detected type. A root on such a type still opens; its capability report lists
 no cell for an operation the type refuses. The Go preview applies this policy
-on Linux and macOS, not yet on Windows; a Go refusal names the type in its
-error text.
+too; a Go refusal names the type in its error text.
 
 | Filesystem type | `open_read`, `read_dir` | `walk` | `create_exclusive` | `stat`, `same_object`, expected-identity `open_root` |
 | --------------- | ----------------------- | ------ | ------------------ | ---------------------------------------------------- |
