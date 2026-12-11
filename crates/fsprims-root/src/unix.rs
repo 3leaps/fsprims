@@ -761,7 +761,7 @@ struct WalkDir {
 ///   (no-follow `statat` device and inode), preferring the requested name.
 /// - Where it cannot be listed: the requested spelling, only when lookup in
 ///   `parent` is shown to be exact for it ([`lookup_is_exact`]); otherwise
-///   the walk is refused.
+///   the walk is refused with `unsupported_capability`.
 fn stored_spelling(parent: &OwnedFd, child: &OwnedFd, requested: &str) -> Result<String> {
     let want = fs::fstat(child).map_err(map_errno)?;
     let is_child = |name: &std::ffi::CStr| {
@@ -803,9 +803,9 @@ fn stored_spelling(parent: &OwnedFd, child: &OwnedFd, requested: &str) -> Result
                 Ok(requested.to_owned())
             } else {
                 Err(Error::new(
-                    ErrorKind::Io,
-                    "the stored spelling of a resolved directory cannot be read: its parent \
-                     cannot be listed and may not compare names exactly",
+                    ErrorKind::UnsupportedCapability,
+                    "the stored spelling of a resolved directory cannot be verified: its \
+                     parent cannot be listed and may not compare names exactly",
                 ))
             };
         }

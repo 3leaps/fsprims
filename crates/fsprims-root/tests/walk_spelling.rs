@@ -149,9 +149,32 @@ fn walk_start_through_link_reports_stored_case() {
     }
 }
 
+/// Walks `requested` under both profiles and checks that it is refused
+/// before enumeration with `unsupported_capability` and no `observed_path`.
+#[cfg(unix)]
+fn refused(root_dir: &Path, requested: &str) {
+    let root = Root::open(root_dir).unwrap();
+    for profile in PROFILES {
+        let err = root
+            .walk(profile, requested, 8, 2)
+            .expect_err("an unverifiable start spelling must be refused");
+        assert_eq!(
+            err.kind(),
+            ErrorKind::UnsupportedCapability,
+            "{profile} {requested}: {err}"
+        );
+        assert_eq!(err.observed_path(), None, "{profile} {requested}");
+    }
+}
+
 /// Start resolution needs only search permission on an ancestor; reporting
-/// stored spellings must not add a read requirement. Skipped as root, which
-/// bypasses directory permissions.
+/// stored spellings must not add a read requirement. Where the platform
+/// cannot read a stored spelling without listing (Unix other than Apple),
+/// a start component below an ancestor that cannot be listed is kept only
+/// when lookups prove it exact (an ASCII name in a case-exact directory);
+/// otherwise the walk is refused with `unsupported_capability`, even for a
+/// correctly spelled non-ASCII name. The same names below a listable
+/// ancestor resolve. Skipped as root, which bypasses directory permissions.
 #[cfg(unix)]
 #[test]
 fn walk_start_below_a_search_only_ancestor() {
@@ -167,8 +190,12 @@ fn walk_start_below_a_search_only_ancestor() {
         }
     }
     let s = Scratch::new("search");
+    let nfc = "Caf\u{e9}";
     fixture(&s.0, "Locked/StartFolder");
     fixture(&s.0, "Locked/2026");
+    fixture(&s.0, &format!("Locked/{nfc}"));
+    fixture(&s.0, "Open/StartFolder");
+    fixture(&s.0, &format!("Open/{nfc}"));
     let insensitive = aliases(&s.0.join("Locked"), "StartFolder", "startfolder");
     let locked = s.0.join("Locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).unwrap();
@@ -178,13 +205,38 @@ fn walk_start_below_a_search_only_ancestor() {
         "the ancestor must not be listable"
     );
 
-    check(&s.0, "Locked/StartFolder", "Locked/StartFolder", true);
+    // ASCII controls: proven exact by lookups, on every Unix.
     check(&s.0, "Locked/2026", "Locked/2026", true);
-    check(
-        &s.0,
-        "Locked/startfolder",
-        "Locked/StartFolder",
-        insensitive,
+    let locked_nfc = format!("Locked/{nfc}");
+    if cfg!(target_vendor = "apple") {
+        // F_GETPATH reads the stored spelling with search permission only.
+        check(&s.0, "Locked/StartFolder", "Locked/StartFolder", true);
+        check(&s.0, &locked_nfc, &locked_nfc, true);
+        check(
+            &s.0,
+            "Locked/startfolder",
+            "Locked/StartFolder",
+            insensitive,
+        );
+    } else {
+        // Lookups prove an ASCII name exact only in a case-exact directory;
+        // no other spelling of a non-ASCII name can be ruled out.
+        if insensitive {
+            refused(&s.0, "Locked/StartFolder");
+            refused(&s.0, "Locked/startfolder");
+        } else {
+            check(&s.0, "Locked/StartFolder", "Locked/StartFolder", true);
+            check(&s.0, "Locked/startfolder", "Locked/StartFolder", false);
+        }
+        refused(&s.0, &locked_nfc);
+    }
+    // Listable-ancestor controls: the listing supplies the stored spelling.
+    check(&s.0, "Open/StartFolder", "Open/StartFolder", true);
+    let open_nfc = format!("Open/{nfc}");
+    check(&s.0, &open_nfc, &open_nfc, true);
+    println!(
+        "walk spelling: search-only ancestor checked (case-insensitive: {insensitive}, \
+         stored spelling read without listing: {})",
+        cfg!(target_vendor = "apple")
     );
-    println!("walk spelling: search-only ancestor checked (case-insensitive: {insensitive})");
 }

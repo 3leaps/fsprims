@@ -1127,13 +1127,11 @@ fn classify_dir_entry(attributes: u32, ea_size: u32) -> FileKind {
     }
 }
 
-/// Enumerate `scan`, calling `visit` with each entry's name and kind (`.` and
-/// `..` excluded). The first error, from the query or from `visit`, stops it.
 /// The stored spelling of the directory `child`, just opened from `parent`
 /// by `requested`: the leaf of the held handle's normalized name (long name,
 /// stored case). Where the filesystem does not report a normalized name, the
 /// requested spelling is kept only when the parent's listing holds exactly
-/// that name; otherwise the walk is refused.
+/// that name. Otherwise the walk is refused with `unsupported_capability`.
 fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -> Result<String> {
     if let Ok(leaf) = ffi::normalized_name_leaf(child) {
         let name = String::from_utf16(&leaf).map_err(|_| {
@@ -1145,14 +1143,23 @@ fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -
         validate_observed_entry_name(&name)?;
         return Ok(name);
     }
-    let scan = ffi::nt_open(
+    let unverifiable = || {
+        Error::new(
+            ErrorKind::UnsupportedCapability,
+            "the stored spelling of a resolved directory cannot be verified",
+        )
+    };
+    let scan = match ffi::nt_open(
         parent,
         "",
         ffi::DIR_ACCESS,
         ffi::DISP_OPEN,
         ffi::OPT_DIRECTORY | ffi::OPT_OPEN_REPARSE_POINT,
-    )
-    .map_err(map_ntstatus)?;
+    ) {
+        Ok(scan) => scan,
+        Err(STATUS_ACCESS_DENIED) => return Err(unverifiable()),
+        Err(status) => return Err(map_ntstatus(status)),
+    };
     let mut exact = false;
     for_each_dir_entry(&scan, |name, _| {
         exact |= name == requested;
@@ -1161,13 +1168,12 @@ fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -
     if exact {
         Ok(requested.to_owned())
     } else {
-        Err(Error::new(
-            ErrorKind::Io,
-            "the stored spelling of a resolved directory could not be read",
-        ))
+        Err(unverifiable())
     }
 }
 
+/// Enumerate `scan`, calling `visit` with each entry's name and kind (`.` and
+/// `..` excluded). The first error, from the query or from `visit`, stops it.
 fn for_each_dir_entry(
     scan: &OwnedHandle,
     mut visit: impl FnMut(String, FileKind) -> Result<()>,

@@ -36,13 +36,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   never descended; `max_entries` counts every entry and `max_depth` stops
   descent, reporting `depth_pruned`. Observed paths carry stored spellings:
   where the start name reaches a directory through another case or Unicode
-  normalization, the stored name is reported. Below an ancestor that can be
-  searched but not listed, macOS reads the stored name from the held handle;
-  elsewhere, a start name whose lookup there may not be exact (a non-ASCII
-  name, or any name on a case-insensitive directory) is refused with
-  `io_error`. A failure refuses the whole walk. Each descended directory's filesystem type must allow `walk`; it is
-  refused on virtiofs. The vendored `walk` cases are graded in both trees, and the
-  overlayfs and virtiofs cells cover it. Go does not offer `walk` yet.
+  normalization, the stored name is reported. A walk whose start spelling
+  cannot be verified with the caller's permissions is refused before
+  enumeration with `unsupported_capability` and no observed path. Below an
+  ancestor that can be searched but not listed, macOS reads the stored name
+  from the held handle; on other Unix systems a start name there is kept only
+  when lookups prove it exact (an ASCII name in a case-exact directory), so a
+  non-ASCII name, or any name in a case-insensitive directory, is refused. On
+  Windows, where the filesystem does not report the normalized name, the start
+  name is kept only when the parent's listing holds it exactly. A failure
+  refuses the whole walk. Each descended directory's filesystem type must
+  allow `walk`; it is refused on virtiofs. The vendored `walk` cases are
+  graded in both trees, and the overlayfs and virtiofs cells cover it. Go does
+  not offer `walk` yet.
 - Errors carry the observed path where the contract allows one
   (`Error::observed_path`, `FsprimsError.observedPath`): for `invalid_name`,
   `wrong_type`, `policy_denied`, `io_error` and `not_found` met during `walk`.

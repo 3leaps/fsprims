@@ -10,7 +10,15 @@ through the claim in this directory. The vendored corpus is never edited.
 This release enforces `containment/v0` and `no-links/v0` in Rust and
 TypeScript and `containment/v0` only in Go, and refuses the `no_xdev` request
 capability with `unsupported_capability`. It offers `walk` in Rust and
-TypeScript only, and does not offer `write_atomic_exclusive`.
+TypeScript only, and does not offer `write_atomic_exclusive`. `walk` refuses
+with `unsupported_capability`, before enumeration and with no observed path, a
+start whose stored spelling cannot be verified with the caller's permissions:
+on Unix other than macOS, a start component below an ancestor that can be
+searched but not listed, unless it is an ASCII name in a case-exact directory.
+That cell needs directory permissions the recipe corpus does not express; it is
+graded natively by `crates/fsprims-root/tests/walk_spelling.rs`
+(`walk_start_below_a_search_only_ancestor`: a non-ASCII name is refused, while
+ASCII names and the same names below a listable ancestor resolve).
 [`claims.json`](claims.json) records that and gives every vendored case
 exactly one grade:
 
