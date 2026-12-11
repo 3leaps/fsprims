@@ -647,7 +647,7 @@ var expectedClaimSkips = map[string]map[string]string{
 	},
 }
 
-// Expected native skip sets per OS for the retained no-links walker jobs.
+// Expected native skip sets per OS for the no-links/v0 walker jobs.
 var expectedWalkerSkips = map[string]map[string]string{
 	"darwin": {},
 	"linux":  {},
@@ -1580,8 +1580,8 @@ func TestConformanceNativeMaterialized(t *testing.T) {
 
 // TestRetainedNoLinksWalker grades the vendored no-links/v0 path-operation
 // cases against the unexported implementations with every contract profile
-// enabled. The exported API refuses no-links/v0; this keeps the walker under
-// test.
+// enabled. The exported API refuses no-links/v0; on Linux and macOS this
+// grades the openat engine's no-links/v0 enforcement natively.
 func TestRetainedNoLinksWalker(t *testing.T) {
 	runJobs(t, walkerJobs(t), fsprims(root.AllContractProfiles), expectedWalkerSkips)
 }
@@ -1738,7 +1738,7 @@ func TestUnsupportedProfileRefusedAfterNameValidationBeforeActing(t *testing.T) 
 				t.Fatalf("create_exclusive under %q mutated the tree (lstat: %v)", prof, statErr)
 			}
 
-			// The retained walker refuses unknown profile strings too.
+			// With no-links/v0 enabled, the same request is served.
 			_, held, err := root.OpenReadWithEnabled(r, prof, "a/file", root.ReadOptions{MaxBytes: 16}, root.AllContractProfiles)
 			if held != nil {
 				_ = held.Close()

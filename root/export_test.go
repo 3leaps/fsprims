@@ -2,9 +2,9 @@
 
 package root
 
-// Test-only access to the retained no-links/v0 walker. The exported methods
-// enforce SupportedProfiles; these call the same implementations with an
-// explicit enabled-profile set.
+// Test-only access to the path operations with an explicit enabled-profile
+// set. The exported methods enforce SupportedProfiles; these call the same
+// implementations, so no-links/v0 can be graded before it is claimed.
 
 // AllContractProfiles is every profile filesystem-access/v0 defines.
 var AllContractProfiles = []Profile{ProfileContainment, ProfileNoLinks}
@@ -20,3 +20,6 @@ func CreateExclusiveWithEnabled(r *Root, profile Profile, name string, opts Crea
 func ReadDirWithEnabled(r *Root, profile Profile, name string, opts ReadDirOptions, enabled []Profile) ([]DirEntry, *Error) {
 	return r.readDirWith(profile, name, opts, enabled)
 }
+
+// ErrorFilesystem is the filesystem type named by a filesystem-type refusal.
+func ErrorFilesystem(e *Error) string { return e.filesystem }

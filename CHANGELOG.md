@@ -29,6 +29,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `create_exclusive` is refused on squashfs, EROFS and virtiofs. virtiofs is
   identified on Linux by the mountinfo type of the handle's mount. Errors
   carry the detected type (`Error::filesystem`, `FsprimsError.filesystem`).
+- Go on Linux and macOS resolves names with handle-relative `openat` instead
+  of `os.Root`: intermediate directories are opened directory-only and
+  no-follow (`O_PATH` on Linux, `O_EXEC|O_DIRECTORY` on macOS), leaves
+  no-follow and non-blocking, and the filesystem-type policy applies, naming
+  the type in the error text. Go adds the `golang.org/x/sys` dependency. The
+  Go claim is unchanged: `containment/v0` only.
 - `walk` in Rust (`Root::walk`, `Root::walk_with`) and TypeScript
   (`Root.walk`): bounded enumeration of the tree below a resolved directory
   under either profile. Each directory is opened from its parent's held

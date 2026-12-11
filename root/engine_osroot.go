@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//go:build !linux && !darwin
+
+package root
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// On Windows and on Unix systems other than Linux and macOS, names are
+// resolved component by component through os.Root: each component is
+// inspected with Lstat on the held parent, then opened through os.Root, and
+// the opened object's identity is compared with the inspected one. The
+// filesystem-type policy is not applied here.
+
+// rootSys is the held root directory.
+type rootSys struct {
+	root *os.Root
+}
+
+func (s rootSys) close() error { return s.root.Close() }
+
+// sanitizeRootPath trims trailing separators, so a symlinked root leaf spelled
+// "link/" is checked as the link itself and refused, and refuses a root path
+// whose last segment is "." or "..".
+func sanitizeRootPath(path string) (string, *Error) {
+	vol := filepath.VolumeName(path)
+	trimmed := path
+	for len(trimmed) > len(vol)+1 && os.IsPathSeparator(trimmed[len(trimmed)-1]) {
+		trimmed = trimmed[:len(trimmed)-1]
+	}
+	last := trimmed[len(vol):]
+	for i := len(last) - 1; i >= 0; i-- {
+		if os.IsPathSeparator(last[i]) {
+			last = last[i+1:]
+			break
+		}
+	}
+	if last == ".." || (last == "." && trimmed != ".") {
+		return "", newError(ErrInvalidName, "root path must not end with dot or dot-dot segments")
+	}
+	return trimmed, nil
+}
+
+func openRootSys(path string, opts RootOptions) (rootSys, ObjectId, *Error) {
+	if path == "" || strings.IndexByte(path, 0) >= 0 {
+		return rootSys{}, ObjectId{}, newError(ErrInvalidName, "root path must not be empty or contain NUL")
+	}
+	path, perr := sanitizeRootPath(path)
+	if perr != nil {
+		return rootSys{}, ObjectId{}, perr
+	}
+	if opts.Capabilities.NoXdev || opts.Capabilities.Adversary == AdversaryConcurrentRenameResistant {
+		return rootSys{}, ObjectId{}, newError(ErrUnsupportedCapability, "requested capability is unsupported for open_root")
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return rootSys{}, ObjectId{}, newError(ErrNotFound, "root directory not found")
+		}
+		return rootSys{}, ObjectId{}, newError(ErrIo, "lstat on root path failed")
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return rootSys{}, ObjectId{}, newPolicyError(ReasonLinkRefused, "root leaf is a symbolic link")
+	}
+	if isSpecialMode(fi.Mode()) {
+		return rootSys{}, ObjectId{}, newPolicyError(ReasonSpecialFile, "root leaf is a special file")
+	}
+	if !fi.IsDir() {
+		return rootSys{}, ObjectId{}, newError(ErrWrongType, "root leaf is not a directory")
+	}
+
+	r, err := os.OpenRoot(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return rootSys{}, ObjectId{}, newError(ErrNotFound, "root directory not found")
+		}
+		return rootSys{}, ObjectId{}, newError(ErrIo, "failed to open root directory")
+	}
+	openedFi, err := r.Stat(".")
+	if err != nil {
+		_ = r.Close()
+		return rootSys{}, ObjectId{}, newError(ErrIo, "failed to stat opened root handle")
+	}
+	if !os.SameFile(fi, openedFi) {
+		_ = r.Close()
+		return rootSys{}, ObjectId{}, newError(ErrIo, "root directory changed during open")
+	}
+	id, idErr := objectIDFromRoot(r, openedFi)
+	if idErr != nil {
+		_ = r.Close()
+		return rootSys{}, ObjectId{}, idErr
+	}
+	if opts.ExpectedIdentity != nil && *opts.ExpectedIdentity != id {
+		_ = r.Close()
+		return rootSys{}, ObjectId{}, newError(ErrIo, "opened root identity did not match expected_identity")
+	}
+	return rootSys{root: r}, id, nil
+}
+
+// stat inspects the held root directory handle.
+func (s rootSys) stat() (ObjectId, *Error) {
+	fi, err := s.root.Stat(".")
+	if err != nil {
+		return ObjectId{}, newError(ErrIo, "fstat on held root handle failed")
+	}
+	return objectIDFromRoot(s.root, fi)
+}
+
+// heldStat reads the identity and size of a held file from its live handle.
+func heldStat(f *os.File) (ObjectId, uint64, *Error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return ObjectId{}, 0, newError(ErrIo, "fstat on held handle failed")
+	}
+	id, idErr := objectIDFromFile(f, fi)
+	if idErr != nil {
+		return ObjectId{}, 0, idErr
+	}
+	var size uint64
+	if fi.Size() > 0 {
+		size = uint64(fi.Size())
+	}
+	return id, size, nil
+}
+
+type dirFrame struct {
+	handle *os.Root
+	owned  bool
+}
+
+func closeStack(stack []dirFrame) {
+	for i := len(stack) - 1; i >= 0; i-- {
+		if stack[i].owned {
+			_ = stack[i].handle.Close()
+		}
+	}
+}
+
+func isSpecialMode(mode os.FileMode) bool {
+	return mode&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice|os.ModeIrregular) != 0
+}
+
+func stepDirectory(
+	stack *[]dirFrame,
+	pending *[]string,
+	component string,
+	profile Profile,
+	hops *int,
+	maxHops int,
+) *Error {
+	if component == "." {
+		return nil
+	}
+	if component == ".." {
+		if len(*stack) <= 1 {
+			return newPolicyError(ReasonEscape, "dot-dot step escapes held root")
+		}
+		last := (*stack)[len(*stack)-1]
+		if last.owned {
+			_ = last.handle.Close()
+		}
+		*stack = (*stack)[:len(*stack)-1]
+		return nil
+	}
+
+	current := (*stack)[len(*stack)-1].handle
+	fi, err := current.Lstat(component)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return newError(ErrNotFound, "component not found")
+		}
+		return newError(ErrIo, "lstat on component failed")
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		if profile == ProfileNoLinks {
+			return newPolicyError(ReasonLinkRefused, "symbolic link refused under no-links/v0")
+		}
+		if *hops >= maxHops {
+			return newPolicyError(ReasonHopLimit, "symlink hop limit exceeded")
+		}
+		*hops++
+		target, err := current.Readlink(component)
+		if err != nil {
+			return newError(ErrIo, "readlink failed")
+		}
+		targetParts, admErr := AdmittedComponents(normalizePlatformLinkTarget(target), profile, true)
+		if admErr != nil {
+			return admErr
+		}
+		*pending = append(targetParts, *pending...)
+		return nil
+	}
+	if isSpecialMode(fi.Mode()) {
+		return newPolicyError(ReasonSpecialFile, "special file refused")
+	}
+	if !fi.IsDir() {
+		return newError(ErrWrongType, "expected directory, found non-directory")
+	}
+
+	child, err := current.OpenRoot(component)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return newError(ErrNotFound, "directory not found")
+		}
+		return newError(ErrIo, "failed to open child directory handle")
+	}
+	childFi, err := child.Stat(".")
+	if err != nil || !os.SameFile(fi, childFi) {
+		_ = child.Close()
+		return newError(ErrIo, "directory identity changed during step")
+	}
+	if _, idErr := objectIDFromRoot(child, childFi); idErr != nil {
+		_ = child.Close()
+		return idErr
+	}
+	*stack = append(*stack, dirFrame{handle: child, owned: true})
+	return nil
+}
+
+func (s rootSys) openRead(profile Profile, _ string, components []string, maxHops int, maxBytes uint64) ([]byte, *os.File, ObjectId, *Error) {
+	stack := []dirFrame{{handle: s.root, owned: false}}
+	// The closure reads stack at return, so frames pushed during the walk are closed too.
+	defer func() { closeStack(stack) }()
+	pending := append([]string(nil), components...)
+	hops := 0
+
+	for len(pending) > 0 {
+		component := pending[0]
+		pending = pending[1:]
+
+		if len(pending) > 0 || component == "." || component == ".." {
+			if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
+				return nil, nil, ObjectId{}, err
+			}
+			if len(pending) == 0 {
+				return nil, nil, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+			}
+			continue
+		}
+
+		current := stack[len(stack)-1].handle
+		fi, err := current.Lstat(component)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, nil, ObjectId{}, newError(ErrNotFound, "file not found")
+			}
+			return nil, nil, ObjectId{}, newError(ErrIo, "lstat on leaf failed")
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if profile == ProfileNoLinks {
+				return nil, nil, ObjectId{}, newPolicyError(ReasonLinkRefused, "symbolic link refused under no-links/v0")
+			}
+			if hops >= maxHops {
+				return nil, nil, ObjectId{}, newPolicyError(ReasonHopLimit, "symlink hop limit exceeded")
+			}
+			hops++
+			target, err := current.Readlink(component)
+			if err != nil {
+				return nil, nil, ObjectId{}, newError(ErrIo, "readlink failed")
+			}
+			targetParts, admErr := AdmittedComponents(normalizePlatformLinkTarget(target), profile, true)
+			if admErr != nil {
+				return nil, nil, ObjectId{}, admErr
+			}
+			pending = append(targetParts, pending...)
+			continue
+		}
+		if isSpecialMode(fi.Mode()) {
+			return nil, nil, ObjectId{}, newPolicyError(ReasonSpecialFile, "special file refused")
+		}
+		if fi.IsDir() {
+			return nil, nil, ObjectId{}, newError(ErrWrongType, "expected regular file, found directory")
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, nil, ObjectId{}, newPolicyError(ReasonSpecialFile, "non-regular file refused")
+		}
+
+		f, err := current.OpenFile(component, os.O_RDONLY|platformNoFollowFlag, 0)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, nil, ObjectId{}, newError(ErrNotFound, "file not found")
+			}
+			return nil, nil, ObjectId{}, newError(ErrIo, "failed to open regular file")
+		}
+		openedFi, err := f.Stat()
+		if err != nil || !os.SameFile(fi, openedFi) || !openedFi.Mode().IsRegular() {
+			_ = f.Close()
+			return nil, nil, ObjectId{}, newError(ErrIo, "leaf identity or type changed during open")
+		}
+		id, idErr := objectIDFromFile(f, openedFi)
+		if idErr != nil {
+			_ = f.Close()
+			return nil, nil, ObjectId{}, idErr
+		}
+		data, rerr := readBounded(f, maxBytes)
+		if rerr != nil {
+			_ = f.Close()
+			return nil, nil, ObjectId{}, rerr
+		}
+		return data, f, id, nil
+	}
+
+	return nil, nil, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+}
+
+func (s rootSys) createExclusive(profile Profile, _ string, components []string, maxHops int) (*os.File, ObjectId, *Error) {
+	parentParts := components[:len(components)-1]
+	leaf := components[len(components)-1]
+
+	stack := []dirFrame{{handle: s.root, owned: false}}
+	// The closure reads stack at return, so frames pushed during the walk are closed too.
+	defer func() { closeStack(stack) }()
+	pending := append([]string(nil), parentParts...)
+	hops := 0
+
+	for len(pending) > 0 {
+		comp := pending[0]
+		pending = pending[1:]
+		if err := stepDirectory(&stack, &pending, comp, profile, &hops, maxHops); err != nil {
+			return nil, ObjectId{}, err
+		}
+	}
+
+	if leaf == "." || leaf == ".." {
+		return nil, ObjectId{}, newError(ErrAlreadyExists, "dot or dot-dot entry already exists")
+	}
+
+	parent := stack[len(stack)-1].handle
+	if _, err := parent.Lstat(leaf); err == nil {
+		return nil, ObjectId{}, newError(ErrAlreadyExists, "target entry already exists")
+	}
+
+	f, err := parent.OpenFile(leaf, os.O_WRONLY|os.O_CREATE|os.O_EXCL|platformNoFollowFlag, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return nil, ObjectId{}, newError(ErrAlreadyExists, "target entry already exists")
+		}
+		return nil, ObjectId{}, newError(ErrIo, "failed to create file exclusively")
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, ObjectId{}, newError(ErrUnknownMutationOutcome, "file was created but post-create stat failed")
+	}
+	id, idErr := objectIDFromFile(f, fi)
+	if idErr != nil {
+		_ = f.Close()
+		return nil, ObjectId{}, newError(ErrUnknownMutationOutcome, "file was created but post-create identity query failed")
+	}
+	return f, id, nil
+}
+
+func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxEntries int) ([]DirEntry, *Error) {
+	stack := []dirFrame{{handle: s.root, owned: false}}
+	// The closure reads stack at return, so frames pushed during the walk are closed too.
+	defer func() { closeStack(stack) }()
+	pending := append([]string(nil), components...)
+	hops := 0
+
+	for len(pending) > 0 {
+		comp := pending[0]
+		pending = pending[1:]
+		if err := stepDirectory(&stack, &pending, comp, profile, &hops, maxHops); err != nil {
+			return nil, err
+		}
+	}
+
+	target := stack[len(stack)-1].handle
+	dirFile, err := target.Open(".")
+	if err != nil {
+		return nil, newError(ErrIo, "failed to open target directory for reading")
+	}
+	defer func() { _ = dirFile.Close() }()
+
+	entries := make([]DirEntry, 0)
+	for {
+		batch, err := dirFile.ReadDir(readDirBatch)
+		for _, de := range batch {
+			entryName := de.Name()
+			if entryName == "." || entryName == ".." {
+				continue
+			}
+			if obsErr := ValidateObservedEntryName(entryName); obsErr != nil {
+				return nil, obsErr
+			}
+			typ := de.Type()
+			if typ == os.ModeIrregular {
+				if fi, lerr := target.Lstat(entryName); lerr == nil {
+					typ = fi.Mode().Type()
+				}
+			}
+			var kind FileKind
+			switch {
+			case typ&os.ModeSymlink != 0:
+				kind = KindSymlink
+			case typ.IsDir():
+				kind = KindDirectory
+			case typ.IsRegular():
+				kind = KindRegularFile
+			default:
+				kind = KindOther
+			}
+			entries = append(entries, DirEntry{Name: entryName, Kind: kind})
+			if len(entries) > maxEntries {
+				return nil, newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, newError(ErrIo, "failed reading directory entries")
+		}
+	}
+	return entries, nil
+}

@@ -74,10 +74,14 @@ The TypeScript package ships prebuilt addons for exactly these five targets.
 carries no compatibility promise until the repository reaches `locked`.
 Containment is graded in Go only in the cells above; it is not verified in Go
 on any other OS or architecture and must not be relied on there. `no-links/v0`
-is refused with `unsupported_capability`. The Go walker checks each component
-and then opens it through `os.Root`; identity checks refuse a swapped object,
-but a concurrent swap can make an open block. It meets the `stable_tree`
-adversary only; the open-time guarantees above describe the Rust tree.
+is refused with `unsupported_capability`. On Linux and macOS the Go tree
+resolves names with handle-relative `openat` like the Rust tree: directories
+are opened directory-only and no-follow from their held parent, and the leaf
+is opened no-follow and non-blocking and checked with `fstat` before it is
+read. On Windows the Go walker checks each component and then opens it
+through `os.Root`; identity checks refuse a swapped object, but a concurrent
+swap can make an open block. Every Go cell meets the `stable_tree` adversary
+only.
 
 **Not claimed:** `walk` in Go; `no-links/v0` in Go; the `concurrent_rename_resistant` adversary
 (every cell is `stable_tree`); `no_xdev` (refused with `unsupported_capability`
@@ -92,8 +96,9 @@ operation resolves through and of the object it acts on. The type is read from
 the open handle, never from a path. An operation that a type does not allow is
 refused with `unsupported_capability` before it acts, and the error names the
 detected type. A root on such a type still opens; its capability report lists
-no cell for an operation the type refuses. The Go preview does not apply this
-policy yet.
+no cell for an operation the type refuses. The Go preview applies this policy
+on Linux and macOS, not yet on Windows; a Go refusal names the type in its
+error text.
 
 | Filesystem type | `open_read`, `read_dir` | `walk` | `create_exclusive` | `stat`, `same_object`, expected-identity `open_root` |
 | --------------- | ----------------------- | ------ | ------------------ | ---------------------------------------------------- |

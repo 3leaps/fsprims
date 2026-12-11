@@ -5,4 +5,12 @@
 // listings, handle-based stat, and physical object-identity comparisons under
 // the containment/v0 profile. filesystem-access/v0 also defines no-links/v0;
 // this release refuses it with unsupported_capability (see SupportedProfiles).
+//
+// On Linux and macOS every name is resolved from the held root descriptor
+// with openat, one component at a time: directories are opened
+// directory-only and no-follow relative to their held parent, and a leaf is
+// opened no-follow and non-blocking and inspected with fstat before it is
+// read. The filesystem type of every directory resolved through, and of the
+// object acted on, is read from its open handle; an operation the type does
+// not allow is refused with ErrUnsupportedCapability before it acts.
 package root

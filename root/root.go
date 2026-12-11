@@ -10,7 +10,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -114,23 +113,35 @@ const (
 )
 
 // Error is a path-free fsprims error value.
+//
+// A filesystem-type refusal (ErrUnsupportedCapability on a type that does not
+// allow the operation) also names the detected filesystem type in its Error
+// text, as "(filesystem type NAME)". The name is limited to a short run of
+// ASCII letters, digits, spaces and "._+-()"; it is never a host path.
 type Error struct {
 	Kind   ErrorKind
 	Reason PolicyReason
 	Detail string
+
+	filesystem string
 }
 
 func (e *Error) Error() string {
-	if e.Reason != "" {
-		if e.Detail != "" {
-			return fmt.Sprintf("%s (%s): %s", e.Kind, e.Reason, e.Detail)
-		}
-		return fmt.Sprintf("%s (%s)", e.Kind, e.Reason)
+	var s string
+	switch {
+	case e.Reason != "" && e.Detail != "":
+		s = fmt.Sprintf("%s (%s): %s", e.Kind, e.Reason, e.Detail)
+	case e.Reason != "":
+		s = fmt.Sprintf("%s (%s)", e.Kind, e.Reason)
+	case e.Detail != "":
+		s = fmt.Sprintf("%s: %s", e.Kind, e.Detail)
+	default:
+		s = string(e.Kind)
 	}
-	if e.Detail != "" {
-		return fmt.Sprintf("%s: %s", e.Kind, e.Detail)
+	if e.filesystem != "" {
+		s += " (filesystem type " + e.filesystem + ")"
 	}
-	return string(e.Kind)
+	return s
 }
 
 func newError(kind ErrorKind, detail string) *Error {
@@ -336,17 +347,9 @@ func (h *HeldFile) StatWith(generation uint64, caps RequestCapabilities) (Stat, 
 	if caps.NoXdev || caps.Adversary == AdversaryConcurrentRenameResistant {
 		return Stat{}, newError(ErrUnsupportedCapability, "requested capability is unsupported for stat")
 	}
-	fi, err := h.file.Stat()
+	id, size, err := heldStat(h.file)
 	if err != nil {
-		return Stat{}, newError(ErrIo, "fstat on held handle failed")
-	}
-	id, idErr := objectIDFromFile(h.file, fi)
-	if idErr != nil {
-		return Stat{}, idErr
-	}
-	var size uint64
-	if fi.Size() > 0 {
-		size = uint64(fi.Size())
+		return Stat{}, err
 	}
 	return Stat{
 		Kind:       h.kind,
@@ -385,31 +388,9 @@ func SameObjectWith(left *HeldFile, leftGen uint64, right *HeldFile, rightGen ui
 
 // Root is an open directory handle anchoring rooted filesystem operations.
 type Root struct {
-	osRoot     *os.Root
+	sys        rootSys
 	identity   ObjectId
 	generation uint64
-}
-
-// sanitizeRootPath trims trailing separators, so a symlinked root leaf spelled
-// "link/" is checked as the link itself and refused, and refuses a root path
-// whose last segment is "." or "..".
-func sanitizeRootPath(path string) (string, *Error) {
-	vol := filepath.VolumeName(path)
-	trimmed := path
-	for len(trimmed) > len(vol)+1 && os.IsPathSeparator(trimmed[len(trimmed)-1]) {
-		trimmed = trimmed[:len(trimmed)-1]
-	}
-	last := trimmed[len(vol):]
-	for i := len(last) - 1; i >= 0; i-- {
-		if os.IsPathSeparator(last[i]) {
-			last = last[i+1:]
-			break
-		}
-	}
-	if last == ".." || (last == "." && trimmed != ".") {
-		return "", newError(ErrInvalidName, "root path must not end with dot or dot-dot segments")
-	}
-	return trimmed, nil
 }
 
 // OpenRoot acquires a held root directory handle under F2.
@@ -419,68 +400,21 @@ func OpenRoot(path string) (*Root, *Error) {
 
 // OpenRootWith acquires a held root directory handle with explicit options under F2.
 func OpenRootWith(path string, opts RootOptions) (*Root, *Error) {
-	if path == "" || strings.IndexByte(path, 0) >= 0 {
-		return nil, newError(ErrInvalidName, "root path must not be empty or contain NUL")
-	}
-	path, perr := sanitizeRootPath(path)
-	if perr != nil {
-		return nil, perr
-	}
-	if opts.Capabilities.NoXdev || opts.Capabilities.Adversary == AdversaryConcurrentRenameResistant {
-		return nil, newError(ErrUnsupportedCapability, "requested capability is unsupported for open_root")
-	}
-	fi, err := os.Lstat(path)
+	sys, id, err := openRootSys(path, opts)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, newError(ErrNotFound, "root directory not found")
-		}
-		return nil, newError(ErrIo, "lstat on root path failed")
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, newPolicyError(ReasonLinkRefused, "root leaf is a symbolic link")
-	}
-	if isSpecialMode(fi.Mode()) {
-		return nil, newPolicyError(ReasonSpecialFile, "root leaf is a special file")
-	}
-	if !fi.IsDir() {
-		return nil, newError(ErrWrongType, "root leaf is not a directory")
-	}
-
-	r, err := os.OpenRoot(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, newError(ErrNotFound, "root directory not found")
-		}
-		return nil, newError(ErrIo, "failed to open root directory")
-	}
-	openedFi, err := r.Stat(".")
-	if err != nil {
-		_ = r.Close()
-		return nil, newError(ErrIo, "failed to stat opened root handle")
-	}
-	if !os.SameFile(fi, openedFi) {
-		_ = r.Close()
-		return nil, newError(ErrIo, "root directory changed during open")
-	}
-	id, idErr := objectIDFromRoot(r, openedFi)
-	if idErr != nil {
-		_ = r.Close()
-		return nil, idErr
-	}
-	if opts.ExpectedIdentity != nil && *opts.ExpectedIdentity != id {
-		_ = r.Close()
-		return nil, newError(ErrIo, "opened root identity did not match expected_identity")
+		return nil, err
 	}
 	return &Root{
-		osRoot:     r,
+		sys:        sys,
 		identity:   id,
 		generation: issueGeneration(),
 	}, nil
 }
 
+// Identity is the object identity captured when the root was opened.
 func (r *Root) Identity() ObjectId         { return r.identity }
 func (r *Root) LifetimeGeneration() uint64 { return r.generation }
-func (r *Root) Close() error               { return r.osRoot.Close() }
+func (r *Root) Close() error               { return r.sys.close() }
 
 // Stat inspects the held root directory handle.
 func (r *Root) Stat() (Stat, *Error) {
@@ -490,37 +424,19 @@ func (r *Root) Stat() (Stat, *Error) {
 // StatWith inspects the held root directory handle after verifying generation and capabilities (F6/F7).
 func (r *Root) StatWith(generation uint64, caps RequestCapabilities) (Stat, *Error) {
 	if generation != r.generation {
-		return Stat{}, newError(ErrIo, "stale or mismatched handle lifetime_generation")
+		return Stat{}, newError(ErrIo, "stale or mismatched root lifetime_generation")
 	}
 	if caps.NoXdev || caps.Adversary == AdversaryConcurrentRenameResistant {
 		return Stat{}, newError(ErrUnsupportedCapability, "requested capability is unsupported for stat")
 	}
-	fi, err := r.osRoot.Stat(".")
+	id, err := r.sys.stat()
 	if err != nil {
-		return Stat{}, newError(ErrIo, "fstat on held root handle failed")
-	}
-	id, idErr := objectIDFromRoot(r.osRoot, fi)
-	if idErr != nil {
-		return Stat{}, idErr
+		return Stat{}, err
 	}
 	return Stat{
 		Kind:     KindDirectory,
 		Identity: id,
 	}, nil
-}
-
-type dirFrame struct {
-	handle *os.Root
-	id     ObjectId
-	owned  bool
-}
-
-func closeStack(stack []dirFrame) {
-	for i := len(stack) - 1; i >= 0; i-- {
-		if stack[i].owned {
-			_ = stack[i].handle.Close()
-		}
-	}
 }
 
 func checkCaps(profile Profile, enabled []Profile, caps RequestCapabilities) *Error {
@@ -541,88 +457,6 @@ func normalizeHops(maxHops int) (int, *Error) {
 		return 0, newError(ErrInvalidName, "max_symlink_hops must be between 1 and 40")
 	}
 	return maxHops, nil
-}
-
-func isSpecialMode(mode os.FileMode) bool {
-	return mode&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice|os.ModeIrregular) != 0
-}
-
-func stepDirectory(
-	stack *[]dirFrame,
-	pending *[]string,
-	component string,
-	profile Profile,
-	hops *int,
-	maxHops int,
-) *Error {
-	if component == "." {
-		return nil
-	}
-	if component == ".." {
-		if len(*stack) <= 1 {
-			return newPolicyError(ReasonEscape, "dot-dot step escapes held root")
-		}
-		last := (*stack)[len(*stack)-1]
-		if last.owned {
-			_ = last.handle.Close()
-		}
-		*stack = (*stack)[:len(*stack)-1]
-		return nil
-	}
-
-	current := (*stack)[len(*stack)-1].handle
-	fi, err := current.Lstat(component)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return newError(ErrNotFound, "component not found")
-		}
-		return newError(ErrIo, "lstat on component failed")
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		if profile == ProfileNoLinks {
-			return newPolicyError(ReasonLinkRefused, "symbolic link refused under no-links/v0")
-		}
-		if *hops >= maxHops {
-			return newPolicyError(ReasonHopLimit, "symlink hop limit exceeded")
-		}
-		*hops++
-		target, err := current.Readlink(component)
-		if err != nil {
-			return newError(ErrIo, "readlink failed")
-		}
-		targetParts, admErr := AdmittedComponents(normalizePlatformLinkTarget(target), profile, true)
-		if admErr != nil {
-			return admErr
-		}
-		*pending = append(targetParts, *pending...)
-		return nil
-	}
-	if isSpecialMode(fi.Mode()) {
-		return newPolicyError(ReasonSpecialFile, "special file refused")
-	}
-	if !fi.IsDir() {
-		return newError(ErrWrongType, "expected directory, found non-directory")
-	}
-
-	child, err := current.OpenRoot(component)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return newError(ErrNotFound, "directory not found")
-		}
-		return newError(ErrIo, "failed to open child directory handle")
-	}
-	childFi, err := child.Stat(".")
-	if err != nil || !os.SameFile(fi, childFi) {
-		_ = child.Close()
-		return newError(ErrIo, "directory identity changed during step")
-	}
-	childID, idErr := objectIDFromRoot(child, childFi)
-	if idErr != nil {
-		_ = child.Close()
-		return idErr
-	}
-	*stack = append(*stack, dirFrame{handle: child, id: childID, owned: true})
-	return nil
 }
 
 // OpenRead resolves name under profile and reads at most maxBytes from a regular file.
@@ -658,106 +492,34 @@ func (r *Root) openReadWith(profile Profile, name string, opts ReadOptions, enab
 	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
 		return nil, nil, capErr
 	}
-
-	stack := []dirFrame{{handle: r.osRoot, id: r.identity, owned: false}}
-	// The closure reads stack at return, so frames pushed during the walk are closed too.
-	defer func() { closeStack(stack) }()
-	pending := append([]string(nil), components...)
-	hops := 0
-
-	for len(pending) > 0 {
-		component := pending[0]
-		pending = pending[1:]
-
-		if len(pending) > 0 || component == "." || component == ".." {
-			if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-				return nil, nil, err
-			}
-			if len(pending) == 0 {
-				return nil, nil, newError(ErrWrongType, "resolved object is a directory, not a regular file")
-			}
-			continue
-		}
-
-		current := stack[len(stack)-1].handle
-		fi, err := current.Lstat(component)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, nil, newError(ErrNotFound, "file not found")
-			}
-			return nil, nil, newError(ErrIo, "lstat on leaf failed")
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			if profile == ProfileNoLinks {
-				return nil, nil, newPolicyError(ReasonLinkRefused, "symbolic link refused under no-links/v0")
-			}
-			if hops >= maxHops {
-				return nil, nil, newPolicyError(ReasonHopLimit, "symlink hop limit exceeded")
-			}
-			hops++
-			target, err := current.Readlink(component)
-			if err != nil {
-				return nil, nil, newError(ErrIo, "readlink failed")
-			}
-			targetParts, admErr := AdmittedComponents(normalizePlatformLinkTarget(target), profile, true)
-			if admErr != nil {
-				return nil, nil, admErr
-			}
-			pending = append(targetParts, pending...)
-			continue
-		}
-		if isSpecialMode(fi.Mode()) {
-			return nil, nil, newPolicyError(ReasonSpecialFile, "special file refused")
-		}
-		if fi.IsDir() {
-			return nil, nil, newError(ErrWrongType, "expected regular file, found directory")
-		}
-		if !fi.Mode().IsRegular() {
-			return nil, nil, newPolicyError(ReasonSpecialFile, "non-regular file refused")
-		}
-
-		f, err := current.OpenFile(component, os.O_RDONLY|platformNoFollowFlag, 0)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, nil, newError(ErrNotFound, "file not found")
-			}
-			return nil, nil, newError(ErrIo, "failed to open regular file")
-		}
-		openedFi, err := f.Stat()
-		if err != nil || !os.SameFile(fi, openedFi) || !openedFi.Mode().IsRegular() {
-			_ = f.Close()
-			return nil, nil, newError(ErrIo, "leaf identity or type changed during open")
-		}
-		id, idErr := objectIDFromFile(f, openedFi)
-		if idErr != nil {
-			_ = f.Close()
-			return nil, nil, idErr
-		}
-		// Read at most max_bytes plus one overflow byte. The limit saturates at
-		// math.MaxInt64 so a huge max_bytes never wraps to a negative limit.
-		limit := int64(math.MaxInt64)
-		if opts.MaxBytes < math.MaxInt64 {
-			limit = int64(opts.MaxBytes) + 1
-		}
-		data, err := io.ReadAll(io.LimitReader(f, limit))
-		if err != nil {
-			_ = f.Close()
-			return nil, nil, newError(ErrIo, "failed reading regular file")
-		}
-		if uint64(len(data)) > opts.MaxBytes {
-			_ = f.Close()
-			return nil, nil, newError(ErrBoundExceeded, "regular file length exceeds max_bytes")
-		}
-		held := &HeldFile{
-			file:       f,
-			identity:   id,
-			kind:       KindRegularFile,
-			generation: issueGeneration(),
-		}
-		return data, held, nil
+	data, f, id, err := r.sys.openRead(profile, name, components, maxHops, opts.MaxBytes)
+	if err != nil {
+		return nil, nil, err
 	}
+	return data, &HeldFile{
+		file:       f,
+		identity:   id,
+		kind:       KindRegularFile,
+		generation: issueGeneration(),
+	}, nil
+}
 
-	return nil, nil, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+// readBounded reads at most maxBytes plus one overflow byte from f and
+// refuses a file longer than maxBytes with bound_exceeded. The limit saturates
+// at math.MaxInt64 so a huge max_bytes never wraps to a negative limit.
+func readBounded(f io.Reader, maxBytes uint64) ([]byte, *Error) {
+	limit := int64(math.MaxInt64)
+	if maxBytes < math.MaxInt64 {
+		limit = int64(maxBytes) + 1
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, newError(ErrIo, "failed reading regular file")
+	}
+	if uint64(len(data)) > maxBytes {
+		return nil, newError(ErrBoundExceeded, "regular file length exceeds max_bytes")
+	}
+	return data, nil
 }
 
 // CreateExclusive resolves the parent of name under profile and creates a new regular file exclusively.
@@ -786,49 +548,9 @@ func (r *Root) createExclusiveWith(profile Profile, name string, opts CreateOpti
 	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
 		return nil, capErr
 	}
-
-	parentParts := components[:len(components)-1]
-	leaf := components[len(components)-1]
-
-	stack := []dirFrame{{handle: r.osRoot, id: r.identity, owned: false}}
-	// The closure reads stack at return, so frames pushed during the walk are closed too.
-	defer func() { closeStack(stack) }()
-	pending := append([]string(nil), parentParts...)
-	hops := 0
-
-	for len(pending) > 0 {
-		comp := pending[0]
-		pending = pending[1:]
-		if err := stepDirectory(&stack, &pending, comp, profile, &hops, maxHops); err != nil {
-			return nil, err
-		}
-	}
-
-	if leaf == "." || leaf == ".." {
-		return nil, newError(ErrAlreadyExists, "dot or dot-dot entry already exists")
-	}
-
-	parent := stack[len(stack)-1].handle
-	if _, err := parent.Lstat(leaf); err == nil {
-		return nil, newError(ErrAlreadyExists, "target entry already exists")
-	}
-
-	f, err := parent.OpenFile(leaf, os.O_WRONLY|os.O_CREATE|os.O_EXCL|platformNoFollowFlag, 0o600)
+	f, id, err := r.sys.createExclusive(profile, name, components, maxHops)
 	if err != nil {
-		if os.IsExist(err) {
-			return nil, newError(ErrAlreadyExists, "target entry already exists")
-		}
-		return nil, newError(ErrIo, "failed to create file exclusively")
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, newError(ErrUnknownMutationOutcome, "file was created but post-create stat failed")
-	}
-	id, idErr := objectIDFromFile(f, fi)
-	if idErr != nil {
-		_ = f.Close()
-		return nil, newError(ErrUnknownMutationOutcome, "file was created but post-create identity query failed")
+		return nil, err
 	}
 	return &HeldFile{
 		file:       f,
@@ -867,71 +589,14 @@ func (r *Root) readDirWith(profile Profile, name string, opts ReadDirOptions, en
 	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
 		return nil, capErr
 	}
-
-	stack := []dirFrame{{handle: r.osRoot, id: r.identity, owned: false}}
-	// The closure reads stack at return, so frames pushed during the walk are closed too.
-	defer func() { closeStack(stack) }()
-	pending := append([]string(nil), components...)
-	hops := 0
-
-	for len(pending) > 0 {
-		comp := pending[0]
-		pending = pending[1:]
-		if err := stepDirectory(&stack, &pending, comp, profile, &hops, maxHops); err != nil {
-			return nil, err
-		}
-	}
-
-	target := stack[len(stack)-1].handle
-	dirFile, err := target.Open(".")
+	entries, err := r.sys.readDir(profile, components, maxHops, opts.MaxEntries)
 	if err != nil {
-		return nil, newError(ErrIo, "failed to open target directory for reading")
-	}
-	defer func() { _ = dirFile.Close() }()
-
-	// Read in bounded batches so a huge directory is never loaded whole before
-	// the max_entries bound applies.
-	const readDirBatch = 256
-	entries := make([]DirEntry, 0)
-	for {
-		batch, err := dirFile.ReadDir(readDirBatch)
-		for _, de := range batch {
-			entryName := de.Name()
-			if entryName == "." || entryName == ".." {
-				continue
-			}
-			if obsErr := ValidateObservedEntryName(entryName); obsErr != nil {
-				return nil, obsErr
-			}
-			typ := de.Type()
-			if typ == os.ModeIrregular {
-				if fi, lerr := target.Lstat(entryName); lerr == nil {
-					typ = fi.Mode().Type()
-				}
-			}
-			var kind FileKind
-			switch {
-			case typ&os.ModeSymlink != 0:
-				kind = KindSymlink
-			case typ.IsDir():
-				kind = KindDirectory
-			case typ.IsRegular():
-				kind = KindRegularFile
-			default:
-				kind = KindOther
-			}
-			entries = append(entries, DirEntry{Name: entryName, Kind: kind})
-			if len(entries) > opts.MaxEntries {
-				return nil, newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, newError(ErrIo, "failed reading directory entries")
-		}
+		return nil, err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return entries, nil
 }
+
+// readDirBatch bounds each directory read, so a huge directory is never
+// loaded whole before the max_entries bound applies.
+const readDirBatch = 256
