@@ -286,7 +286,7 @@ func fsTypeFixture(t *testing.T) string {
 func wantFilesystemRefusal(t *testing.T, what string, err *root.Error, fs string) {
 	t.Helper()
 	wantKind(t, what, err, root.ErrUnsupportedCapability, "")
-	if got := root.ErrorFilesystem(err); got != fs {
+	if got := err.Filesystem(); got != fs {
 		t.Fatalf("%s: refusal names filesystem %q, want %q", what, got, fs)
 	}
 	if !strings.Contains(err.Error(), "(filesystem type "+fs+")") {
@@ -385,6 +385,10 @@ func TestIdentityRefusedType(t *testing.T) {
 	defer held.Close()
 	_, err = r.Stat()
 	wantFilesystemRefusal(t, "root stat", err, "overlayfs")
+	_, err = r.Identity()
+	wantFilesystemRefusal(t, "root identity", err, "overlayfs")
+	_, err = held.Identity()
+	wantFilesystemRefusal(t, "created held identity", err, "overlayfs")
 	_, err = root.OpenRootWith(dir, root.RootOptions{ExpectedIdentity: &id})
 	wantFilesystemRefusal(t, "expected-identity open_root", err, "overlayfs")
 	unmark()

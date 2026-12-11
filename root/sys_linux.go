@@ -96,3 +96,18 @@ func fstatfs(fd int, st *unix.Statfs_t) error {
 		}
 	}
 }
+
+// direntNameLen is the length of the NUL-terminated name of a getdents64
+// record.
+func direntNameLen(rec []byte) (int, bool) {
+	for i, c := range rec[direntNameOff:] {
+		if c == 0 {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// heldPathLeaf is not available on Linux: the stored spelling of a directory
+// comes from its parent's listing.
+func heldPathLeaf(int) ([]byte, bool) { return nil, false }

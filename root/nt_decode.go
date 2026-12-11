@@ -485,3 +485,44 @@ func remoteFromDeviceInfo(deviceType, characteristics uint32) bool {
 	}
 	return false
 }
+
+// shortFileID is the 64-bit file id a directory listing reports for the
+// 128-bit file id id: its low eight bytes, when the upper eight are zero and
+// the id is not zero.
+func shortFileID(id [16]byte) (uint64, bool) {
+	for _, b := range id[8:] {
+		if b != 0 {
+			return 0, false
+		}
+	}
+	low := binary.LittleEndian.Uint64(id[:8])
+	return low, low != 0
+}
+
+// normalizedNameLeaf decodes a FILE_NAME_INFO buffer (a 4-byte name length in
+// bytes, then the UTF-16 name) and returns the last component of the name.
+// It fails for an odd or overlong length and for an empty last component.
+func normalizedNameLeaf(b []byte) ([]uint16, bool) {
+	if len(b) < 4 {
+		return nil, false
+	}
+	nameBytes := binary.LittleEndian.Uint32(b)
+	if nameBytes%2 != 0 || uint64(nameBytes) > uint64(len(b)-4) {
+		return nil, false
+	}
+	name := make([]uint16, nameBytes/2)
+	for i := range name {
+		name[i] = binary.LittleEndian.Uint16(b[4+2*i:])
+	}
+	leaf := name
+	for i := len(name) - 1; i >= 0; i-- {
+		if name[i] == ntBackslash {
+			leaf = name[i+1:]
+			break
+		}
+	}
+	if len(leaf) == 0 {
+		return nil, false
+	}
+	return leaf, true
+}

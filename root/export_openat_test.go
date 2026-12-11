@@ -93,3 +93,10 @@ func MarkFilesystemType(id ObjectId, name string) (unmark func()) {
 	}
 	return func() { fsTypeHook = nil }
 }
+
+// ArmPostCreateFault arms a one-shot fault for the next create_exclusive: the
+// create succeeds, then the post-create fstat fails. ok is true where the
+// engine has the seam.
+func ArmPostCreateFault() (disarm func(), ok bool) {
+	return ArmCreateFault(CreateFaultPostCreateFstat, 0), true
+}

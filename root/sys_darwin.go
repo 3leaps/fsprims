@@ -5,7 +5,10 @@
 package root
 
 import (
+	"bytes"
+	"encoding/binary"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -42,4 +45,41 @@ func fstatfs(fd int, st *unix.Statfs_t) error {
 			return err
 		}
 	}
+}
+
+// direntNameLen is d_namlen of a dirent record.
+func direntNameLen(rec []byte) (int, bool) {
+	off := int(unsafe.Offsetof(unix.Dirent{}.Namlen))
+	if len(rec) < off+2 {
+		return 0, false
+	}
+	return int(binary.NativeEndian.Uint16(rec[off:])), true
+}
+
+// getpathWords is a MAXPATHLEN (1024-byte) F_GETPATH buffer, as 8-byte words.
+const getpathWords = 1024 / 8
+
+// heldPathLeaf is the last component of the path F_GETPATH reports for fd,
+// which carries the stored name of the object the descriptor holds.
+func heldPathLeaf(fd int) ([]byte, bool) {
+	words := new([getpathWords]uint64)
+	// The kernel writes at most MAXPATHLEN bytes, the size of words. The
+	// buffer is passed through the pointer-typed fcntl wrapper so it stays
+	// live and in place for the call; its type is never read.
+	for {
+		err := unix.FcntlFstore(uintptr(fd), unix.F_GETPATH, (*unix.Fstore_t)(unsafe.Pointer(words)))
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return nil, false
+		}
+		break
+	}
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(words)), 8*getpathWords)
+	if i := bytes.IndexByte(raw, 0); i >= 0 {
+		raw = raw[:i]
+	}
+	leaf := raw[bytes.LastIndexByte(raw, '/')+1:]
+	return append([]byte(nil), leaf...), true
 }

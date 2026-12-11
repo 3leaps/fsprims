@@ -47,6 +47,13 @@ import (
 //   - Directory listing. GetFileInformationByHandleEx(FileIdBothDirectoryInfo);
 //     the max_entries bound is applied while enumerating, and entries are never
 //     opened.
+//   - Walk. The start name is resolved like any other directory name, and its
+//     stored spelling is read from each resolved directory handle (see
+//     storedSpelling). Below the start directory every directory is listed
+//     with FileIdBothDirectoryInfo and descended with NtCreateFile(
+//     FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT) relative to its held
+//     parent; whatever it is by then decides a refusal. Reparse points are
+//     reported and never descended.
 //
 // Mappings:
 //
@@ -81,6 +88,10 @@ type rootSys struct {
 }
 
 func (s rootSys) close() error { return s.dir.Close() }
+
+// identityType is the filesystem type that decides whether the root's
+// identity is reported.
+func (s rootSys) identityType() fsType { return s.fstype }
 
 func closeHandles(stack []windows.Handle) {
 	for i := len(stack) - 1; i >= 0; i-- {
@@ -316,10 +327,10 @@ func (s rootSys) rootStack() ([]windows.Handle, *Error) {
 	return stack, err
 }
 
-func (s rootSys) openRead(profile Profile, name string, components []string, maxHops int, maxBytes uint64) ([]byte, *os.File, ObjectId, *Error) {
+func (s rootSys) openRead(profile Profile, name string, components []string, maxHops int, maxBytes uint64) ([]byte, *os.File, ObjectId, fsType, *Error) {
 	stack, serr := s.rootStack()
 	if serr != nil {
-		return nil, nil, ObjectId{}, serr
+		return nil, nil, ObjectId{}, fsType{}, serr
 	}
 	// The closure reads stack at return, so handles pushed during the walk are closed too.
 	defer func() { closeHandles(stack) }()
@@ -332,10 +343,10 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 
 		if len(pending) > 0 || component == "." || component == ".." {
 			if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-				return nil, nil, ObjectId{}, err
+				return nil, nil, ObjectId{}, fsType{}, err
 			}
 			if len(pending) == 0 {
-				return nil, nil, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+				return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
 			}
 			continue
 		}
@@ -347,7 +358,7 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 		case 0:
 			o, err := observe(h)
 			if err != nil {
-				return nil, nil, ObjectId{}, err
+				return nil, nil, ObjectId{}, fsType{}, err
 			}
 			obs = o
 		case statusFileIsADirectory:
@@ -355,11 +366,11 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 			// symlink is followed before its target type is checked).
 			ah, err := classifyOpen(current, component)
 			if err != nil {
-				return nil, nil, ObjectId{}, err
+				return nil, nil, ObjectId{}, fsType{}, err
 			}
 			o, err := observe(ah)
 			if err != nil {
-				return nil, nil, ObjectId{}, err
+				return nil, nil, ObjectId{}, fsType{}, err
 			}
 			if o.kind == observedNonDirectory {
 				o.close()
@@ -367,7 +378,7 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 			}
 			obs = o
 		default:
-			return nil, nil, ObjectId{}, mapNtstatus(st)
+			return nil, nil, ObjectId{}, fsType{}, mapNtstatus(st)
 		}
 
 		switch obs.kind {
@@ -375,40 +386,40 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 			id, err := s.identityOf(obs.h)
 			if err != nil {
 				obs.close()
-				return nil, nil, ObjectId{}, err
+				return nil, nil, ObjectId{}, fsType{}, err
 			}
 			f := os.NewFile(uintptr(obs.h), name)
 			data, rerr := readBounded(f, maxBytes)
 			if rerr != nil {
 				_ = f.Close()
-				return nil, nil, ObjectId{}, rerr
+				return nil, nil, ObjectId{}, fsType{}, rerr
 			}
-			return data, f, id, nil
+			return data, f, id, s.fstype, nil
 		case observedSymlink:
 			err := followSymlink(obs.h, profile, &pending, &hops, maxHops)
 			obs.close()
 			if err != nil {
-				return nil, nil, ObjectId{}, err
+				return nil, nil, ObjectId{}, fsType{}, err
 			}
 		case observedDirectory:
 			obs.close()
-			return nil, nil, ObjectId{}, newError(ErrWrongType, "expected regular file, found directory")
+			return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "expected regular file, found directory")
 		case observedOtherReparse:
-			return nil, nil, ObjectId{}, reparseRefused()
+			return nil, nil, ObjectId{}, fsType{}, reparseRefused()
 		default:
-			return nil, nil, ObjectId{}, specialFileRefused()
+			return nil, nil, ObjectId{}, fsType{}, specialFileRefused()
 		}
 	}
-	return nil, nil, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+	return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
 }
 
-func (s rootSys) createExclusive(profile Profile, name string, components []string, maxHops int) (*os.File, ObjectId, *Error) {
+func (s rootSys) createExclusive(profile Profile, name string, components []string, maxHops int) (*os.File, ObjectId, fsType, *Error) {
 	parentParts := components[:len(components)-1]
 	leaf := components[len(components)-1]
 
 	stack, serr := s.rootStack()
 	if serr != nil {
-		return nil, ObjectId{}, serr
+		return nil, ObjectId{}, fsType{}, serr
 	}
 	defer func() { closeHandles(stack) }()
 	pending := append([]string(nil), parentParts...)
@@ -418,28 +429,28 @@ func (s rootSys) createExclusive(profile Profile, name string, components []stri
 		component := pending[0]
 		pending = pending[1:]
 		if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-			return nil, ObjectId{}, err
+			return nil, ObjectId{}, fsType{}, err
 		}
 	}
 
 	if leaf == "." || leaf == ".." {
-		return nil, ObjectId{}, newError(ErrAlreadyExists, "dot or dot-dot entry already exists")
+		return nil, ObjectId{}, fsType{}, newError(ErrAlreadyExists, "dot or dot-dot entry already exists")
 	}
 
 	parent := stack[len(stack)-1]
 	if err := s.fstype.require(guaranteeCreate); err != nil {
-		return nil, ObjectId{}, err
+		return nil, ObjectId{}, fsType{}, err
 	}
 	h, st := createLeaf(parent, leaf)
 	if st != 0 {
-		return nil, ObjectId{}, classifyNtCreateFailure(st, func() leafState { return probeLeaf(parent, leaf) })
+		return nil, ObjectId{}, fsType{}, classifyNtCreateFailure(st, func() leafState { return probeLeaf(parent, leaf) })
 	}
 	id, err := s.postCreateIdentity(h)
 	if err != nil {
 		closeHandle(h)
-		return nil, ObjectId{}, newError(ErrUnknownMutationOutcome, "file was created but post-create FileIdInfo query failed")
+		return nil, ObjectId{}, fsType{}, newError(ErrUnknownMutationOutcome, "file was created but post-create FileIdInfo query failed")
 	}
-	return os.NewFile(uintptr(h), name), id, nil
+	return os.NewFile(uintptr(h), name), id, s.fstype, nil
 }
 
 // createLeaf is the exclusive-create open of leaf in parent. It is never

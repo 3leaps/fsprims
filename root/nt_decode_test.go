@@ -425,3 +425,57 @@ func TestWindowsFilesystemTable(t *testing.T) {
 		t.Fatalf("refusal: %v", err)
 	}
 }
+
+func TestShortFileIDNeedsAZeroExtendedNonzeroID(t *testing.T) {
+	var id [16]byte
+	if _, ok := shortFileID(id); ok {
+		t.Fatal("a zero id is usable")
+	}
+	binary.LittleEndian.PutUint64(id[:8], 0x0102030405060708)
+	if got, ok := shortFileID(id); !ok || got != 0x0102030405060708 {
+		t.Fatalf("got %#x, %v", got, ok)
+	}
+	id[15] = 1
+	if _, ok := shortFileID(id); ok {
+		t.Fatal("a 128-bit id with upper bits is usable as a 64-bit one")
+	}
+}
+
+func fileNameInfo(name []uint16, declared uint32) []byte {
+	b := make([]byte, 4+2*len(name))
+	binary.LittleEndian.PutUint32(b, declared)
+	for i, c := range name {
+		binary.LittleEndian.PutUint16(b[4+2*i:], c)
+	}
+	return b
+}
+
+func TestNormalizedNameLeafIsTheLastComponent(t *testing.T) {
+	for _, tc := range []struct{ name, leaf string }{
+		{`\Users\Me\StartFolder`, "StartFolder"},
+		{"\\Caf\u00e9", "Caf\u00e9"},
+		{"Bare", "Bare"},
+	} {
+		n := w(tc.name)
+		leaf, ok := normalizedNameLeaf(fileNameInfo(n, uint32(2*len(n))))
+		if !ok || !reflect.DeepEqual(leaf, w(tc.leaf)) {
+			t.Fatalf("%q: got %v, %v", tc.name, leaf, ok)
+		}
+	}
+	n := w(`\a\b`)
+	for what, b := range map[string][]byte{
+		"short header":    {1, 0},
+		"odd length":      fileNameInfo(n, 3),
+		"overlong length": fileNameInfo(n, uint32(2*len(n)+2)),
+		"empty leaf":      fileNameInfo(w(`\a\`), 6),
+		"empty name":      fileNameInfo(nil, 0),
+	} {
+		if leaf, ok := normalizedNameLeaf(b); ok {
+			t.Fatalf("%s: got %v", what, leaf)
+		}
+	}
+	// A declared length shorter than the buffer bounds the name.
+	if leaf, ok := normalizedNameLeaf(fileNameInfo(n, 4)); !ok || !reflect.DeepEqual(leaf, w("a")) {
+		t.Fatalf("bounded: got %v, %v", leaf, ok)
+	}
+}

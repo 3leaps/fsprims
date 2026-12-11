@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Package root provides typed local filesystem operations relative to a held
-// root under the filesystem-access/v0 contract. This release enforces the
-// containment/v0 profile only; see SupportedProfiles.
+// root under the filesystem-access/v0 contract. This release enforces both
+// profiles the contract defines, containment/v0 and no-links/v0; see
+// SupportedProfiles.
 package root
 
 import (
@@ -23,23 +24,18 @@ const (
 	// ProfileContainment allows relative symbolic links and ".." only while
 	// every visited directory object and link target stays within the held root.
 	ProfileContainment Profile = "containment/v0"
-	// ProfileNoLinks refuses symbolic links and reparse points on every component.
-	// The contract defines it; this release does not enforce it, and a request
-	// under it fails with ErrUnsupportedCapability.
+	// ProfileNoLinks refuses symbolic links on every component; on Windows it
+	// refuses every reparse point, symbolic links included, as reparse_refused.
 	ProfileNoLinks Profile = "no-links/v0"
 )
 
 // supportedProfiles lists the profiles this release enforces.
-var supportedProfiles = []Profile{ProfileContainment}
+var supportedProfiles = []Profile{ProfileContainment, ProfileNoLinks}
 
-// SupportedProfiles returns the profiles this release enforces, as a new slice.
-//
-// filesystem-access/v0 defines both ProfileContainment and ProfileNoLinks. This
-// release enforces containment/v0 only: OpenRead, CreateExclusive and ReadDir
-// (and their With variants) requested under any other profile, including
-// no-links/v0 and any unrecognized profile string, fail with
-// ErrUnsupportedCapability after name validation and before any resolution or
-// mutation.
+// SupportedProfiles returns the profiles this release enforces, as a new slice:
+// both profiles filesystem-access/v0 defines, ProfileContainment and
+// ProfileNoLinks. A string that is not a profile identifier is refused with
+// ErrInvalidName before name validation, resolution or mutation.
 func SupportedProfiles() []Profile {
 	return append([]Profile(nil), supportedProfiles...)
 }
@@ -75,6 +71,7 @@ const (
 	OpReadDir         Operation = "read_dir"
 	OpStat            Operation = "stat"
 	OpSameObject      Operation = "same_object"
+	OpWalk            Operation = "walk"
 )
 
 // AdversaryLevel identifies the adversary qualification level.
@@ -115,15 +112,48 @@ const (
 // Error is a path-free fsprims error value.
 //
 // A filesystem-type refusal (ErrUnsupportedCapability on a type that does not
-// allow the operation) also names the detected filesystem type in its Error
-// text, as "(filesystem type NAME)". The name is limited to a short run of
-// ASCII letters, digits, spaces and "._+-()"; it is never a host path.
+// allow the operation) also names the detected filesystem type, in Filesystem
+// and in its Error text as "(filesystem type NAME)". The name is limited to a
+// short run of ASCII letters, digits, spaces and "._+-()"; it is never a host
+// path.
+//
+// A refused Walk may also carry the observed in-root path of the entry or
+// directory where it failed (ObservedPath). Those are names read from the
+// tree, so they are kept out of the Error text.
 type Error struct {
 	Kind   ErrorKind
 	Reason PolicyReason
 	Detail string
 
-	filesystem string
+	filesystem   string
+	observedPath []string
+}
+
+// Filesystem is the detected filesystem type named by a filesystem-type
+// refusal, or "" for any other error.
+func (e *Error) Filesystem() string { return e.filesystem }
+
+// ObservedPath is, for a refused Walk, the observed in-root path (root-relative
+// components) of the first failing entry, or of the verified directory whose
+// enumeration failed; nil otherwise. It is set only for ErrInvalidName,
+// ErrWrongType, ErrPolicyDenied, ErrIo and ErrNotFound, and only when the
+// failure has a verified, representable observation. The result is a copy.
+func (e *Error) ObservedPath() []string {
+	if e.observedPath == nil {
+		return nil
+	}
+	return append([]string{}, e.observedPath...)
+}
+
+// withObservedPath attaches a walk's observed in-root path to e and returns
+// e. It is ignored for the categories that never carry one (bound_exceeded,
+// unsupported_capability, already_exists, unknown_mutation_outcome).
+func (e *Error) withObservedPath(path []string) *Error {
+	switch e.Kind {
+	case ErrInvalidName, ErrWrongType, ErrPolicyDenied, ErrIo, ErrNotFound:
+		e.observedPath = append([]string{}, path...)
+	}
+	return e
 }
 
 func (e *Error) Error() string {
@@ -167,6 +197,53 @@ const (
 type DirEntry struct {
 	Name string   `json:"name"`
 	Kind FileKind `json:"kind"`
+}
+
+// WalkDescent is how Walk treated an observed entry.
+type WalkDescent string
+
+const (
+	// DescentDescended: a directory opened and enumerated.
+	DescentDescended WalkDescent = "descended"
+	// DescentNotDescendedDepthLimit: a directory at MaxDepth, reported but not
+	// opened.
+	DescentNotDescendedDepthLimit WalkDescent = "not_descended_depth_limit"
+	// DescentNotApplicable: not a directory; never opened or descended.
+	DescentNotApplicable WalkDescent = "not_applicable"
+)
+
+// WalkEntry is one entry observed by Walk.
+type WalkEntry struct {
+	// ObservedPath is the physical path relative to the held root, one raw
+	// observed name per component (start directory components first).
+	ObservedPath []string `json:"observed_path"`
+	// Kind is the observed kind at enumeration time.
+	Kind FileKind `json:"kind"`
+	// Depth is 1 for children of the start directory, d+1 below a depth-d
+	// directory.
+	Depth int `json:"depth"`
+	// Descent is whether the entry was descended.
+	Descent WalkDescent `json:"descent"`
+}
+
+// Walk is a completed walk (Root.WalkWith).
+//
+// It is complete within MaxDepth for a tree that does not change during the
+// walk (stable_tree); it is not a snapshot under concurrent change. Entries
+// carry no object identity: hold a handle and use HeldFile.Stat or SameObject
+// when continuity matters.
+type Walk struct {
+	// ResolvedPath is the physical path of the start directory relative to the
+	// held root (empty for the root itself), in its stored spelling. Under
+	// containment/v0 it can differ from the requested name when the name
+	// traverses a link.
+	ResolvedPath []string `json:"resolved_path"`
+	// Entries is every observed entry below the start directory, sorted by
+	// ObservedPath. The start directory, "." and ".." are excluded.
+	Entries []WalkEntry `json:"entries"`
+	// DepthPruned is true when any directory was reported at MaxDepth without
+	// descent.
+	DepthPruned bool `json:"depth_pruned"`
 }
 
 // ObjectId is the raw platform object identity under F6.
@@ -217,12 +294,29 @@ type ReadDirOptions struct {
 	Capabilities   RequestCapabilities
 }
 
+// WalkOptions configures WalkWith.
+type WalkOptions struct {
+	// MaxEntries is the maximum number of entries across the whole walk
+	// (0..MaxWalkEntries); one more refuses the walk with ErrBoundExceeded.
+	MaxEntries int
+	// MaxDepth is the maximum depth (1..MaxWalkDepth): directories at this
+	// depth are reported with DescentNotDescendedDepthLimit and not opened.
+	MaxDepth int
+	// MaxSymlinkHops is the hop budget for resolving the start name under
+	// containment/v0 (1..40; 0 selects the default, 40). Below the start
+	// directory no link is ever followed.
+	MaxSymlinkHops int
+	Capabilities   RequestCapabilities
+}
+
 const (
 	MaxNameBytes          = 4096
 	DefaultMaxBytes       = 9007199254740991
 	DefaultMaxSymlinkHops = 40
 	MaxSymlinkHops        = 40
 	MaxReadDirEntries     = 65536
+	MaxWalkEntries        = 131072
+	MaxWalkDepth          = 256
 )
 
 var nextGeneration uint64
@@ -324,13 +418,22 @@ type HeldFile struct {
 	file       *os.File
 	identity   ObjectId
 	kind       FileKind
+	fstype     fsType
 	generation uint64
 }
 
 func (h *HeldFile) File() *os.File { return h.file }
 
-// Identity is the object identity captured when the handle was acquired.
-func (h *HeldFile) Identity() ObjectId         { return h.identity }
+// Identity is the object identity captured when the handle was acquired. It
+// is refused with ErrUnsupportedCapability, naming the filesystem type, when
+// object identity is refused on the filesystem type the file is on.
+func (h *HeldFile) Identity() (ObjectId, *Error) {
+	if err := h.fstype.require(guaranteeIdentity); err != nil {
+		return ObjectId{}, err
+	}
+	return h.identity, nil
+}
+
 func (h *HeldFile) LifetimeGeneration() uint64 { return h.generation }
 func (h *HeldFile) Close() error               { return h.file.Close() }
 
@@ -411,8 +514,16 @@ func OpenRootWith(path string, opts RootOptions) (*Root, *Error) {
 	}, nil
 }
 
-// Identity is the object identity captured when the root was opened.
-func (r *Root) Identity() ObjectId         { return r.identity }
+// Identity is the object identity captured when the root was opened. It is
+// refused with ErrUnsupportedCapability, naming the filesystem type, when
+// object identity is refused on the root's filesystem type.
+func (r *Root) Identity() (ObjectId, *Error) {
+	if err := r.sys.identityType().require(guaranteeIdentity); err != nil {
+		return ObjectId{}, err
+	}
+	return r.identity, nil
+}
+
 func (r *Root) LifetimeGeneration() uint64 { return r.generation }
 func (r *Root) Close() error               { return r.sys.close() }
 
@@ -492,7 +603,7 @@ func (r *Root) openReadWith(profile Profile, name string, opts ReadOptions, enab
 	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
 		return nil, nil, capErr
 	}
-	data, f, id, err := r.sys.openRead(profile, name, components, maxHops, opts.MaxBytes)
+	data, f, id, fstype, err := r.sys.openRead(profile, name, components, maxHops, opts.MaxBytes)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -500,6 +611,7 @@ func (r *Root) openReadWith(profile Profile, name string, opts ReadOptions, enab
 		file:       f,
 		identity:   id,
 		kind:       KindRegularFile,
+		fstype:     fstype,
 		generation: issueGeneration(),
 	}, nil
 }
@@ -548,7 +660,7 @@ func (r *Root) createExclusiveWith(profile Profile, name string, opts CreateOpti
 	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
 		return nil, capErr
 	}
-	f, id, err := r.sys.createExclusive(profile, name, components, maxHops)
+	f, id, fstype, err := r.sys.createExclusive(profile, name, components, maxHops)
 	if err != nil {
 		return nil, err
 	}
@@ -556,6 +668,7 @@ func (r *Root) createExclusiveWith(profile Profile, name string, opts CreateOpti
 		file:       f,
 		identity:   id,
 		kind:       KindRegularFile,
+		fstype:     fstype,
 		generation: issueGeneration(),
 	}, nil
 }
@@ -597,6 +710,92 @@ func (r *Root) readDirWith(profile Profile, name string, opts ReadDirOptions, en
 	return entries, nil
 }
 
-// readDirBatch bounds each directory read, so a huge directory is never
-// loaded whole before the max_entries bound applies.
-const readDirBatch = 256
+// Walk resolves the start directory name under profile, then walks below it
+// without following any link, bounded by maxEntries and maxDepth.
+//
+// It refuses the whole walk, with no partial entries, on the first failure: a
+// start name that does not resolve to a directory, more than maxEntries
+// entries (ErrBoundExceeded), a directory that must be descended but has an
+// inadmissible name (ErrInvalidName) or is no longer a directory when opened,
+// a traversed filesystem type that refuses resolution or walking, or an I/O
+// failure. See Error.ObservedPath.
+func (r *Root) Walk(profile Profile, name string, maxEntries, maxDepth int) (Walk, *Error) {
+	return r.WalkWith(profile, name, WalkOptions{MaxEntries: maxEntries, MaxDepth: maxDepth, MaxSymlinkHops: DefaultMaxSymlinkHops})
+}
+
+// WalkWith walks with explicit WalkOptions. See Walk.
+func (r *Root) WalkWith(profile Profile, name string, opts WalkOptions) (Walk, *Error) {
+	return r.walkWith(profile, name, opts, supportedProfiles)
+}
+
+func (r *Root) walkWith(profile Profile, name string, opts WalkOptions, enabled []Profile) (Walk, *Error) {
+	if shapeErr := checkProfileID(profile); shapeErr != nil {
+		return Walk{}, shapeErr
+	}
+	components, admErr := AdmittedComponents(name, profile, false)
+	if admErr != nil {
+		return Walk{}, admErr
+	}
+	maxHops, hopErr := normalizeHops(opts.MaxSymlinkHops)
+	if hopErr != nil {
+		return Walk{}, hopErr
+	}
+	if opts.MaxEntries < 0 || opts.MaxEntries > MaxWalkEntries {
+		return Walk{}, newError(ErrInvalidName, "max_entries must be between 0 and 131072")
+	}
+	if opts.MaxDepth < 1 || opts.MaxDepth > MaxWalkDepth {
+		return Walk{}, newError(ErrInvalidName, "max_depth must be between 1 and 256")
+	}
+	if capErr := checkCaps(profile, enabled, opts.Capabilities); capErr != nil {
+		return Walk{}, capErr
+	}
+	w, err := r.sys.walk(profile, components, maxHops, opts.MaxEntries, opts.MaxDepth)
+	if err != nil {
+		return Walk{}, err
+	}
+	sort.Slice(w.Entries, func(i, j int) bool { return pathLess(w.Entries[i].ObservedPath, w.Entries[j].ObservedPath) })
+	return w, nil
+}
+
+// walkDescentHook, when set by a test, runs before every walk descent open
+// with the name about to be opened, so the entry can be replaced between its
+// observation and its descent. Nil outside tests.
+var walkDescentHook func(name string)
+
+// pathLess orders observed paths component by component, a prefix first.
+func pathLess(a, b []string) bool {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i] != b[i] {
+			return a[i] < b[i]
+		}
+	}
+	return len(a) < len(b)
+}
+
+// walkDescentFor is how Walk treats an entry of kind observed at depth.
+func walkDescentFor(kind FileKind, depth, maxDepth int) WalkDescent {
+	switch {
+	case kind != KindDirectory:
+		return DescentNotApplicable
+	case depth < maxDepth:
+		return DescentDescended
+	default:
+		return DescentNotDescendedDepthLimit
+	}
+}
+
+// descendable refuses a directory that must be descended but has a name that
+// is not an admissible single component: it is never resolved through another
+// spelling.
+func descendable(name string, path []string) *Error {
+	if parts, err := AdmittedComponents(name, ProfileNoLinks, false); err != nil || len(parts) != 1 {
+		return newError(ErrInvalidName, "a directory that must be descended has an inadmissible name").withObservedPath(path)
+	}
+	return nil
+}
+
+// childPath is parent with name appended, in a new slice.
+func childPath(parent []string, name string) []string {
+	out := make([]string, 0, len(parent)+1)
+	return append(append(out, parent...), name)
+}

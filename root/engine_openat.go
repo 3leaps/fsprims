@@ -6,7 +6,6 @@ package root
 
 import (
 	"errors"
-	"io"
 	"os"
 	"strings"
 	"unicode/utf8"
@@ -32,6 +31,10 @@ type rootSys struct {
 }
 
 func (s rootSys) close() error { return s.dir.Close() }
+
+// identityType is the filesystem type that decides whether the root's
+// identity is reported.
+func (s rootSys) identityType() fsType { return s.fstype }
 
 // frame is a directory handle on the resolution stack, with its identity and
 // the filesystem type it is on.
@@ -219,13 +222,13 @@ func (s rootSys) rootStack() ([]frame, *Error) {
 	return stack, err
 }
 
-func (s rootSys) openRead(profile Profile, name string, components []string, maxHops int, maxBytes uint64) ([]byte, *os.File, ObjectId, *Error) {
+func (s rootSys) openRead(profile Profile, name string, components []string, maxHops int, maxBytes uint64) ([]byte, *os.File, ObjectId, fsType, *Error) {
 	if err := s.fstype.require(guaranteeResolve); err != nil {
-		return nil, nil, ObjectId{}, err
+		return nil, nil, ObjectId{}, fsType{}, err
 	}
 	stack, serr := s.rootStack()
 	if serr != nil {
-		return nil, nil, ObjectId{}, serr
+		return nil, nil, ObjectId{}, fsType{}, serr
 	}
 	// The closure reads stack at return, so frames pushed during the walk are closed too.
 	defer func() { closeFrames(stack) }()
@@ -238,10 +241,10 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 
 		if len(pending) > 0 || component == "." || component == ".." {
 			if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-				return nil, nil, ObjectId{}, err
+				return nil, nil, ObjectId{}, fsType{}, err
 			}
 			if len(pending) == 0 {
-				return nil, nil, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+				return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
 			}
 			continue
 		}
@@ -252,70 +255,71 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 			return readOpenedLeaf(fd, name, maxBytes)
 		}
 		if errnoOf(err) == unix.ENOENT {
-			return nil, nil, ObjectId{}, newError(ErrNotFound, "file not found")
+			return nil, nil, ObjectId{}, fsType{}, newError(ErrNotFound, "file not found")
 		}
 		// Any other leaf-open failure is classified by a no-follow stat of the
 		// entry: a socket gives ENXIO (Linux) or EOPNOTSUPP (macOS), not a
 		// type-specific errno.
 		if cerr := classifyOpenFailure(current, component, err, profile, &pending, &hops, maxHops, false); cerr != nil {
-			return nil, nil, ObjectId{}, cerr
+			return nil, nil, ObjectId{}, fsType{}, cerr
 		}
 	}
-	return nil, nil, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+	return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
 }
 
 // readOpenedLeaf inspects a leaf opened by openRead and, if it is a regular
 // file on a filesystem type that allows reading, reads it within maxBytes.
 // The descriptor is owned: it is closed unless returned as the held file.
-func readOpenedLeaf(fd int, name string, maxBytes uint64) ([]byte, *os.File, ObjectId, *Error) {
+func readOpenedLeaf(fd int, name string, maxBytes uint64) ([]byte, *os.File, ObjectId, fsType, *Error) {
 	var st unix.Stat_t
 	if err := fstat(fd, &st); err != nil {
 		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, mapErrno(err)
+		return nil, nil, ObjectId{}, fsType{}, mapErrno(err)
 	}
 	switch ft := fileTypeOf(&st); {
 	case ft == typeRegular:
 	case ft == typeDirectory:
 		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, newError(ErrWrongType, "expected regular file, found directory")
+		return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "expected regular file, found directory")
 	case ft == typeSymlink:
 		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, newPolicyError(ReasonLinkRefused, "symbolic link refused")
+		return nil, nil, ObjectId{}, fsType{}, newPolicyError(ReasonLinkRefused, "symbolic link refused")
 	default:
 		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, newPolicyError(ReasonSpecialFile, "special file refused")
+		return nil, nil, ObjectId{}, fsType{}, newPolicyError(ReasonSpecialFile, "special file refused")
 	}
 	// The leaf can be a file mount from another filesystem, and an overlayfs
 	// file can report its layer's device: read the type from the leaf's own
 	// handle before reading.
 	id := statObjectID(&st)
-	if err := detectFsTypeOf(fd, &id).require(guaranteeResolve); err != nil {
+	leafType := detectFsTypeOf(fd, &id)
+	if err := leafType.require(guaranteeResolve); err != nil {
 		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, err
+		return nil, nil, ObjectId{}, fsType{}, err
 	}
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, unix.O_RDONLY); err != nil {
 		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, newError(ErrIo, "failed to clear O_NONBLOCK on regular file")
+		return nil, nil, ObjectId{}, fsType{}, newError(ErrIo, "failed to clear O_NONBLOCK on regular file")
 	}
 	f := os.NewFile(uintptr(fd), name)
 	data, rerr := readBounded(f, maxBytes)
 	if rerr != nil {
 		_ = f.Close()
-		return nil, nil, ObjectId{}, rerr
+		return nil, nil, ObjectId{}, fsType{}, rerr
 	}
-	return data, f, id, nil
+	return data, f, id, leafType, nil
 }
 
-func (s rootSys) createExclusive(profile Profile, name string, components []string, maxHops int) (*os.File, ObjectId, *Error) {
+func (s rootSys) createExclusive(profile Profile, name string, components []string, maxHops int) (*os.File, ObjectId, fsType, *Error) {
 	parentParts := components[:len(components)-1]
 	leaf := components[len(components)-1]
 
 	if err := s.fstype.require(guaranteeResolve); err != nil {
-		return nil, ObjectId{}, err
+		return nil, ObjectId{}, fsType{}, err
 	}
 	stack, serr := s.rootStack()
 	if serr != nil {
-		return nil, ObjectId{}, serr
+		return nil, ObjectId{}, fsType{}, serr
 	}
 	defer func() { closeFrames(stack) }()
 	pending := append([]string(nil), parentParts...)
@@ -325,28 +329,28 @@ func (s rootSys) createExclusive(profile Profile, name string, components []stri
 		component := pending[0]
 		pending = pending[1:]
 		if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-			return nil, ObjectId{}, err
+			return nil, ObjectId{}, fsType{}, err
 		}
 	}
 
 	if leaf == "." || leaf == ".." {
-		return nil, ObjectId{}, newError(ErrAlreadyExists, "dot or dot-dot entry already exists")
+		return nil, ObjectId{}, fsType{}, newError(ErrAlreadyExists, "dot or dot-dot entry already exists")
 	}
 
 	parent := stack[len(stack)-1]
 	if err := parent.fstype.require(guaranteeCreate); err != nil {
-		return nil, ObjectId{}, err
+		return nil, ObjectId{}, fsType{}, err
 	}
 	fd, err := createLeaf(parent.fd, leaf, createFlags)
 	if err != nil {
-		return nil, ObjectId{}, classifyCreateFailure(parent.fd, leaf, err)
+		return nil, ObjectId{}, fsType{}, classifyCreateFailure(parent.fd, leaf, err)
 	}
 	var st unix.Stat_t
 	if err := postCreateFstat(fd, &st); err != nil {
 		_ = unix.Close(fd)
-		return nil, ObjectId{}, newError(ErrUnknownMutationOutcome, "file was created but post-create fstat failed")
+		return nil, ObjectId{}, fsType{}, newError(ErrUnknownMutationOutcome, "file was created but post-create fstat failed")
 	}
-	return os.NewFile(uintptr(fd), name), statObjectID(&st), nil
+	return os.NewFile(uintptr(fd), name), statObjectID(&st), parent.fstype, nil
 }
 
 // Test seams for create_exclusive. Both are nil outside tests.
@@ -428,53 +432,30 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxE
 	}
 
 	target := stack[len(stack)-1].fd
-	streamFd, err := openat(target, ".", listOpenFlags, 0)
-	if err != nil {
-		return nil, mapErrno(err)
-	}
-	// Entries are read from this descriptor. An entry whose type the
-	// directory does not report is typed by fstatat(AT_SYMLINK_NOFOLLOW)
-	// relative to it.
-	stream := os.NewFile(uintptr(streamFd), ".")
-	defer func() { _ = stream.Close() }()
-
 	entries := make([]DirEntry, 0)
-	for {
-		batch, rerr := stream.ReadDir(readDirBatch)
-		for _, de := range batch {
-			entryName := de.Name()
-			if entryName == "." || entryName == ".." {
-				continue
-			}
-			if !utf8.ValidString(entryName) {
-				return nil, newError(ErrInvalidName, "non-UTF-8 directory entry encountered during read_dir")
-			}
-			if obsErr := ValidateObservedEntryName(entryName); obsErr != nil {
-				return nil, obsErr
-			}
-			typ := de.Type()
-			var kind FileKind
-			switch {
-			case typ&os.ModeSymlink != 0:
-				kind = KindSymlink
-			case typ.IsDir():
-				kind = KindDirectory
-			case typ.IsRegular():
-				kind = KindRegularFile
-			default:
-				kind = KindOther
-			}
-			entries = append(entries, DirEntry{Name: entryName, Kind: kind})
-			if len(entries) > maxEntries {
-				return nil, newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
-			}
+	err := forEachDirent(target, func(raw []byte, ft fileType) *Error {
+		if !utf8.Valid(raw) {
+			return newError(ErrInvalidName, "non-UTF-8 directory entry encountered during read_dir")
 		}
-		if rerr == io.EOF {
-			break
+		entryName := string(raw)
+		if obsErr := ValidateObservedEntryName(entryName); obsErr != nil {
+			return obsErr
 		}
-		if rerr != nil {
-			return nil, mapErrno(rerr)
+		// An entry whose type the directory does not report is typed by
+		// fstatat(AT_SYMLINK_NOFOLLOW) relative to the listed directory; one
+		// that is gone by then is not_found.
+		ft, terr := entryType(target, entryName, ft)
+		if terr != nil {
+			return terr
 		}
+		entries = append(entries, DirEntry{Name: entryName, Kind: entryKindOf(ft)})
+		if len(entries) > maxEntries {
+			return newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return entries, nil
 }

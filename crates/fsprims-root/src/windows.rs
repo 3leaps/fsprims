@@ -1129,14 +1129,23 @@ fn classify_dir_entry(attributes: u32, ea_size: u32) -> FileKind {
 
 /// The stored spelling of the directory `child`, just opened from `parent`
 /// by `requested`: the leaf of the held handle's normalized name (long name,
-/// stored case). Where the filesystem does not report a normalized name, the
-/// parent's listing supplies the entry whose file id is the child's,
+/// stored case), accepted when that name, opened from `parent` without
+/// following a reparse point, is the child (`FileIdInfo`); a name that is
+/// another object, or is absent, gives `io_error`. Where the filesystem does
+/// not report a normalized name, or the check cannot read both identities,
+/// the parent's listing supplies the entry whose file id is the child's,
 /// preferring the requested name; with no usable file id, the requested
 /// spelling is kept only when the listing holds exactly that name. A parent
 /// that cannot be listed, or a listing that cannot verify the name, refuses
 /// the walk with `unsupported_capability`; a child missing from its parent's
 /// listing gives `io_error`.
 fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -> Result<String> {
+    let not_in_parent = || {
+        Error::new(
+            ErrorKind::Io,
+            "a resolved directory is not in its parent's listing",
+        )
+    };
     if let Ok(leaf) = ffi::normalized_name_leaf(child) {
         let name = String::from_utf16(&leaf).map_err(|_| {
             Error::new(
@@ -1145,7 +1154,11 @@ fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -
             )
         })?;
         validate_observed_entry_name(&name)?;
-        return Ok(name);
+        match leaf_names_child(parent, child, &name) {
+            Some(true) => return Ok(name),
+            Some(false) => return Err(not_in_parent()),
+            None => {}
+        }
     }
     let unverifiable = || {
         Error::new(
@@ -1188,11 +1201,29 @@ fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -
     }
     match (want, matched) {
         (Some(_), Some(name)) => Ok(name),
-        (Some(_), None) => Err(Error::new(
-            ErrorKind::Io,
-            "a resolved directory is not in its parent's listing",
-        )),
+        (Some(_), None) => Err(not_in_parent()),
         (None, _) => Err(unverifiable()),
+    }
+}
+
+/// Whether `name`, opened from `parent` with an attribute-only,
+/// `FILE_OPEN_REPARSE_POINT` open, is `child` (`FileIdInfo`). A name absent
+/// from `parent` is not the child; `None` when the name could not be opened
+/// otherwise or an identity could not be read.
+fn leaf_names_child(parent: &OwnedHandle, child: &OwnedHandle, name: &str) -> Option<bool> {
+    match ffi::nt_open(
+        parent,
+        name,
+        ffi::READ_ATTRIBUTES,
+        ffi::DISP_OPEN,
+        ffi::OPT_OPEN_REPARSE_POINT,
+    ) {
+        Ok(h) => match (ffi::file_id(&h), ffi::file_id(child)) {
+            (Ok(got), Ok(want)) => Some(got == want),
+            _ => None,
+        },
+        Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => Some(false),
+        Err(_) => None,
     }
 }
 

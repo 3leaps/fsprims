@@ -7,20 +7,23 @@ through the claim in this directory. The vendored corpus is never edited.
 
 ## The claim
 
-This release enforces `containment/v0` and `no-links/v0` in Rust and
-TypeScript and `containment/v0` only in Go, and refuses the `no_xdev` request
-capability with `unsupported_capability`. It offers `walk` in Rust and
-TypeScript only, and does not offer `write_atomic_exclusive`. `walk` refuses
+This release enforces `containment/v0` and `no-links/v0` in Rust, TypeScript
+and Go, and refuses the `no_xdev` request capability with
+`unsupported_capability`. It offers `walk` in every tree, and does not offer
+`write_atomic_exclusive`. `walk` refuses
 with `unsupported_capability`, before enumeration and with no observed path, a
 start whose stored spelling cannot be verified with the caller's permissions:
 on Unix other than macOS, a start component below an ancestor that can be
 searched but not listed, unless it is an ASCII name in a case-exact directory.
 That cell needs directory permissions the recipe corpus does not express; it is
 graded natively by `crates/fsprims-root/tests/walk_spelling.rs`
-(`walk_start_below_a_search_only_ancestor`: a non-ASCII name is refused, while
-ASCII names and the same names below a listable ancestor resolve). On Windows
+(`walk_start_below_a_search_only_ancestor`) and `root/walk_unix_test.go`
+(`TestWalkStartBelowASearchOnlyAncestor`): a non-ASCII name is refused, while
+ASCII names and the same names below a listable ancestor resolve. On Windows
 the stored spelling comes from the held handle's normalized name, which NTFS
-and ReFS always report; the fallback refusal, for a filesystem that reports
+and ReFS always report, accepted when that name, opened from the parent
+without following a reparse point, is the same file (`FileIdInfo`); the
+fallback refusal, for a filesystem that reports
 neither a normalized name nor a file id the parent's listing can match, or
 whose parent cannot be listed, is not exercised on any graded cell.
 [`claims.json`](claims.json) records that and gives every vendored case
@@ -30,19 +33,13 @@ exactly one grade:
 | ----- | ------- |
 | `as_vendored` | Run as written; the vendored expectation holds. Every case of an offered operation, under either profile, except those graded `refused`. |
 | `refused` | A path operation that requests `no_xdev` where the vendored expectation assumes the capability is available: refused with `unsupported_capability`, leaving the tree unchanged. |
-| `not_claimed` | A case of an operation this release does not offer (`write_atomic_exclusive`), or of one a tree does not offer (`walk` in Go): neither modelled nor run there, and nothing is claimed for it. |
+| `not_claimed` | A case of an operation this release does not offer (`write_atomic_exclusive`): neither modelled nor run, and nothing is claimed for it. |
 
-`trees` records a tree whose enforced profiles differ: Go does not enforce
-`no-links/v0`. An entry's `go` grade replaces its grade for the Go tree only;
-`"go": "refused"` marks a `no-links/v0` path operation that Go refuses with
-`unsupported_capability`, leaving the tree unchanged. A `no-links/v0` case
-refused earlier by name validation keeps its vendored grade in Go. The Go
-tree's `operations` lists the operations it does not offer (`walk`); every
-case of such an operation carries `"go": "not_claimed"`, and no other case
-does.
+`trees` would record a tree whose enforced profiles or offered operations
+differ from the claim, with a per-entry grade for that tree; it is empty:
+every tree enforces the whole claim.
 
-On Windows the Rust and TypeScript runners, and the Go walker jobs, grade a
-`no-links/v0` expectation of `link_refused` natively as `reparse_refused`: the
+On Windows every runner grades a `no-links/v0` expectation of `link_refused` natively as `reparse_refused`: the
 contract refuses every reparse point under `no-links/v0` on Windows, and the
 recipe states the portable reason.
 
@@ -58,7 +55,7 @@ with the vendored contract interpreter, never with an fsprims tree: the claim pi
 matches [`contract/PIN.md`](../contract/PIN.md), every vendored id is graded once
 with a grade allowed for its operation and request, and every grade and vector
 holds under the interpreter plus refusal of the unavailable `no_xdev`
-capability, both for the claimed profiles and for each tree's own.
+capability.
 
 ## Rules
 
@@ -85,18 +82,14 @@ capability, both for the claimed profiles and for each tree's own.
   mutation witnesses).
 - **Rust (`fsprims-root`):** `crates/fsprims-root/tests/conformance.rs`
   (`cargo test -p fsprims-root --test conformance --locked`).
-- **Go (`github.com/3leaps/fsprims/root`, preview):** `root/root_test.go`
+- **Go (`github.com/3leaps/fsprims/root`):** `root/root_test.go`
   (`CGO_ENABLED=0 GOWORK=off go test ./root`).
 - **TypeScript (`@3leaps/fsprims`):** `bindings/typescript/fsprims/test/conformance.test.cjs`
   under Node, Bun and Deno.
 
 Each runner grades the vendored corpus of the offered operations as written
 with a logical model, then grades natively every claimed job (one per claimed
-vendored case, as `<grade>/<case id>`, with the Go runner using the `go` grade)
-and every fsprims vector. The Go runner also grades the vendored `no-links/v0`
-path-operation cases as written (`walker/<case id>`) against its unexported
-walker with both profiles enabled; a `no_xdev` request there expects the
-claim's refusal.
+vendored case, as `<grade>/<case id>`) and every fsprims vector.
 
 ### Native grading
 
@@ -163,17 +156,15 @@ executed. Go counts a job only when its subtest ran without skipping. When
 
 | Job | Reason | darwin | linux | windows |
 | --- | ------ | ------ | ----- | ------- |
-| `as_vendored/create-unknown-mutation` | no post-create fault injection seam is reachable from integration tests | all | all | all |
+| `as_vendored/create-unknown-mutation` | no post-create fault injection seam is reachable from integration tests (Go arms one from its in-package test build) | Rust, TypeScript | Rust, TypeScript | Rust, TypeScript |
 | `as_vendored/malformed-link-target` | a symbolic link target cannot contain NUL | all | all | all |
 | `as_vendored/root-unmapped-reference`, `as_vendored/root-unmapped-no-xdev`, `as_vendored/root-unmapped-concurrent` | `open_root` takes a path, and resolving a `root_ref` binding is the caller's job, so an unmapped reference has no native form | all | all | all |
 | `as_vendored/same-object-reopened-refused` | a Rust `HeldFile` closes only when it is dropped or consumed, so a closed handle cannot be passed | Rust | Rust | Rust |
-| `as_vendored/fifo-root`, `as_vendored/fifo-leaf-containment`, `as_vendored/fifo-component` (Go: `refused/`), `as_vendored/read-dir-observes-fifo` (Go: `refused/`) | Windows has no FIFOs | | | all |
-| `walker/fifo-component`, `walker/read-dir-observes-fifo` | Windows has no FIFOs | | | Go |
-| `as_vendored/walk-dir-replaced-by-link` | replacing a directory between its observation and its descent needs a hook inside `walk`; the Rust unit test `walk_descent_into_replaced_directory_is_refused` covers it | Rust, TypeScript | Rust, TypeScript | Rust, TypeScript |
-| `as_vendored/walk-observes-fifo` | Windows has no FIFOs | | | Rust, TypeScript |
+| `as_vendored/fifo-root`, `as_vendored/fifo-leaf-containment`, `as_vendored/fifo-component`, `as_vendored/read-dir-observes-fifo`, `as_vendored/walk-observes-fifo` | Windows has no FIFOs | | | all |
+| `as_vendored/walk-dir-replaced-by-link` | replacing a directory between its observation and its descent needs a hook inside `walk`; the unit tests `walk_descent_into_replaced_directory_is_refused` (Rust) and `TestWalkDescentIntoReplacedDirectoryIsRefused` (Go) cover it | all | all | all |
 
-On darwin and linux, TypeScript executes 73 of 79 claim jobs, Rust 72, and Go
-57 of 62. On windows, TypeScript executes 68, Rust 67, and Go 53.
+On darwin and linux, Go executes 74 of 79 claim jobs, TypeScript 73, and Rust
+72. On windows, Go executes 69, TypeScript 68, and Rust 67.
 Every fsprims vector executes on every OS. Jobs that request `no_xdev`, and
 recipes with a `mount_boundary`, run natively; `no_xdev` is refused with
 `unsupported_capability`.
@@ -186,17 +177,16 @@ the named check:
 
 | Adapter | Behaviour | Job | Caught by | Runners |
 | ------- | --------- | --- | --------- | ------- |
-| `follow_links_walk` | gets the start from fsprims, then walks below it following links | `as_vendored/walk-observes-link-loop` | entries | Rust, TypeScript |
+| `follow_links_walk` | gets the start from fsprims, then walks below it following links | `as_vendored/walk-observes-link-loop` | entries | all |
 | `prefix_only` | normalizes the joined path lexically, checks the root prefix, then opens the path (following links) | `as_vendored/containment-escape-reentry` | outcome | all |
-| `check_then_open` | `lstat`s the joined path, then opens it, so intermediate links are traversed | `as_vendored/nolinks-intermediate-link` (Go: `refused/` and `walker/`) | outcome | all |
-| `final_component_only_nofollow` | opens the parent directory normally and refuses a link only at the final component | `walker/nolinks-intermediate-link` | outcome | Go |
+| `check_then_open` | `lstat`s the joined path, then opens it, so intermediate links are traversed | `as_vendored/nolinks-intermediate-link` | outcome | all |
+| `final_component_only_nofollow` | opens the parent directory normally and refuses a link only at the final component | `as_vendored/nolinks-intermediate-link` | outcome | Go |
 | `child_root_delegate` | opens a held root on the first component and delegates the rest to it, refusing the upward sibling link | `as_vendored/containment-sibling-link` | outcome | all |
 | `lexical_clean` | normalizes the name (`path.Clean`, `path.posix.normalize`, or an equivalent) before calling fsprims, so `a/link/..` becomes `a` | `as_vendored/containment-link-dotdot` | resolved_path | all |
-| `truncate_existing_leaf` | truncates an existing regular-file leaf, then calls fsprims, which reports `already_exists` | `as_vendored/create-existing-file-containment`, `as_vendored/create-existing-file-nolinks` (Go: `refused/`) | snapshot | all |
-| `overwrite_existing_leaf` | overwrites an existing leaf with as many other bytes, then calls fsprims | `as_vendored/create-existing-file-containment`, `as_vendored/create-existing-file-nolinks` (Go: `refused/`) | snapshot | all |
+| `truncate_existing_leaf` | truncates an existing regular-file leaf, then calls fsprims, which reports `already_exists` | `as_vendored/create-existing-file-containment`, `as_vendored/create-existing-file-nolinks` | snapshot | all |
+| `overwrite_existing_leaf` | overwrites an existing leaf with as many other bytes, then calls fsprims | `as_vendored/create-existing-file-containment`, `as_vendored/create-existing-file-nolinks` | snapshot | all |
 
 Each runner also checks that there is no silent downgrade. The exported API
-refuses `nolinks-intermediate-link` under `no-links/v0`: with `link_refused`
-in Rust and TypeScript (`reparse_refused` on Windows), and with
-`unsupported_capability` in Go. The same recipe under `containment/v0` is
+refuses `nolinks-intermediate-link` under `no-links/v0` with `link_refused`
+(`reparse_refused` on Windows). The same recipe under `containment/v0` is
 accepted and reaches `a/b/file`.

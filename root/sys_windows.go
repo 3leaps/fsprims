@@ -272,3 +272,23 @@ func duplicateHandle(h windows.Handle) (windows.Handle, *Error) {
 	}
 	return dup, nil
 }
+
+// normalizedNameWords is a u32-aligned FILE_NAME_INFO buffer for a
+// 32767-unit name.
+const normalizedNameWords = 1 + 32768/2 + 1
+
+// queryNormalizedNameLeaf is the last component of h's normalized name
+// (FileNormalizedNameInfo: long names, stored case).
+func queryNormalizedNameLeaf(h windows.Handle) ([]uint16, *Error) {
+	words := make([]uint32, normalizedNameWords)
+	// The byte view covers exactly the words' memory and keeps it alive.
+	buf := unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), 4*len(words))
+	if err := windows.GetFileInformationByHandleEx(h, windows.FileNormalizedNameInfo, &buf[0], uint32(len(buf))); err != nil {
+		return nil, newError(ErrIo, "FileNormalizedNameInfo query failed")
+	}
+	leaf, ok := normalizedNameLeaf(buf)
+	if !ok {
+		return nil, newError(ErrIo, "FileNormalizedNameInfo query failed")
+	}
+	return leaf, nil
+}

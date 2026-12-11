@@ -360,8 +360,10 @@ func TestWindowsVerbatimRootSpellingOpensTheSameDirectory(t *testing.T) {
 	plain := openWinRoot(t, ws.root)
 	for _, spelling := range []string{verbatim, verbatim + `\`} {
 		v := openWinRoot(t, spelling)
-		if v.Identity() != plain.Identity() || v.Identity() == (root.ObjectId{}) {
-			t.Fatalf("%s: identity %+v, want %+v", spelling, v.Identity(), plain.Identity())
+		got, gerr := v.Identity()
+		want, werr := plain.Identity()
+		if gerr != nil || werr != nil || got != want || got == (root.ObjectId{}) {
+			t.Fatalf("%s: identity %+v (%v), want %+v (%v)", spelling, got, gerr, want, werr)
 		}
 	}
 }

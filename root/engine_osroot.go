@@ -24,6 +24,23 @@ type rootSys struct {
 
 func (s rootSys) close() error { return s.root.Close() }
 
+// unpolicedFsType allows every guarantee: the filesystem-type policy is not
+// applied on these hosts.
+var unpolicedFsType = fsType{allows: allowsAll}
+
+// identityType is the filesystem type that decides whether the root's
+// identity is reported.
+func (s rootSys) identityType() fsType { return unpolicedFsType }
+
+// readDirBatch bounds each directory read, so a huge directory is never
+// loaded whole before the max_entries bound applies.
+const readDirBatch = 256
+
+// walk is not offered on these hosts.
+func (s rootSys) walk(Profile, []string, int, int, int) (Walk, *Error) {
+	return Walk{}, newError(ErrUnsupportedCapability, "walk is not supported on this host")
+}
+
 // sanitizeRootPath trims trailing separators, so a symlinked root leaf spelled
 // "link/" is checked as the link itself and refused, and refuses a root path
 // whose last segment is "." or "..".
@@ -222,7 +239,7 @@ func stepDirectory(
 	return nil
 }
 
-func (s rootSys) openRead(profile Profile, _ string, components []string, maxHops int, maxBytes uint64) ([]byte, *os.File, ObjectId, *Error) {
+func (s rootSys) openRead(profile Profile, _ string, components []string, maxHops int, maxBytes uint64) ([]byte, *os.File, ObjectId, fsType, *Error) {
 	stack := []dirFrame{{handle: s.root, owned: false}}
 	// The closure reads stack at return, so frames pushed during the walk are closed too.
 	defer func() { closeStack(stack) }()
@@ -235,10 +252,10 @@ func (s rootSys) openRead(profile Profile, _ string, components []string, maxHop
 
 		if len(pending) > 0 || component == "." || component == ".." {
 			if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-				return nil, nil, ObjectId{}, err
+				return nil, nil, ObjectId{}, fsType{}, err
 			}
 			if len(pending) == 0 {
-				return nil, nil, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+				return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
 			}
 			continue
 		}
@@ -247,68 +264,68 @@ func (s rootSys) openRead(profile Profile, _ string, components []string, maxHop
 		fi, err := current.Lstat(component)
 		if err != nil {
 			if os.IsNotExist(err) {
-				return nil, nil, ObjectId{}, newError(ErrNotFound, "file not found")
+				return nil, nil, ObjectId{}, fsType{}, newError(ErrNotFound, "file not found")
 			}
-			return nil, nil, ObjectId{}, newError(ErrIo, "lstat on leaf failed")
+			return nil, nil, ObjectId{}, fsType{}, newError(ErrIo, "lstat on leaf failed")
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
 			if profile == ProfileNoLinks {
-				return nil, nil, ObjectId{}, newPolicyError(ReasonLinkRefused, "symbolic link refused under no-links/v0")
+				return nil, nil, ObjectId{}, fsType{}, newPolicyError(ReasonLinkRefused, "symbolic link refused under no-links/v0")
 			}
 			if hops >= maxHops {
-				return nil, nil, ObjectId{}, newPolicyError(ReasonHopLimit, "symlink hop limit exceeded")
+				return nil, nil, ObjectId{}, fsType{}, newPolicyError(ReasonHopLimit, "symlink hop limit exceeded")
 			}
 			hops++
 			target, err := current.Readlink(component)
 			if err != nil {
-				return nil, nil, ObjectId{}, newError(ErrIo, "readlink failed")
+				return nil, nil, ObjectId{}, fsType{}, newError(ErrIo, "readlink failed")
 			}
 			targetParts, admErr := AdmittedComponents(normalizePlatformLinkTarget(target), profile, true)
 			if admErr != nil {
-				return nil, nil, ObjectId{}, admErr
+				return nil, nil, ObjectId{}, fsType{}, admErr
 			}
 			pending = append(targetParts, pending...)
 			continue
 		}
 		if isSpecialMode(fi.Mode()) {
-			return nil, nil, ObjectId{}, newPolicyError(ReasonSpecialFile, "special file refused")
+			return nil, nil, ObjectId{}, fsType{}, newPolicyError(ReasonSpecialFile, "special file refused")
 		}
 		if fi.IsDir() {
-			return nil, nil, ObjectId{}, newError(ErrWrongType, "expected regular file, found directory")
+			return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "expected regular file, found directory")
 		}
 		if !fi.Mode().IsRegular() {
-			return nil, nil, ObjectId{}, newPolicyError(ReasonSpecialFile, "non-regular file refused")
+			return nil, nil, ObjectId{}, fsType{}, newPolicyError(ReasonSpecialFile, "non-regular file refused")
 		}
 
 		f, err := current.OpenFile(component, os.O_RDONLY|platformNoFollowFlag, 0)
 		if err != nil {
 			if os.IsNotExist(err) {
-				return nil, nil, ObjectId{}, newError(ErrNotFound, "file not found")
+				return nil, nil, ObjectId{}, fsType{}, newError(ErrNotFound, "file not found")
 			}
-			return nil, nil, ObjectId{}, newError(ErrIo, "failed to open regular file")
+			return nil, nil, ObjectId{}, fsType{}, newError(ErrIo, "failed to open regular file")
 		}
 		openedFi, err := f.Stat()
 		if err != nil || !os.SameFile(fi, openedFi) || !openedFi.Mode().IsRegular() {
 			_ = f.Close()
-			return nil, nil, ObjectId{}, newError(ErrIo, "leaf identity or type changed during open")
+			return nil, nil, ObjectId{}, fsType{}, newError(ErrIo, "leaf identity or type changed during open")
 		}
 		id, idErr := objectIDFromFile(f, openedFi)
 		if idErr != nil {
 			_ = f.Close()
-			return nil, nil, ObjectId{}, idErr
+			return nil, nil, ObjectId{}, fsType{}, idErr
 		}
 		data, rerr := readBounded(f, maxBytes)
 		if rerr != nil {
 			_ = f.Close()
-			return nil, nil, ObjectId{}, rerr
+			return nil, nil, ObjectId{}, fsType{}, rerr
 		}
-		return data, f, id, nil
+		return data, f, id, unpolicedFsType, nil
 	}
 
-	return nil, nil, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+	return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
 }
 
-func (s rootSys) createExclusive(profile Profile, _ string, components []string, maxHops int) (*os.File, ObjectId, *Error) {
+func (s rootSys) createExclusive(profile Profile, _ string, components []string, maxHops int) (*os.File, ObjectId, fsType, *Error) {
 	parentParts := components[:len(components)-1]
 	leaf := components[len(components)-1]
 
@@ -322,37 +339,37 @@ func (s rootSys) createExclusive(profile Profile, _ string, components []string,
 		comp := pending[0]
 		pending = pending[1:]
 		if err := stepDirectory(&stack, &pending, comp, profile, &hops, maxHops); err != nil {
-			return nil, ObjectId{}, err
+			return nil, ObjectId{}, fsType{}, err
 		}
 	}
 
 	if leaf == "." || leaf == ".." {
-		return nil, ObjectId{}, newError(ErrAlreadyExists, "dot or dot-dot entry already exists")
+		return nil, ObjectId{}, fsType{}, newError(ErrAlreadyExists, "dot or dot-dot entry already exists")
 	}
 
 	parent := stack[len(stack)-1].handle
 	if _, err := parent.Lstat(leaf); err == nil {
-		return nil, ObjectId{}, newError(ErrAlreadyExists, "target entry already exists")
+		return nil, ObjectId{}, fsType{}, newError(ErrAlreadyExists, "target entry already exists")
 	}
 
 	f, err := parent.OpenFile(leaf, os.O_WRONLY|os.O_CREATE|os.O_EXCL|platformNoFollowFlag, 0o600)
 	if err != nil {
 		if os.IsExist(err) {
-			return nil, ObjectId{}, newError(ErrAlreadyExists, "target entry already exists")
+			return nil, ObjectId{}, fsType{}, newError(ErrAlreadyExists, "target entry already exists")
 		}
-		return nil, ObjectId{}, newError(ErrIo, "failed to create file exclusively")
+		return nil, ObjectId{}, fsType{}, newError(ErrIo, "failed to create file exclusively")
 	}
 	fi, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return nil, ObjectId{}, newError(ErrUnknownMutationOutcome, "file was created but post-create stat failed")
+		return nil, ObjectId{}, fsType{}, newError(ErrUnknownMutationOutcome, "file was created but post-create stat failed")
 	}
 	id, idErr := objectIDFromFile(f, fi)
 	if idErr != nil {
 		_ = f.Close()
-		return nil, ObjectId{}, newError(ErrUnknownMutationOutcome, "file was created but post-create identity query failed")
+		return nil, ObjectId{}, fsType{}, newError(ErrUnknownMutationOutcome, "file was created but post-create identity query failed")
 	}
-	return f, id, nil
+	return f, id, unpolicedFsType, nil
 }
 
 func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxEntries int) ([]DirEntry, *Error) {

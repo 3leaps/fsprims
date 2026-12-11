@@ -38,8 +38,8 @@ func TestWindowsRootVolumeIsClassified(t *testing.T) {
 	if n := r.sys.fstype.name; n != "NTFS" && n != "ReFS" {
 		t.Fatalf("temp volume classified as %q", n)
 	}
-	if r.Identity() == (ObjectId{}) {
-		t.Fatal("identity not read on an identity-capable type")
+	if id, err := r.Identity(); err != nil || id == (ObjectId{}) {
+		t.Fatalf("identity not read on an identity-capable type: %+v, %v", id, err)
 	}
 }
 
@@ -111,8 +111,11 @@ func TestWindowsFilesystemPolicyWithoutIdentity(t *testing.T) {
 		t.Fatalf("OpenRoot on FAT32: %v", err)
 	}
 	defer func() { _ = r.Close() }()
-	if r.Identity() != (ObjectId{}) {
-		t.Fatalf("identity read on a type that refuses it: %+v", r.Identity())
+	if id, err := r.Identity(); err == nil || err.Kind != ErrUnsupportedCapability || err.Filesystem() != "FAT32" || id != (ObjectId{}) {
+		t.Fatalf("root identity on a type that refuses it: %+v, %v", id, err)
+	}
+	if r.identity != (ObjectId{}) {
+		t.Fatalf("identity read on a type that refuses it: %+v", r.identity)
 	}
 	if _, err := r.Stat(); err == nil || err.Kind != ErrUnsupportedCapability || err.filesystem != "FAT32" {
 		t.Fatalf("root stat: %v", err)
@@ -128,6 +131,9 @@ func TestWindowsFilesystemPolicyWithoutIdentity(t *testing.T) {
 	defer func() { _ = held.Close() }()
 	if _, err := held.Stat(); err == nil || err.Kind != ErrUnsupportedCapability {
 		t.Fatalf("held stat: %v", err)
+	}
+	if _, err := held.Identity(); err == nil || err.Kind != ErrUnsupportedCapability || err.Filesystem() != "FAT32" {
+		t.Fatalf("held identity: %v", err)
 	}
 	created, err := r.CreateExclusive(ProfileContainment, "new")
 	if err != nil {

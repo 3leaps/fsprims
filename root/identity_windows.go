@@ -17,13 +17,22 @@ type fileIDInfo struct {
 	FileID             [16]byte
 }
 
-// fileID is the FileIdInfo identity of h.
-func fileID(h windows.Handle) (ObjectId, *Error) {
+// fileIDInfoOf is the FileIdInfo of h.
+func fileIDInfoOf(h windows.Handle) (fileIDInfo, *Error) {
 	var info fileIDInfo
 	// info is a live local of the stated size.
 	if err := windows.GetFileInformationByHandleEx(h, windows.FileIdInfo,
 		(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
-		return ObjectId{}, newError(ErrIo, "FileIdInfo query failed")
+		return fileIDInfo{}, newError(ErrIo, "FileIdInfo query failed")
+	}
+	return info, nil
+}
+
+// fileID is the FileIdInfo identity of h.
+func fileID(h windows.Handle) (ObjectId, *Error) {
+	info, err := fileIDInfoOf(h)
+	if err != nil {
+		return ObjectId{}, err
 	}
 	return windowsObjectID(info.VolumeSerialNumber, info.FileID), nil
 }

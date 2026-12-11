@@ -22,11 +22,13 @@ fsprims implementation:
   expectation;
 - per tree: `trees` lists the profiles a tree enforces when it differs from
   `profiles`, and the operations it does not offer yet; an entry's per-tree
-  grade (`go`) replaces `grade` for that tree. Under that tree's reference
-  model every case meets its per-tree grade, a per-tree `refused` is used only
-  where that tree refuses the request, a per-tree `not_claimed` is the grade
-  for, and only for, a case of an operation that tree does not offer, and
-  every vector meets its expectation unchanged.
+  grade (keyed by the tree name) replaces `grade` for that tree. Under that
+  tree's reference model every case meets its per-tree grade, a per-tree
+  `refused` is used only where that tree refuses the request, a per-tree
+  `not_claimed` is the grade for, and only for, a case of an operation that
+  tree does not offer, and every vector meets its expectation unchanged.
+  Every tree (Rust, TypeScript and Go) currently enforces the claim itself,
+  so `trees` is empty and no entry carries a per-tree grade.
 
 Standard library only. The vendored interpreter is loaded without running its
 own controls (`make contract-oracle` runs those).
@@ -54,15 +56,9 @@ PATH_OPS = {"open_read", "create_exclusive", "read_dir", "walk"}
 # Operations this release does not offer; their cases are graded not_claimed.
 UNCLAIMED_OPS = {"write_atomic_exclusive"}
 HELD_OR_ROOT_OPS = {"open_root", "stat", "same_object"}
-# Trees whose enforced profiles differ from `profiles`, with the claim they make.
-# Go refuses no-links/v0 until it opens each component no-follow, and does not
-# offer walk until its openat engine lands.
-TREES = {
-    "go": {
-        "profiles": {"containment/v0": "supported", "no-links/v0": "unsupported_capability"},
-        "operations": {"walk": "not_claimed"},
-    }
-}
+# Trees whose enforced profiles or offered operations differ from the claim,
+# with the claim they make. Every tree enforces both profiles and offers walk.
+TREES: dict[str, dict] = {}
 VECTOR_ID = re.compile(r"^fsprims-[a-z0-9-]{1,88}$")
 
 
