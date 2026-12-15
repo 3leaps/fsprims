@@ -20,22 +20,11 @@
     "outcome": "refused",
     "category": "unsupported_capability"
   },
-  "trees": {
-    "go": {
-      "profiles": {
-        "containment/v0": "supported",
-        "no-links/v0": "unsupported_capability"
-      },
-      "operations": {
-        "walk": "not_claimed"
-      }
-    }
-  },
+  "trees": {},
   "vendored": [
     {
       "id": "basic-nolinks-read",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "basic-containment-read",
@@ -71,8 +60,7 @@
     },
     {
       "id": "nolinks-leaf-link",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "containment-sibling-link",
@@ -92,13 +80,11 @@
     },
     {
       "id": "read-dir-observes-link",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "read-dir-bound",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "root-leaf-link",
@@ -110,8 +96,7 @@
     },
     {
       "id": "fifo-component",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "fifo-leaf-containment",
@@ -147,8 +132,7 @@
     },
     {
       "id": "create-existing-file-nolinks",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "create-existing-file-containment",
@@ -156,8 +140,7 @@
     },
     {
       "id": "create-dangling-link-nolinks",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "read-dir-containment",
@@ -169,8 +152,7 @@
     },
     {
       "id": "read-byte-bound",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "read-byte-exact",
@@ -178,8 +160,7 @@
     },
     {
       "id": "create-new-nolinks",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "create-new-containment",
@@ -187,8 +168,7 @@
     },
     {
       "id": "nolinks-intermediate-link",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "hop-loop",
@@ -204,13 +184,11 @@
     },
     {
       "id": "mount-without-noxdev",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "read-dir-observes-fifo",
-      "grade": "as_vendored",
-      "go": "refused"
+      "grade": "as_vendored"
     },
     {
       "id": "create-unknown-mutation",
@@ -294,88 +272,71 @@
     },
     {
       "id": "walk-nested-tree",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-containment-start-link",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-observes-outside-link-nolinks",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-observes-outside-link-containment",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-observes-link-loop",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-depth-limit-pruned",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-entry-exact-fit",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-entry-overflow-second-branch",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-observes-fifo",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-observes-reserved-file",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-refuses-reserved-dir-descent",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-prunes-reserved-dir-at-limit",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-mount-allowed",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-mount-refused-no-xdev",
-      "grade": "refused",
-      "go": "not_claimed"
+      "grade": "refused"
     },
     {
       "id": "walk-mount-unsupported-no-xdev",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-dir-replaced-by-link",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "walk-start-non-directory",
-      "grade": "as_vendored",
-      "go": "not_claimed"
+      "grade": "as_vendored"
     },
     {
       "id": "atomic-publish-absent",

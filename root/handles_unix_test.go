@@ -62,6 +62,15 @@ func TestWalkClosesIntermediateHandles(t *testing.T) {
 		if _, err := r.CreateExclusive(root.ProfileContainment, "a/sub/marker"); err == nil {
 			t.Fatal("create_exclusive over an existing name succeeded")
 		}
+		if w, err := r.Walk(root.ProfileNoLinks, "a", 16, 3); err != nil || len(w.Entries) != 2 {
+			t.Fatalf("walk: %+v, %v", w, err)
+		}
+		if _, err := r.Walk(root.ProfileNoLinks, "a", 1, 3); err == nil || err.Kind != root.ErrBoundExceeded {
+			t.Fatalf("walk over its bound: %v", err)
+		}
+		if _, err := r.Walk(root.ProfileNoLinks, "a/sub/marker", 16, 3); err == nil {
+			t.Fatal("walk of a file succeeded")
+		}
 	}
 	if after := openDescriptors(t); after > before {
 		t.Fatalf("open descriptors grew from %d to %d", before, after)

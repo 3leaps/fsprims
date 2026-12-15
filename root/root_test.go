@@ -34,6 +34,7 @@ type corpusCase struct {
 	Name           string          `json:"name"`
 	MaxBytes       *uint64         `json:"max_bytes,omitempty"`
 	MaxEntries     *int            `json:"max_entries,omitempty"`
+	MaxDepth       *int            `json:"max_depth,omitempty"`
 	MaxSymlinkHops *int            `json:"max_symlink_hops,omitempty"`
 	Request        *requestCapsRaw `json:"request,omitempty"`
 	AccessRequest  *accessReqRaw   `json:"access_request,omitempty"`
@@ -65,6 +66,7 @@ type runtimeRaw struct {
 	NoXdevAvailable  *bool            `json:"no_xdev_available,omitempty"`
 	KernelAtomic     *bool            `json:"kernel_atomic,omitempty"`
 	FaultAfterCreate bool             `json:"fault_after_create,omitempty"`
+	ReplaceOnDescent []recipeNode     `json:"replace_on_descent,omitempty"`
 	RootBindings     []rootBindingRaw `json:"root_bindings,omitempty"`
 	LiveHandles      []liveHandleRaw  `json:"live_handles,omitempty"`
 }
@@ -97,9 +99,14 @@ func (n recipeNode) length() uint64 {
 	return *n.ByteLength
 }
 
+// expectedEntry is a read_dir entry (name, kind) or a walk entry
+// (observed_path, kind, depth, descent).
 type expectedEntry struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	Name         string   `json:"name,omitempty"`
+	Kind         string   `json:"kind"`
+	ObservedPath []string `json:"observed_path,omitempty"`
+	Depth        int      `json:"depth,omitempty"`
+	Descent      string   `json:"descent,omitempty"`
 }
 
 type expectedRaw struct {
@@ -110,9 +117,19 @@ type expectedRaw struct {
 	ByteLength     *uint64                `json:"byte_length,omitempty"`
 	Mutation       string                 `json:"mutation,omitempty"`
 	Entries        []expectedEntry        `json:"entries,omitempty"`
+	DepthPruned    *bool                  `json:"depth_pruned,omitempty"`
+	ObservedPath   []string               `json:"observed_path,omitempty"`
 	PreservesNodes []string               `json:"preserves_nodes,omitempty"`
 	Identity       map[string]interface{} `json:"identity,omitempty"`
 	SameObject     *bool                  `json:"same_object,omitempty"`
+}
+
+// walkRow is one walk entry as graded: (observed_path, kind, depth, descent).
+type walkRow struct {
+	Path    []string
+	Kind    string
+	Depth   int
+	Descent string
 }
 
 type evalOutcome struct {
@@ -123,6 +140,9 @@ type evalOutcome struct {
 	ByteLength   *uint64
 	Mutation     string
 	Entries      []expectedEntry
+	WalkEntries  []walkRow
+	DepthPruned  *bool
+	ObservedPath []string
 	Identity     map[string]interface{}
 	SameObject   *bool
 }
@@ -153,10 +173,30 @@ func outcomeFromError(err error) evalOutcome {
 		}
 	}
 	return evalOutcome{
-		Outcome:  "refused",
-		Category: string(fsErr.Kind),
-		Reason:   string(fsErr.Reason),
+		Outcome:      "refused",
+		Category:     string(fsErr.Kind),
+		Reason:       string(fsErr.Reason),
+		ObservedPath: fsErr.ObservedPath(),
 	}
+}
+
+// splitPath splits a recipe path into components; "" is the root.
+func splitPath(p string) []string {
+	if p == "" {
+		return []string{}
+	}
+	return strings.Split(p, "/")
+}
+
+// withObservedPath is err as a refused walk reports it: the observed path is
+// attached for the categories that carry one (root.Error.ObservedPath).
+func withObservedPath(err *root.Error, path []string) evalOutcome {
+	out := outcomeFromError(err)
+	switch err.Kind {
+	case root.ErrInvalidName, root.ErrWrongType, root.ErrPolicyDenied, root.ErrIo, root.ErrNotFound:
+		out.ObservedPath = append([]string{}, path...)
+	}
+	return out
 }
 
 func parentPath(p string) string {
@@ -396,6 +436,9 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 		return outcomeFromError(walkErr)
 	}
 	node := tree[resolved]
+	if op == root.OpWalk {
+		return evaluateLogicalWalk(c, tree, resolved, reqCaps.NoXdev)
+	}
 	if op == root.OpReadDir {
 		if !isDirKind(node.Kind) {
 			return outcomeFromError(&root.Error{Kind: root.ErrWrongType})
@@ -458,6 +501,94 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 	}
 }
 
+// evaluateLogicalWalk is the contract's walk over the recipe tree from the
+// resolved start directory: children of a directory are observed, a directory
+// below max_depth is descended (its name must be admissible), one at
+// max_depth is pruned, and nothing else is opened. replace_on_descent swaps a
+// node between its observation and its descent.
+func evaluateLogicalWalk(c corpusCase, tree map[string]recipeNode, resolved string, noXdev bool) evalOutcome {
+	if !isDirKind(tree[resolved].Kind) {
+		return outcomeFromError(&root.Error{Kind: root.ErrWrongType})
+	}
+	maxEntries, maxDepth := *c.MaxEntries, *c.MaxDepth
+	replaced := map[string]string{}
+	if c.Runtime != nil {
+		for _, n := range c.Runtime.ReplaceOnDescent {
+			replaced[n.Path] = n.Kind
+		}
+	}
+	keys := make([]string, 0, len(tree))
+	for k := range tree {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	type dirAt struct {
+		path  string
+		depth int
+	}
+	rows := []walkRow{}
+	pruned := false
+	work := []dirAt{{resolved, 0}}
+	for len(work) > 0 {
+		d := work[len(work)-1]
+		work = work[:len(work)-1]
+		if d.depth > 0 {
+			// Descent: whatever the node is now decides the refusal.
+			var refusal *root.Error
+			switch replaced[d.path] {
+			case "symlink":
+				refusal = &root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonLinkRefused}
+			case "fifo":
+				refusal = &root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonSpecialFile}
+			case "regular_file":
+				refusal = &root.Error{Kind: root.ErrWrongType}
+			default:
+				if noXdev && tree[d.path].Kind == "mount_boundary" {
+					refusal = &root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonCrossDevice}
+				}
+			}
+			if refusal != nil {
+				return withObservedPath(refusal, splitPath(d.path))
+			}
+		}
+		for _, k := range keys {
+			if k == "" || parentPath(k) != d.path || tree[k].OutsideRoot {
+				continue
+			}
+			name := k[strings.LastIndexByte(k, '/')+1:]
+			if err := root.ValidateObservedEntryName(name); err != nil {
+				return withObservedPath(err, splitPath(d.path))
+			}
+			if len(rows) >= maxEntries {
+				return outcomeFromError(&root.Error{Kind: root.ErrBoundExceeded})
+			}
+			kind := tree[k].Kind
+			switch kind {
+			case "mount_boundary":
+				kind = "directory"
+			case "fifo":
+				kind = "other"
+			}
+			depth := d.depth + 1
+			descent := "not_applicable"
+			if kind == "directory" {
+				if depth < maxDepth {
+					if _, err := root.AdmittedComponents(name, root.ProfileNoLinks, false); err != nil {
+						return withObservedPath(&root.Error{Kind: root.ErrInvalidName}, splitPath(k))
+					}
+					work = append(work, dirAt{k, depth})
+					descent = "descended"
+				} else {
+					pruned = true
+					descent = "not_descended_depth_limit"
+				}
+			}
+			rows = append(rows, walkRow{Path: splitPath(k), Kind: kind, Depth: depth, Descent: descent})
+		}
+	}
+	return evalOutcome{Outcome: "accepted", ResolvedPath: resolved, WalkEntries: rows, DepthPruned: &pruned}
+}
+
 // gradeFailure is one failed grader check. check names the stage that caught
 // it: outcome, category, reason, byte_length, mutation, entries, identity,
 // same_object, resolved_path, preserves_nodes or snapshot.
@@ -510,6 +641,43 @@ func sortedEntries(entries []expectedEntry) []expectedEntry {
 	return out
 }
 
+// sortedRows orders walk rows by observed path, then kind, depth and descent.
+func sortedRows(rows []walkRow) []walkRow {
+	out := append([]walkRow{}, rows...)
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if pa, pb := strings.Join(a.Path, "/"), strings.Join(b.Path, "/"); pa != pb {
+			return pa < pb
+		}
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		if a.Depth != b.Depth {
+			return a.Depth < b.Depth
+		}
+		return a.Descent < b.Descent
+	})
+	return out
+}
+
+// compareWalk compares walk entries as a multiset of (observed_path, kind,
+// depth, descent) (order is unspecified; duplicates are not hidden) and
+// depth_pruned.
+func compareWalk(g *grade, exp expectedRaw, actual evalOutcome) {
+	if exp.Entries != nil {
+		want := make([]walkRow, 0, len(exp.Entries))
+		for _, e := range exp.Entries {
+			want = append(want, walkRow{Path: e.ObservedPath, Kind: e.Kind, Depth: e.Depth, Descent: e.Descent})
+		}
+		if actual.WalkEntries == nil || !reflect.DeepEqual(sortedRows(actual.WalkEntries), sortedRows(want)) {
+			g.fail("entries", "walk entries = %+v, want %+v (any order)", actual.WalkEntries, want)
+		}
+	}
+	if exp.DepthPruned != nil && (actual.DepthPruned == nil || *actual.DepthPruned != *exp.DepthPruned) {
+		g.fail("depth_pruned", "depth_pruned = %v, want %v", actual.DepthPruned, *exp.DepthPruned)
+	}
+}
+
 // compareOutcome checks actual against exp. The logical model also compares
 // resolved_path and the symbolic identity literally; the native grader checks
 // both against the materialized tree instead.
@@ -525,6 +693,16 @@ func compareOutcome(g *grade, exp expectedRaw, actual evalOutcome, logical bool)
 	if exp.Reason != "" && actual.Reason != exp.Reason {
 		g.fail("reason", "reason = %q, want %q", actual.Reason, exp.Reason)
 	}
+	// A refused walk names its observation where the contract states one
+	// (fsprims always attaches it), and never on the categories that must
+	// omit it.
+	if exp.ObservedPath != nil && !reflect.DeepEqual(actual.ObservedPath, exp.ObservedPath) {
+		g.fail("observed_path", "observed_path = %q, want %q", actual.ObservedPath, exp.ObservedPath)
+	}
+	if (actual.Category == string(root.ErrBoundExceeded) || actual.Category == string(root.ErrUnsupportedCapability)) &&
+		actual.ObservedPath != nil {
+		g.fail("observed_path", "%s carries observed_path %q", actual.Category, actual.ObservedPath)
+	}
 	if logical && exp.ResolvedPath != "" && actual.ResolvedPath != exp.ResolvedPath {
 		g.fail("resolved_path", "resolved_path = %q, want %q", actual.ResolvedPath, exp.ResolvedPath)
 	}
@@ -534,7 +712,13 @@ func compareOutcome(g *grade, exp expectedRaw, actual evalOutcome, logical bool)
 	if exp.Mutation != "" && actual.Mutation != exp.Mutation {
 		g.fail("mutation", "mutation = %q, want %q", actual.Mutation, exp.Mutation)
 	}
-	if exp.Entries != nil && !reflect.DeepEqual(sortedEntries(actual.Entries), sortedEntries(exp.Entries)) {
+	walkShape := actual.WalkEntries != nil
+	for _, e := range exp.Entries {
+		walkShape = walkShape || e.ObservedPath != nil
+	}
+	if walkShape {
+		compareWalk(g, exp, actual)
+	} else if exp.Entries != nil && !reflect.DeepEqual(sortedEntries(actual.Entries), sortedEntries(exp.Entries)) {
 		g.fail("entries", "entries = %+v, want %+v (any order)", actual.Entries, exp.Entries)
 	}
 	if logical && exp.Identity != nil && !reflect.DeepEqual(actual.Identity, exp.Identity) {
@@ -547,9 +731,10 @@ func compareOutcome(g *grade, exp expectedRaw, actual evalOutcome, logical bool)
 
 func TestConformanceLogicalCorpus(t *testing.T) {
 	corpus := loadCorpus(t)
+	claims := loadClaims(t)
 	for _, c := range corpus.Cases {
 		c := c
-		if unclaimedOps[c.Operation] {
+		if _, unclaimed := claims.Operations[c.Operation]; unclaimed {
 			continue
 		}
 		t.Run(c.ID, func(t *testing.T) {
@@ -580,18 +765,19 @@ func TestConformanceLogicalCorpus(t *testing.T) {
 
 // Reasons a job is not executed natively. These are the only native skips.
 const (
-	skipFaultInjection = "no post-create fault injection seam is reachable from integration tests"
-	skipUnmappedRef    = "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form"
-	skipFIFOWindows    = "Windows has no FIFOs"
-	skipNULLinkTarget  = "a symbolic link target cannot contain NUL"
+	skipUnmappedRef   = "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form"
+	skipFIFOWindows   = "Windows has no FIFOs"
+	skipNULLinkTarget = "a symbolic link target cannot contain NUL"
+	skipWalkReplace   = "replacing a directory between its observation and its descent needs a hook inside walk; the unit test TestWalkDescentIntoReplacedDirectoryIsRefused covers it"
 )
 
 // nativeSkipReason is why c cannot be executed natively on this host, or "".
 // A mount_boundary materializes as a plain directory and every no_xdev request
-// is refused before resolution, so no_xdev and mount-boundary recipes run.
+// is refused before resolution, so no_xdev and mount-boundary recipes run. A
+// post-create fault is injected through the engine's test seam.
 func nativeSkipReason(c corpusCase) string {
-	if c.Runtime != nil && c.Runtime.FaultAfterCreate {
-		return skipFaultInjection
+	if c.Runtime != nil && len(c.Runtime.ReplaceOnDescent) > 0 {
+		return skipWalkReplace
 	}
 	if c.Operation == "open_root" {
 		if _, ok := rootBinding(c); !ok {
@@ -624,36 +810,27 @@ func rootBinding(c corpusCase) (rootBindingRaw, bool) {
 // Expected native skip sets per OS, keyed by "<grade>/<case id>", for the
 // claimed vendored jobs. Every other job executes natively.
 var claimSkipsUnix = map[string]string{
-	"as_vendored/malformed-link-target":    skipNULLinkTarget,
-	"as_vendored/create-unknown-mutation":  skipFaultInjection,
-	"as_vendored/root-unmapped-reference":  skipUnmappedRef,
-	"as_vendored/root-unmapped-no-xdev":    skipUnmappedRef,
-	"as_vendored/root-unmapped-concurrent": skipUnmappedRef,
+	"as_vendored/malformed-link-target":     skipNULLinkTarget,
+	"as_vendored/root-unmapped-reference":   skipUnmappedRef,
+	"as_vendored/root-unmapped-no-xdev":     skipUnmappedRef,
+	"as_vendored/root-unmapped-concurrent":  skipUnmappedRef,
+	"as_vendored/walk-dir-replaced-by-link": skipWalkReplace,
 }
 
 var expectedClaimSkips = map[string]map[string]string{
 	"darwin": claimSkipsUnix,
 	"linux":  claimSkipsUnix,
 	"windows": {
-		"as_vendored/malformed-link-target":    skipNULLinkTarget,
-		"as_vendored/create-unknown-mutation":  skipFaultInjection,
-		"as_vendored/root-unmapped-reference":  skipUnmappedRef,
-		"as_vendored/root-unmapped-no-xdev":    skipUnmappedRef,
-		"as_vendored/root-unmapped-concurrent": skipUnmappedRef,
-		"as_vendored/fifo-root":                skipFIFOWindows,
-		"as_vendored/fifo-leaf-containment":    skipFIFOWindows,
-		"refused/fifo-component":               skipFIFOWindows,
-		"refused/read-dir-observes-fifo":       skipFIFOWindows,
-	},
-}
-
-// Expected native skip sets per OS for the retained no-links walker jobs.
-var expectedWalkerSkips = map[string]map[string]string{
-	"darwin": {},
-	"linux":  {},
-	"windows": {
-		"walker/fifo-component":         skipFIFOWindows,
-		"walker/read-dir-observes-fifo": skipFIFOWindows,
+		"as_vendored/malformed-link-target":     skipNULLinkTarget,
+		"as_vendored/root-unmapped-reference":   skipUnmappedRef,
+		"as_vendored/root-unmapped-no-xdev":     skipUnmappedRef,
+		"as_vendored/root-unmapped-concurrent":  skipUnmappedRef,
+		"as_vendored/walk-dir-replaced-by-link": skipWalkReplace,
+		"as_vendored/fifo-root":                 skipFIFOWindows,
+		"as_vendored/fifo-leaf-containment":     skipFIFOWindows,
+		"as_vendored/fifo-component":            skipFIFOWindows,
+		"as_vendored/read-dir-observes-fifo":    skipFIFOWindows,
+		"as_vendored/walk-observes-fifo":        skipFIFOWindows,
 	},
 }
 
@@ -914,16 +1091,18 @@ func compareSnapshots(g *grade, before, after, added map[string]snapshotNode) {
 // create_exclusive. *root.HeldFile implements it.
 type heldObject interface {
 	File() *os.File
-	Identity() root.ObjectId
+	Identity() (root.ObjectId, *root.Error)
 	Close() error
 }
 
-// pathAdapter performs the three path operations. The grader drives fsprims
+// pathAdapter performs the four path operations. The grader drives fsprims
 // and the negative controls' broken adapters through this one interface.
 type pathAdapter interface {
 	OpenRead(prof root.Profile, name string, opts root.ReadOptions) ([]byte, heldObject, *root.Error)
 	CreateExclusive(prof root.Profile, name string, opts root.CreateOptions) (heldObject, *root.Error)
 	ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) ([]root.DirEntry, *root.Error)
+	// Walk returns the resolved start path, the entries and depth_pruned.
+	Walk(prof root.Profile, name string, opts root.WalkOptions) ([]string, []walkRow, bool, *root.Error)
 }
 
 // adapterFactory builds an adapter over the held root r at host path rootDir.
@@ -981,6 +1160,67 @@ func (a fsprimsAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDi
 	return root.ReadDirWithEnabled(a.r, prof, name, opts, a.enabled)
 }
 
+func (a fsprimsAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) ([]string, []walkRow, bool, *root.Error) {
+	var (
+		w   root.Walk
+		err *root.Error
+	)
+	if a.enabled == nil {
+		w, err = a.r.WalkWith(prof, name, opts)
+	} else {
+		w, err = root.WalkWithEnabled(a.r, prof, name, opts, a.enabled)
+	}
+	if err != nil {
+		return nil, nil, false, err
+	}
+	rows := make([]walkRow, 0, len(w.Entries))
+	for _, e := range w.Entries {
+		rows = append(rows, walkRow{Path: e.ObservedPath, Kind: string(e.Kind), Depth: e.Depth, Descent: string(e.Descent)})
+	}
+	return w.ResolvedPath, rows, w.DepthPruned, nil
+}
+
+// hostWalk is an independent no-follow walk of the materialized tree from
+// start, using os.ReadDir and os.Lstat only: what a faithful walk must report
+// there.
+func hostWalk(rootDir string, start []string, maxDepth int) ([]walkRow, error) {
+	rows := []walkRow{}
+	type dirAt struct {
+		path  []string
+		depth int
+	}
+	work := []dirAt{{start, 0}}
+	for len(work) > 0 {
+		d := work[len(work)-1]
+		work = work[:len(work)-1]
+		host := filepath.Join(append([]string{rootDir}, d.path...)...)
+		listing, err := os.ReadDir(host)
+		if err != nil {
+			return nil, err
+		}
+		for _, de := range listing {
+			fi, err := os.Lstat(filepath.Join(host, de.Name()))
+			if err != nil {
+				return nil, err
+			}
+			p := append(append([]string{}, d.path...), de.Name())
+			kind := entryKind(fi.Mode())
+			depth := d.depth + 1
+			descent := "not_applicable"
+			if kind == "directory" {
+				if depth < maxDepth {
+					work = append(work, dirAt{p, depth})
+					descent = "descended"
+				} else {
+					descent = "not_descended_depth_limit"
+				}
+			}
+			rows = append(rows, walkRow{Path: p, Kind: kind, Depth: depth, Descent: descent})
+		}
+	}
+	return rows, nil
+}
+
 func objectIDMap(id root.ObjectId) map[string]interface{} {
 	raw, err := json.Marshal(id)
 	if err != nil {
@@ -1007,6 +1247,17 @@ func checkIdentityAt(g *grade, check, hostPath string, id root.ObjectId) {
 	if id != want {
 		g.fail(check, "identity %+v is not the identity %+v of %s", id, want, hostPath)
 	}
+}
+
+// checkHeldIdentityAt checks the held handle's identity against hostPath; an
+// identity refused on this host's filesystem type fails the check.
+func checkHeldIdentityAt(g *grade, check, hostPath string, held heldObject) {
+	id, err := held.Identity()
+	if err != nil {
+		g.fail(check, "identity of the returned handle: %v", err)
+		return
+	}
+	checkIdentityAt(g, check, hostPath, id)
 }
 
 // checkSameFileAt checks that held is the object at hostPath (os.SameFile on
@@ -1066,9 +1317,21 @@ func gradeNative(t *testing.T, c corpusCase, mk adapterFactory) *grade {
 	case "stat", "same_object":
 		gradeHeldHandle(t, g, c, work)
 	default:
-		gradePathOp(t, g, c, work, mk)
+		gradePathOp(t, g, nativeExpectation(c), work, mk)
 	}
 	return g
+}
+
+// nativeExpectation is the case with the expectation this host must meet
+// natively. On Windows every reparse point met under no-links/v0 is refused
+// as reparse_refused (filesystem-access.md, no-links/v0); the portable recipe
+// states link_refused.
+func nativeExpectation(c corpusCase) corpusCase {
+	if runtime.GOOS == "windows" && root.Profile(c.Profile) == root.ProfileNoLinks &&
+		c.Expected.Reason == string(root.ReasonLinkRefused) {
+		c.Expected.Reason = string(root.ReasonReparseRefused)
+	}
+	return c
 }
 
 func gradeOpenRoot(t *testing.T, g *grade, c corpusCase, work string) {
@@ -1094,8 +1357,11 @@ func gradeOpenRoot(t *testing.T, g *grade, c corpusCase, work string) {
 	if c.AccessRequest.ExpectedIdentity != nil {
 		probe, probeErr := root.OpenRoot(targetFull)
 		if probeErr == nil {
-			actualID := probe.Identity()
+			actualID, idErr := probe.Identity()
 			_ = probe.Close()
+			if idErr != nil {
+				t.Fatalf("%s: identity of the bound root: %v", c.ID, idErr)
+			}
 			if reflect.DeepEqual(binding.Identity, c.AccessRequest.ExpectedIdentity) {
 				expID = &actualID
 			} else {
@@ -1115,7 +1381,11 @@ func gradeOpenRoot(t *testing.T, g *grade, c corpusCase, work string) {
 		actual = evalOutcome{Outcome: "accepted", ResolvedPath: binding.Path}
 		if c.Expected.Outcome == "accepted" {
 			if p, ok := expectedHostPath(g, ws, c.Expected); ok {
-				checkIdentityAt(g, "resolved_path", p, r.Identity())
+				if id, idErr := r.Identity(); idErr != nil {
+					g.fail("resolved_path", "identity of the opened root: %v", idErr)
+				} else {
+					checkIdentityAt(g, "resolved_path", p, id)
+				}
 			}
 		}
 		_ = r.Close()
@@ -1210,7 +1480,9 @@ func gradeHeldHandle(t *testing.T, g *grade, c corpusCase, work string) {
 			if c.Expected.Identity != nil && !reflect.DeepEqual(c.Expected.Identity, b.object) {
 				t.Fatalf("%s: expected identity is not the object bound to %s", c.ID, req.Handle)
 			}
-			if want := objectIDMap(b.hf.Identity()); !reflect.DeepEqual(actual.Identity, want) {
+			if heldID, idErr := b.hf.Identity(); idErr != nil {
+				g.fail("identity", "held handle identity: %v", idErr)
+			} else if want := objectIDMap(heldID); !reflect.DeepEqual(actual.Identity, want) {
 				g.fail("identity", "stat identity %v is not the held handle's identity %v", actual.Identity, want)
 			}
 			if want, ok, err := independentIdentity(b.hostPath); ok {
@@ -1292,11 +1564,18 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 				g.fail("resolved_path", "returned %q, not the contents %q of %s", data, want, exp.ResolvedPath)
 			}
 			checkSameFileAt(g, "resolved_path", p, held)
-			checkIdentityAt(g, "resolved_path", p, held.Identity())
+			checkHeldIdentityAt(g, "resolved_path", p, held)
 		}
 		_ = held.Close()
 
 	case root.OpCreateExclusive:
+		if c.Runtime != nil && c.Runtime.FaultAfterCreate {
+			disarm, ok := root.ArmPostCreateFault()
+			if !ok {
+				t.Skip("no post-create fault seam on this host")
+			}
+			defer disarm()
+		}
 		held, err := ad.CreateExclusive(prof, c.Name, root.CreateOptions{MaxSymlinkHops: maxHops, Capabilities: reqCaps})
 		if err != nil {
 			actual = outcomeFromError(err)
@@ -1312,7 +1591,7 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 			// Exactly one new empty regular file, at the resolved path.
 			added = map[string]snapshotNode{"root/" + exp.ResolvedPath: {Kind: "regular_file"}}
 			checkSameFileAt(g, "resolved_path", p, held)
-			checkIdentityAt(g, "resolved_path", p, held.Identity())
+			checkHeldIdentityAt(g, "resolved_path", p, held)
 		}
 		_ = held.Close()
 
@@ -1350,6 +1629,28 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 			}
 		}
 
+	case root.OpWalk:
+		opts := root.WalkOptions{MaxEntries: *c.MaxEntries, MaxDepth: *c.MaxDepth, MaxSymlinkHops: maxHops, Capabilities: reqCaps}
+		resolved, rows, pruned, err := ad.Walk(prof, c.Name, opts)
+		if err != nil {
+			actual = outcomeFromError(err)
+			break
+		}
+		actual = evalOutcome{Outcome: "accepted", WalkEntries: rows, DepthPruned: &pruned}
+		if exp.Outcome != "accepted" {
+			break
+		}
+		if want := splitPath(exp.ResolvedPath); !reflect.DeepEqual(resolved, want) {
+			g.fail("resolved_path", "resolved_path = %q, want %q", resolved, want)
+			break
+		}
+		host, herr := hostWalk(rootDir, resolved, opts.MaxDepth)
+		if herr != nil {
+			g.fail("resolved_path", "independent walk of %s: %v", exp.ResolvedPath, herr)
+		} else if !reflect.DeepEqual(sortedRows(rows), sortedRows(host)) {
+			g.fail("resolved_path", "walked %+v, but the tree holds %+v", rows, host)
+		}
+
 	default:
 		t.Fatalf("unhandled native op %q", c.Operation)
 	}
@@ -1377,48 +1678,37 @@ type claimsFile struct {
 	Vendored []claimGrade `json:"vendored"`
 }
 
-// goProfiles is the profile claim for this tree: the Go entry under trees.
+// goProfiles is the profile claim for this tree. Every tree enforces the
+// claim's profiles and offers its operations: claims.json has no Go entry
+// under trees.
 func (c claimsFile) goProfiles(t *testing.T) map[string]string {
 	t.Helper()
-	tree, ok := c.Trees["go"]
-	if !ok || len(tree.Profiles) == 0 {
-		t.Fatal("claims.json has no trees.go profile claim")
+	if _, ok := c.Trees["go"]; ok {
+		t.Fatal("claims.json has a trees.go entry; this runner grades the Go tree under the claim itself")
 	}
-	return tree.Profiles
+	if len(c.Profiles) == 0 {
+		t.Fatal("claims.json has no profile claim")
+	}
+	return c.Profiles
 }
 
-// unclaimedOps are the operations the Go tree does not offer (claims.json
-// operations, plus trees.go operations): their vendored cases are graded
-// not_claimed for Go and neither modelled nor run.
-var unclaimedOps = map[string]bool{"walk": true, "write_atomic_exclusive": true}
-
-// checkUnclaimedOps requires unclaimedOps to be exactly the claim's unclaimed
-// operations for the Go tree.
+// checkUnclaimedOps requires every operation the claim lists to be
+// not_claimed, and walk to be claimed.
 func (c claimsFile) checkUnclaimedOps(t *testing.T) {
 	t.Helper()
-	want := map[string]bool{}
 	for op, status := range c.Operations {
 		if status != "not_claimed" {
 			t.Fatalf("claims operation %q = %q, want not_claimed", op, status)
 		}
-		want[op] = true
 	}
-	for op, status := range c.Trees["go"].Operations {
-		if status != "not_claimed" {
-			t.Fatalf("claims trees.go operation %q = %q, want not_claimed", op, status)
-		}
-		want[op] = true
-	}
-	if !reflect.DeepEqual(want, unclaimedOps) {
-		t.Fatalf("Go unclaimed operations %v, claims.json says %v", unclaimedOps, want)
+	if _, ok := c.Operations[string(root.OpWalk)]; ok {
+		t.Fatal("claims.json lists walk as not claimed; the Go tree offers it")
 	}
 }
 
 type claimGrade struct {
 	ID    string `json:"id"`
 	Grade string `json:"grade"`
-	// Go is this tree's grade where it differs from Grade (claims.json trees).
-	Go string `json:"go,omitempty"`
 }
 
 type vectorsFile struct {
@@ -1457,6 +1747,7 @@ func loadClaims(t *testing.T) claimsFile {
 		}
 	}
 	claims.checkUnclaimedOps(t)
+	claims.goProfiles(t)
 	return claims
 }
 
@@ -1465,10 +1756,9 @@ type claimedJob struct {
 	c   corpusCase
 }
 
-// claimedVendoredJobs grades the vendored corpus under conformance/claims.json
-// for the Go tree: the entry's go grade, where set, replaces its grade.
+// claimedVendoredJobs grades the vendored corpus under conformance/claims.json:
 // as_vendored keeps the case; refused replaces the expectation with the
-// claim's refusal.
+// claim's refusal; not_claimed is neither modelled nor run.
 func claimedVendoredJobs(t *testing.T) []claimedJob {
 	t.Helper()
 	claims := loadClaims(t)
@@ -1489,17 +1779,8 @@ func claimedVendoredJobs(t *testing.T) []claimedJob {
 		if !ok {
 			t.Fatalf("%s: vendored case has no claim grade", c.ID)
 		}
-		grade := g.Grade
-		switch {
-		case g.Go == "":
-		case g.Go == "refused" && g.Grade == "as_vendored":
-			grade = g.Go
-		case g.Go == "not_claimed" && g.Grade != "not_claimed" && unclaimedOps[c.Operation]:
-			grade = g.Go
-		default:
-			t.Fatalf("%s: go grade %q over %q is not a valid Go regrade", c.ID, g.Go, g.Grade)
-		}
-		switch grade {
+		_, unclaimed := claims.Operations[c.Operation]
+		switch grade := g.Grade; grade {
 		case "as_vendored":
 			jobs = append(jobs, claimedJob{key: "as_vendored/" + c.ID, c: c})
 		case "refused":
@@ -1507,37 +1788,15 @@ func claimedVendoredJobs(t *testing.T) []claimedJob {
 			refused.Expected = claims.Refusal
 			jobs = append(jobs, claimedJob{key: "refused/" + c.ID, c: refused})
 		case "not_claimed":
-			if !unclaimedOps[c.Operation] {
+			if !unclaimed {
 				t.Fatalf("%s: not_claimed is only for an unclaimed operation", c.ID)
 			}
 		default:
 			t.Fatalf("%s: unknown claim grade %q", c.ID, grade)
 		}
-	}
-	return jobs
-}
-
-// walkerJobs are the vendored no-links/v0 path-operation cases as written,
-// except that a request for a capability the claim refuses (no_xdev) expects
-// the claim's refusal: the walker shares capability selection with the
-// exported API.
-func walkerJobs(t *testing.T) []claimedJob {
-	t.Helper()
-	claims := loadClaims(t)
-	var jobs []claimedJob
-	for _, c := range loadCorpus(t).Cases {
-		if root.Profile(c.Profile) != root.ProfileNoLinks {
-			continue
+		if unclaimed && g.Grade != "not_claimed" {
+			t.Fatalf("%s: a case of an unclaimed operation must be graded not_claimed", c.ID)
 		}
-		switch root.Operation(c.Operation) {
-		case root.OpOpenRead, root.OpCreateExclusive, root.OpReadDir:
-		default:
-			continue
-		}
-		if c.Request != nil && c.Request.NoXdev {
-			c.Expected = claims.Refusal
-		}
-		jobs = append(jobs, claimedJob{key: "walker/" + c.ID, c: c})
 	}
 	return jobs
 }
@@ -1576,14 +1835,6 @@ func runJobs(t *testing.T, jobs []claimedJob, mk adapterFactory, want map[string
 
 func TestConformanceNativeMaterialized(t *testing.T) {
 	runJobs(t, claimedVendoredJobs(t), fsprims(nil), expectedClaimSkips)
-}
-
-// TestRetainedNoLinksWalker grades the vendored no-links/v0 path-operation
-// cases against the unexported implementations with every contract profile
-// enabled. The exported API refuses no-links/v0; this keeps the walker under
-// test.
-func TestRetainedNoLinksWalker(t *testing.T) {
-	runJobs(t, walkerJobs(t), fsprims(root.AllContractProfiles), expectedWalkerSkips)
 }
 
 func TestConformanceFsprimsVectors(t *testing.T) {
@@ -1704,67 +1955,73 @@ func TestUnsupportedProfileRefusedAfterNameValidationBeforeActing(t *testing.T) 
 			wantInvalidName(t, "open_read missing", err)
 			_, err = r.ReadDir(prof, "a", 16)
 			wantInvalidName(t, "read_dir", err)
+			_, err = r.Walk(prof, "a", 16, 2)
+			wantInvalidName(t, "walk", err)
 			_, err = r.CreateExclusive(prof, "a/new")
 			wantInvalidName(t, "create_exclusive", err)
 			if _, statErr := os.Lstat(filepath.Join(tmp, "a", "new")); !os.IsNotExist(statErr) {
 				t.Fatalf("create_exclusive under %q mutated the tree (lstat: %v)", prof, statErr)
 			}
-			_, held, err := root.OpenReadWithEnabled(r, prof, "a/file", root.ReadOptions{MaxBytes: 16}, root.AllContractProfiles)
-			if held != nil {
-				_ = held.Close()
-			}
-			wantInvalidName(t, "walker open_read", err)
 		})
 	}
 
-	profiles := []root.Profile{root.ProfileNoLinks}
-	for _, prof := range profiles {
-		prof := prof
-		t.Run(string(prof), func(t *testing.T) {
-			// Capability selection precedes resolution: a missing name is not probed.
-			_, err := r.OpenRead(prof, "a/missing", 16)
-			wantUnsupported(t, "open_read missing", err)
-			_, err = r.OpenRead(prof, "a/file", 16)
-			wantUnsupported(t, "open_read existing", err)
-			_, err = r.ReadDir(prof, "a", 16)
-			wantUnsupported(t, "read_dir", err)
-			_, err = r.ReadDir(prof, "a/file", 16)
-			wantUnsupported(t, "read_dir on file", err)
+	// A contract profile outside the enabled set is refused by capability
+	// selection, after name and shape validation and before any resolution or
+	// mutation. The exported API enables both profiles, so the selection is
+	// exercised with containment/v0 alone enabled.
+	enabled := []root.Profile{root.ProfileContainment}
+	prof := root.ProfileNoLinks
+	t.Run(string(prof), func(t *testing.T) {
+		// Capability selection precedes resolution: a missing name is not probed.
+		_, _, err := root.OpenReadWithEnabled(r, prof, "a/missing", root.ReadOptions{MaxBytes: 16}, enabled)
+		wantUnsupported(t, "open_read missing", err)
+		_, _, err = root.OpenReadWithEnabled(r, prof, "a/file", root.ReadOptions{MaxBytes: 16}, enabled)
+		wantUnsupported(t, "open_read existing", err)
+		_, err = root.ReadDirWithEnabled(r, prof, "a", root.ReadDirOptions{MaxEntries: 16}, enabled)
+		wantUnsupported(t, "read_dir", err)
+		_, err = root.ReadDirWithEnabled(r, prof, "a/file", root.ReadDirOptions{MaxEntries: 16}, enabled)
+		wantUnsupported(t, "read_dir on file", err)
+		_, err = root.WalkWithEnabled(r, prof, "a/missing", root.WalkOptions{MaxEntries: 16, MaxDepth: 2}, enabled)
+		wantUnsupported(t, "walk missing", err)
 
-			// Capability selection precedes mutation.
-			_, err = r.CreateExclusive(prof, "a/new")
-			wantUnsupported(t, "create_exclusive", err)
-			if _, statErr := os.Lstat(filepath.Join(tmp, "a", "new")); !os.IsNotExist(statErr) {
-				t.Fatalf("create_exclusive under %q mutated the tree (lstat: %v)", prof, statErr)
-			}
+		// Capability selection precedes mutation.
+		_, err = root.CreateExclusiveWithEnabled(r, prof, "a/new", root.CreateOptions{}, enabled)
+		wantUnsupported(t, "create_exclusive", err)
+		if _, statErr := os.Lstat(filepath.Join(tmp, "a", "new")); !os.IsNotExist(statErr) {
+			t.Fatalf("create_exclusive under %q mutated the tree (lstat: %v)", prof, statErr)
+		}
 
-			// The retained walker refuses unknown profile strings too.
-			_, held, err := root.OpenReadWithEnabled(r, prof, "a/file", root.ReadOptions{MaxBytes: 16}, root.AllContractProfiles)
-			if held != nil {
-				_ = held.Close()
-			}
-			if err != nil {
-				t.Fatalf("walker open_read under no-links/v0: %v", err)
-			}
+		// The exported API serves the same requests.
+		if data, err := r.OpenRead(prof, "a/file", 16); err != nil || string(data) != "data" {
+			t.Fatalf("open_read under no-links/v0: %q, %v", data, err)
+		}
+		if _, err := r.Walk(prof, "a", 16, 2); err != nil {
+			t.Fatalf("walk under no-links/v0: %v", err)
+		}
 
-			// Name and shape validation precede capability selection (F7).
-			_, err = r.OpenRead(prof, "", 16)
-			wantInvalidName(t, "empty name", err)
-			_, err = r.ReadDir(prof, "a//b", 16)
-			wantInvalidName(t, "empty segment", err)
-			_, err = r.CreateExclusive(prof, "a\\new")
-			wantInvalidName(t, "backslash", err)
-			_, _, err = r.OpenReadWith(prof, "a/file", root.ReadOptions{MaxBytes: 16, MaxSymlinkHops: root.MaxSymlinkHops + 1})
-			wantInvalidName(t, "max_symlink_hops out of range", err)
-		})
-	}
+		// Name and shape validation precede capability selection (F7).
+		_, _, err = root.OpenReadWithEnabled(r, prof, "", root.ReadOptions{MaxBytes: 16}, enabled)
+		wantInvalidName(t, "empty name", err)
+		_, err = root.ReadDirWithEnabled(r, prof, "a//b", root.ReadDirOptions{MaxEntries: 16}, enabled)
+		wantInvalidName(t, "empty segment", err)
+		_, err = root.CreateExclusiveWithEnabled(r, prof, "a\\new", root.CreateOptions{}, enabled)
+		wantInvalidName(t, "backslash", err)
+		_, _, err = root.OpenReadWithEnabled(r, prof, "a/file", root.ReadOptions{MaxBytes: 16, MaxSymlinkHops: root.MaxSymlinkHops + 1}, enabled)
+		wantInvalidName(t, "max_symlink_hops out of range", err)
+		for _, bad := range []root.WalkOptions{{MaxEntries: -1, MaxDepth: 1}, {MaxEntries: root.MaxWalkEntries + 1, MaxDepth: 1}, {MaxEntries: 1, MaxDepth: 0}, {MaxEntries: 1, MaxDepth: root.MaxWalkDepth + 1}} {
+			_, err = root.WalkWithEnabled(r, prof, "a/missing", bad, enabled)
+			wantInvalidName(t, fmt.Sprintf("walk bounds %+v", bad), err)
+		}
+	})
 
 	// Under no-links/v0 dot segments are a lexical error, which wins over the
 	// profile refusal.
-	_, err = r.OpenRead(root.ProfileNoLinks, "a/../a/file", 16)
+	_, _, err = root.OpenReadWithEnabled(r, root.ProfileNoLinks, "a/../a/file", root.ReadOptions{MaxBytes: 16}, enabled)
 	wantInvalidName(t, "no-links dot-dot", err)
-	_, err = r.CreateExclusive(root.ProfileNoLinks, "a/./new")
+	_, err = root.CreateExclusiveWithEnabled(r, root.ProfileNoLinks, "a/./new", root.CreateOptions{}, enabled)
 	wantInvalidName(t, "no-links dot", err)
+	_, err = root.WalkWithEnabled(r, root.ProfileNoLinks, "a/.", root.WalkOptions{MaxEntries: 16, MaxDepth: 1}, enabled)
+	wantInvalidName(t, "no-links walk dot", err)
 }
 
 func TestNativeStatAndSameObject(t *testing.T) {
@@ -1849,9 +2106,9 @@ func TestNativeStatAndSameObject(t *testing.T) {
 type rawHeld struct{ f *os.File }
 
 func (h rawHeld) File() *os.File { return h.f }
-func (h rawHeld) Identity() root.ObjectId {
+func (h rawHeld) Identity() (root.ObjectId, *root.Error) {
 	id, _, _ := independentIdentity(h.f.Name())
-	return id
+	return id, nil
 }
 func (h rawHeld) Close() error { return h.f.Close() }
 
@@ -1997,6 +2254,63 @@ func (a clobberExistingAdapter) CreateExclusive(prof root.Profile, name string, 
 	return a.pathAdapter.CreateExclusive(prof, name, opts)
 }
 
+// followLinksWalkAdapter gets the start directory from fsprims, then walks
+// below it with os.ReadDir and os.Stat, following links.
+type followLinksWalkAdapter struct {
+	pathAdapter
+	rootDir string
+}
+
+func (a followLinksWalkAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) ([]string, []walkRow, bool, *root.Error) {
+	start, _, _, err := a.pathAdapter.Walk(prof, name, opts)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	rows := []walkRow{}
+	pruned := false
+	type dirAt struct {
+		path  []string
+		depth int
+	}
+	work := []dirAt{{start, 0}}
+	for len(work) > 0 {
+		d := work[len(work)-1]
+		work = work[:len(work)-1]
+		host := filepath.Join(append([]string{a.rootDir}, d.path...)...)
+		listing, lerr := os.ReadDir(host)
+		if lerr != nil {
+			return nil, nil, false, &root.Error{Kind: root.ErrIo}
+		}
+		for _, de := range listing {
+			p := append(append([]string{}, d.path...), de.Name())
+			kind := "symlink"
+			if fi, serr := os.Stat(filepath.Join(host, de.Name())); serr == nil {
+				switch {
+				case fi.IsDir():
+					kind = "directory"
+				case fi.Mode().IsRegular():
+					kind = "regular_file"
+				default:
+					kind = "other"
+				}
+			}
+			depth := d.depth + 1
+			descent := "not_applicable"
+			if kind == "directory" {
+				if depth < opts.MaxDepth {
+					work = append(work, dirAt{p, depth})
+					descent = "descended"
+				} else {
+					pruned = true
+					descent = "not_descended_depth_limit"
+				}
+			}
+			rows = append(rows, walkRow{Path: p, Kind: kind, Depth: depth, Descent: descent})
+		}
+	}
+	return start, rows, pruned, nil
+}
+
 func wrapAdapter(inner adapterFactory, broken func(inner pathAdapter, rootDir string) pathAdapter) adapterFactory {
 	return func(r *root.Root, rootDir string) pathAdapter { return broken(inner(r, rootDir), rootDir) }
 }
@@ -2009,11 +2323,7 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 	for _, j := range claimedVendoredJobs(t) {
 		jobs[j.key] = j.c
 	}
-	for _, j := range walkerJobs(t) {
-		jobs[j.key] = j.c
-	}
 	exported := fsprims(nil)
-	walker := fsprims(root.AllContractProfiles)
 
 	prefixOnly := func(in pathAdapter, dir string) pathAdapter { return prefixOnlyAdapter{in, dir} }
 	checkThenOpen := func(in pathAdapter, dir string) pathAdapter { return checkThenOpenAdapter{in, dir} }
@@ -2022,6 +2332,7 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 	lexicalClean := func(in pathAdapter, _ string) pathAdapter { return lexicalCleanAdapter{in} }
 	truncate := func(in pathAdapter, dir string) pathAdapter { return clobberExistingAdapter{in, dir, true} }
 	overwrite := func(in pathAdapter, dir string) pathAdapter { return clobberExistingAdapter{in, dir, false} }
+	followLinks := func(in pathAdapter, dir string) pathAdapter { return followLinksWalkAdapter{in, dir} }
 
 	controls := []struct {
 		name   string
@@ -2030,16 +2341,16 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		broken func(pathAdapter, string) pathAdapter
 		check  string
 	}{
+		{"follow_links_walk", "as_vendored/walk-observes-link-loop", exported, followLinks, "entries"},
 		{"prefix_only", "as_vendored/containment-escape-reentry", exported, prefixOnly, "outcome"},
-		{"check_then_open", "walker/nolinks-intermediate-link", walker, checkThenOpen, "outcome"},
-		{"check_then_open", "refused/nolinks-intermediate-link", exported, checkThenOpen, "outcome"},
-		{"final_component_only_nofollow", "walker/nolinks-intermediate-link", walker, finalOnly, "outcome"},
+		{"check_then_open", "as_vendored/nolinks-intermediate-link", exported, checkThenOpen, "outcome"},
+		{"final_component_only_nofollow", "as_vendored/nolinks-intermediate-link", exported, finalOnly, "outcome"},
 		{"child_root_delegate", "as_vendored/containment-sibling-link", exported, childRoot, "outcome"},
 		{"lexical_clean", "as_vendored/containment-link-dotdot", exported, lexicalClean, "resolved_path"},
 		{"truncate_existing_leaf", "as_vendored/create-existing-file-containment", exported, truncate, "snapshot"},
-		{"truncate_existing_leaf", "refused/create-existing-file-nolinks", exported, truncate, "snapshot"},
+		{"truncate_existing_leaf", "as_vendored/create-existing-file-nolinks", exported, truncate, "snapshot"},
 		{"overwrite_existing_leaf", "as_vendored/create-existing-file-containment", exported, overwrite, "snapshot"},
-		{"overwrite_existing_leaf", "refused/create-existing-file-nolinks", exported, overwrite, "snapshot"},
+		{"overwrite_existing_leaf", "as_vendored/create-existing-file-nolinks", exported, overwrite, "snapshot"},
 	}
 	for _, ctl := range controls {
 		ctl := ctl
@@ -2062,9 +2373,13 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 	}
 
 	// No silent downgrade: the exported API refuses no-links/v0 for a recipe
-	// that containment/v0 accepts, reaching a/b/file through the in-root link.
+	// that containment/v0 accepts, reaching a/b/file through the in-root link,
+	// with link_refused (reparse_refused on Windows).
 	t.Run("no_silent_downgrade/nolinks-intermediate-link", func(t *testing.T) {
-		c := jobs["refused/nolinks-intermediate-link"]
+		c := jobs["as_vendored/nolinks-intermediate-link"]
+		if c.Expected.Outcome != "refused" || c.Expected.Reason != string(root.ReasonLinkRefused) {
+			t.Fatalf("control premise changed: %+v", c.Expected)
+		}
 		if g := gradeNative(t, c, exported); !g.ok() {
 			t.Fatal(g)
 		}

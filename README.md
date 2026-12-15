@@ -20,9 +20,7 @@ is claimed beyond what the conformance evidence qualifies.
 | `containment/v0` | Links and `..` may be followed only while every visited directory object and every link target stays within the held root. Leaving and re-entering the root is an escape. |
 | `no-links/v0` | True no-follow: no symbolic link or Windows reparse point is followed on any traversed component, including directories and the final component. |
 
-Rust and TypeScript enforce both profiles. Go enforces `containment/v0` only:
-a request under `no-links/v0` fails with `unsupported_capability` after name
-validation and before any resolution or mutation. Capability reports list the
+Rust, TypeScript and Go enforce both profiles. Capability reports list the
 enforced profiles (`SUPPORTED_PROFILES` in Rust, `SupportedProfiles()` in Go,
 `supportedProfileIds()` in TypeScript). On Windows, under `no-links/v0`, every
 reparse point met during resolution, symbolic links included, is refused as
@@ -37,7 +35,7 @@ mutation, under either profile.
 - `open_read`: read a regular file relative to the held root, with an explicit byte bound (`max_bytes`);
 - `create_exclusive`: create a regular file exclusively inside an admitted parent without following or mutating an existing leaf;
 - `read_dir`: list immediate entries of a resolved directory without following entry links, with an entry bound (`max_entries`);
-- `walk`: enumerate the tree below a resolved directory, with an entry bound (`max_entries`, counting every entry) and a depth bound (`max_depth`). Each directory is opened from its parent's held handle without following links; links and reparse points are reported, never descended. Directories at `max_depth` are reported without descent. A failure anywhere refuses the whole walk, and the error carries the observed path where the contract allows one. A start whose stored spelling cannot be verified with the caller's permissions is refused with `unsupported_capability`: on Linux and other non-macOS Unix systems, below a directory that can be searched but not listed, only ASCII names in a case-exact directory resolve. Rust and TypeScript only;
+- `walk`: enumerate the tree below a resolved directory, with an entry bound (`max_entries`, counting every entry) and a depth bound (`max_depth`). Each directory is opened from its parent's held handle without following links; links and reparse points are reported, never descended. Directories at `max_depth` are reported without descent. A failure anywhere refuses the whole walk, and the error carries the observed path where the contract allows one. A start whose stored spelling cannot be verified with the caller's permissions is refused with `unsupported_capability`: on Linux and other non-macOS Unix systems, below a directory that can be searched but not listed, only ASCII names in a case-exact directory resolve;
 - `stat` and `same_object`: inspect metadata and compare raw platform object identities on held handles.
 
 The names `atomic`, `lock` and `trust` are reserved for later
@@ -46,13 +44,13 @@ operation families and are not built.
 ## Status
 
 **`v0.1.0`, Profile B, `bootstrapping`.** Rust is the operating tree;
-TypeScript is shipped from it; Go is a planned tree with an importable preview.
+TypeScript is shipped from it; Go is a pure-Go twin with an importable preview.
 
 | Surface | Package | Status |
 | ------- | ------- | ------ |
 | Rust | `fsprims-core`, `fsprims-root` (crates.io) | shipped: `containment/v0`, `no-links/v0` |
 | TypeScript | `@3leaps/fsprims` (npm) | shipped: Node-API addon built from the Rust tree (napi-rs) |
-| Go | `github.com/3leaps/fsprims/root` | planned: importable preview (pure Go, `CGO_ENABLED=0`, standard library only) |
+| Go | `github.com/3leaps/fsprims/root` | importable preview: `containment/v0`, `no-links/v0` (pure Go, `CGO_ENABLED=0`, standard library and `golang.org/x/sys`) |
 | Python | `fsprims` (PyPI) | planned (PyO3/maturin, from the Rust tree) |
 
 ### Graded cells
@@ -72,14 +70,21 @@ The TypeScript package ships prebuilt addons for exactly these five targets.
 
 **Go preview.** The Go module is importable from the `v0.1.0` tag, but it
 carries no compatibility promise until the repository reaches `locked`.
-Containment is graded in Go only in the cells above; it is not verified in Go
-on any other OS or architecture and must not be relied on there. `no-links/v0`
-is refused with `unsupported_capability`. The Go walker checks each component
-and then opens it through `os.Root`; identity checks refuse a swapped object,
-but a concurrent swap can make an open block. It meets the `stable_tree`
-adversary only; the open-time guarantees above describe the Rust tree.
+Both profiles are graded in Go only in the cells above; they are not verified
+in Go on any other OS or architecture and must not be relied on there. On any
+other OS (for example FreeBSD) the Go tree keeps a portable `os.Root` engine:
+`walk` is refused with `unsupported_capability`, and the filesystem-type policy
+is not applied. On Linux and
+macOS the Go tree
+resolves names with handle-relative `openat` like the Rust tree: directories
+are opened directory-only and no-follow from their held parent, and the leaf
+is opened no-follow and non-blocking and checked with `fstat` before it is
+read. On Windows the Go tree resolves names with `NtCreateFile` relative to
+the held parent handle and `FILE_OPEN_REPARSE_POINT`, like the Rust tree: a
+reparse point is opened as itself and classified before it is used. Every Go
+cell meets the `stable_tree` adversary only.
 
-**Not claimed:** `walk` in Go; `no-links/v0` in Go; the `concurrent_rename_resistant` adversary
+**Not claimed:** the `concurrent_rename_resistant` adversary
 (every cell is `stable_tree`); `no_xdev` (refused with `unsupported_capability`
 until a mount-boundary control is graded); native fault injection for
 `unknown_mutation_outcome`; network, FUSE, or other
@@ -92,8 +97,8 @@ operation resolves through and of the object it acts on. The type is read from
 the open handle, never from a path. An operation that a type does not allow is
 refused with `unsupported_capability` before it acts, and the error names the
 detected type. A root on such a type still opens; its capability report lists
-no cell for an operation the type refuses. The Go preview does not apply this
-policy yet.
+no cell for an operation the type refuses. The Go preview applies this policy
+too; a Go refusal names the type in its error text and in `Error.Filesystem()`.
 
 | Filesystem type | `open_read`, `read_dir` | `walk` | `create_exclusive` | `stat`, `same_object`, expected-identity `open_root` |
 | --------------- | ----------------------- | ------ | ------------------ | ---------------------------------------------------- |

@@ -16,9 +16,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `no-links/v0` is enforced in Rust and TypeScript: no symbolic link or
   Windows reparse point is followed on any traversed component. On Windows
   every reparse point met under `no-links/v0`, symbolic links included, is
-  refused as `reparse_refused`. Capability reports list both profiles. Go
-  still refuses `no-links/v0` with `unsupported_capability`, and every tree
-  still refuses the `no_xdev` request capability.
+  refused as `reparse_refused`. Capability reports list both profiles. Every
+  tree still refuses the `no_xdev` request capability.
 
 - Filesystem-type policy in Rust and TypeScript: each operation checks the
   type of every directory it resolves through and of the object it acts on,
@@ -29,6 +28,18 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `create_exclusive` is refused on squashfs, EROFS and virtiofs. virtiofs is
   identified on Linux by the mountinfo type of the handle's mount. Errors
   carry the detected type (`Error::filesystem`, `FsprimsError.filesystem`).
+- Go on Linux and macOS resolves names with handle-relative `openat` instead
+  of `os.Root`: intermediate directories are opened directory-only and
+  no-follow (`O_PATH` on Linux, `O_EXEC|O_DIRECTORY` on macOS), leaves
+  no-follow and non-blocking, and the filesystem-type policy applies, naming
+  the type in the error text. Go adds the `golang.org/x/sys` dependency.
+- Go on Windows resolves names with `NtCreateFile` relative to the held
+  parent handle and `FILE_OPEN_REPARSE_POINT` instead of `os.Root`, as the
+  Rust tree does: root spellings in the device namespace and pipe, mailslot
+  and `IPC$` shares are refused before any open, reparse points are
+  classified from the opened handle (`reparse_refused` for any reparse point
+  other than a symbolic link), listings read `FileIdBothDirectoryInfo`, and
+  the filesystem-type policy applies to the root volume.
 - `walk` in Rust (`Root::walk`, `Root::walk_with`) and TypeScript
   (`Root.walk`): bounded enumeration of the tree below a resolved directory
   under either profile. Each directory is opened from its parent's held
@@ -48,8 +59,25 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   file id, and a parent that cannot be listed refuses the walk. A failure
   refuses the whole walk. Each descended directory's filesystem type must
   allow `walk`; it is refused on virtiofs. The vendored `walk` cases are
-  graded in both trees, and the overlayfs and virtiofs cells cover it. Go does
-  not offer `walk` yet.
+  graded in every tree, and the overlayfs and virtiofs cells cover it.
+- Go enforces `no-links/v0` on the openat and `NtCreateFile` engines, with
+  the same refusals as Rust (`reparse_refused` for every reparse point on
+  Windows); `SupportedProfiles()` lists both profiles.
+- `walk` in Go (`Root.Walk`, `Root.WalkWith`, with `Walk`, `WalkEntry`,
+  `WalkDescent` and `WalkOptions`) on Linux, macOS and Windows, with the
+  bounds, refusals and stored spellings of the Rust tree: on macOS the stored
+  name is read from the held handle (`F_GETPATH`), on other Unix systems from
+  the parent's listing or, below a directory that can be searched but not
+  listed, kept only when lookups prove it exact, and on Windows from the held
+  handle's normalized name. Other operating systems refuse `walk` with
+  `unsupported_capability`.
+- Go errors expose the detected filesystem type (`Error.Filesystem()`) and the
+  observed path (`Error.ObservedPath()`, set only for `invalid_name`,
+  `wrong_type`, `policy_denied`, `io_error` and `not_found`).
+- On Windows, a stored name read from a held handle's normalized name is used
+  only when that name, opened from the parent without following a reparse
+  point, is the same file (`FileIdInfo`); a different file or a missing name
+  refuses the walk with `io_error`. This applies to Rust and Go.
 - Errors carry the observed path where the contract allows one
   (`Error::observed_path`, `FsprimsError.observedPath`): for `invalid_name`,
   `wrong_type`, `policy_denied`, `io_error` and `not_found` met during `walk`.
@@ -60,10 +88,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `Result<ObjectId>`; they are refused where the filesystem type refuses
   identity. In TypeScript, `identity()` throws `unsupported_capability` in the
   same case, and opening or creating no longer requires an identity.
+- **Breaking (Go):** `Root.Identity` and `HeldFile.Identity` return
+  `(ObjectId, *Error)`; they are refused with `unsupported_capability`, naming
+  the type, where the filesystem type refuses identity.
 - Capability reports list no cell for an operation the root's filesystem type
   refuses.
-- The conformance claim records per-tree unoffered operations: the Go tree
-  lists `walk`, and its cases carry `"go": "not_claimed"`.
+- The conformance claim grades every tree alike: `trees` is empty and no case
+  carries a per-tree grade. The Go runner grades every claimed job, including
+  `walk` and `no-links/v0`, natively, and runs the `follow_links_walk`
+  negative control.
 - Pin `crucible v0.2.19` `filesystem-access/v0` (schema tree `ef2a9493`, 109
   cases). The pin adds the `walk` and `write_atomic_exclusive` operations;
   `walk` is graded as above, and `write_atomic_exclusive` cases are graded
@@ -75,6 +108,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Windows: `create_exclusive` at an existing directory, directory symlink or
   junction returns `already_exists` under both profiles, as for any other
   existing final entry; it returned `wrong_type`.
+- Go on Linux and macOS: a `read_dir` entry removed between the listing and
+  its type lookup is `not_found`; it was skipped. Listings are read from the
+  held descriptor and typed relative to it, never by path.
 
 ## [0.1.0] - 2026-12-03
 
