@@ -11,8 +11,8 @@ env_prefix: FSPRIMS_
 umbrella_prefix: null
 surfaces: [library]
 bindings:
-  rust: shipped         # fsprims-core, fsprims-root (crates.io); containment/v0
-  go: planned           # github.com/3leaps/fsprims/root: importable preview, graded cells in README
+  rust: shipped         # fsprims-core, fsprims-root (crates.io); containment/v0, no-links/v0
+  go: shipped           # github.com/3leaps/fsprims/root: pure-Go twin, graded cells in README
   typescript: shipped   # @3leaps/fsprims, napi-rs from the Rust tree
   python: planned       # fsprims (PyPI), PyO3/maturin from the Rust tree
 target_registries: [crates_io, go_proxy, npm, pypi]

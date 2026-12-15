@@ -43,14 +43,14 @@ operation families and are not built.
 
 ## Status
 
-**`v0.1.0`, Profile B, `bootstrapping`.** Rust is the operating tree;
-TypeScript is shipped from it; Go is a pure-Go twin with an importable preview.
+**`v0.2.0`, Profile B, `bootstrapping`.** Rust is the operating tree;
+TypeScript is shipped from it; Go is a shipped pure-Go twin.
 
 | Surface | Package | Status |
 | ------- | ------- | ------ |
 | Rust | `fsprims-core`, `fsprims-root` (crates.io) | shipped: `containment/v0`, `no-links/v0` |
 | TypeScript | `@3leaps/fsprims` (npm) | shipped: Node-API addon built from the Rust tree (napi-rs) |
-| Go | `github.com/3leaps/fsprims/root` | importable preview: `containment/v0`, `no-links/v0` (pure Go, `CGO_ENABLED=0`, standard library and `golang.org/x/sys`) |
+| Go | `github.com/3leaps/fsprims/root` | shipped: `containment/v0`, `no-links/v0` (pure Go, `CGO_ENABLED=0`, standard library and `golang.org/x/sys`) |
 | Python | `fsprims` (PyPI) | planned (PyO3/maturin, from the Rust tree) |
 
 ### Graded cells
@@ -58,7 +58,7 @@ TypeScript is shipped from it; Go is a pure-Go twin with an importable preview.
 CI runs the conformance claim ([conformance/](conformance/README.md)) in these
 cells, and nothing is claimed outside them:
 
-| Cell | Rust | TypeScript (Node, Bun, Deno) | Go preview |
+| Cell | Rust | TypeScript (Node, Bun, Deno) | Go |
 | ---- | ---- | ---------------------------- | ---------- |
 | Linux x86_64 (glibc) | graded | graded | graded |
 | Linux arm64 (glibc) | graded | graded | graded |
@@ -68,10 +68,9 @@ cells, and nothing is claimed outside them:
 
 The TypeScript package ships prebuilt addons for exactly these five targets.
 
-**Go preview.** The Go module is importable from the `v0.1.0` tag, but it
-carries no compatibility promise until the repository reaches `locked`.
-Both profiles are graded in Go only in the cells above; they are not verified
-in Go on any other OS or architecture and must not be relied on there. On any
+**Go.** From `v0.2.0` the Go module carries a 0.2.x compatibility promise:
+no breaking change to its API within 0.2.x. Both profiles are graded in Go
+only in the cells above; they are not verified in Go on any other OS or architecture and must not be relied on there. On any
 other OS (for example FreeBSD) the Go tree keeps a portable `os.Root` engine:
 `walk` is refused with `unsupported_capability`, and the filesystem-type policy
 is not applied. On Linux and
@@ -97,7 +96,7 @@ operation resolves through and of the object it acts on. The type is read from
 the open handle, never from a path. An operation that a type does not allow is
 refused with `unsupported_capability` before it acts, and the error names the
 detected type. A root on such a type still opens; its capability report lists
-no cell for an operation the type refuses. The Go preview applies this policy
+no cell for an operation the type refuses. The Go tree applies this policy
 too; a Go refusal names the type in its error text and in `Error.Filesystem()`.
 
 | Filesystem type | `open_read`, `read_dir` | `walk` | `create_exclusive` | `stat`, `same_object`, expected-identity `open_root` |

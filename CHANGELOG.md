@@ -7,6 +7,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+Profile status `bootstrapping`: Rust operating, TypeScript and Go shipped.
+`containment/v0` and `no-links/v0` are supported in every tree; the `no_xdev`
+capability is refused with `unsupported_capability`, and walk entry identity
+is not offered. The pinned
+`filesystem-access/v0` contract (crucible `v0.2.23`) is experimental.
+
 ### Added
 
 - Windows arm64 (`aarch64-pc-windows-msvc`) is a claimed cell: CI runs the
@@ -84,6 +92,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- **Behaviour change:** operations on a filesystem type the policy does not
+  qualify are refused, where v0.1.0 acted on any filesystem. Opening the root
+  still succeeds; each refused operation fails with
+  `unsupported_capability: <reason> (filesystem type <type>)`, for example
+  `unsupported_capability: resolution and reading are not supported on this
+  filesystem type (filesystem type devfs)`. See the README table and the
+  v0.2.0 release notes.
+- Go is shipped: `github.com/3leaps/fsprims/root` carries a 0.2.x
+  compatibility promise, graded in every cell Rust and TypeScript are.
 - **Breaking (Rust):** `Root::identity` and `HeldFile::identity` return
   `Result<ObjectId>`; they are refused where the filesystem type refuses
   identity. In TypeScript, `identity()` throws `unsupported_capability` in the
@@ -94,9 +111,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Capability reports list no cell for an operation the root's filesystem type
   refuses.
 - The conformance claim grades every tree alike: `trees` is empty and no case
-  carries a per-tree grade. The Go runner grades every claimed job, including
-  `walk` and `no-links/v0`, natively, and runs the `follow_links_walk`
-  negative control.
+  carries a per-tree grade. The Go runner grades every claimed job outside
+  its per-OS native skip set, including `walk` and `no-links/v0`, natively,
+  and runs the `follow_links_walk` negative control.
 - Pin `crucible v0.2.23` `filesystem-access/v0` (schema tree `1ec0d9ab`, 120
   cases). The pin adds the `walk` and `write_atomic_exclusive` operations, the
   filesystem-type rules, and opt-in walk entry identity. `walk` is graded as
@@ -173,5 +190,6 @@ capability are refused with `unsupported_capability`. The pinned
   addon, named by `@3leaps/fsprims` as optional dependencies at pack time;
   Node.js 22 or later is required
 
-[Unreleased]: https://github.com/3leaps/fsprims/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/3leaps/fsprims/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/3leaps/fsprims/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/3leaps/fsprims/releases/tag/v0.1.0
