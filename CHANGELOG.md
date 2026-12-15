@@ -101,10 +101,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   cases). The pin adds the `walk` and `write_atomic_exclusive` operations, the
   filesystem-type rules, and opt-in walk entry identity. `walk` is graded as
   above; `write_atomic_exclusive` cases are graded `not_claimed` until fsprims
-  offers it. Walk entry identity is not offered: the claim declares
-  `walk_entry_identity` unsupported, so a walk that requests it is refused
-  with `unsupported_capability`. The filesystem-type cases are graded by the
-  logical model, and natively by the overlayfs and virtiofs cells. The 62
+  offers it. Walk entry identity is not offered: no API can request it, and
+  the claim declares `walk_entry_identity` unsupported, so cases that request
+  it are graded as refused with `unsupported_capability`. The runners grade
+  the filesystem-type cases in their logical models; on real filesystems the
+  filesystem-type policy tests cover the same rules. The 62
   cases of the previous pin are unchanged.
 
 ### Fixed

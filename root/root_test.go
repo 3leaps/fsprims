@@ -143,12 +143,14 @@ type expectedRaw struct {
 
 // walkRow is one walk entry as graded: (observed_path, kind, depth, descent,
 // identity). Identity is nil unless the walk requested include_identity.
+// Extra holds any other field a native entry carried; it must stay empty.
 type walkRow struct {
 	Path     []string
 	Kind     string
 	Depth    int
 	Descent  string
 	Identity map[string]interface{}
+	Extra    map[string]interface{}
 }
 
 type evalOutcome struct {
@@ -587,18 +589,21 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 }
 
 // evaluateLogicalWalk is the contract's walk over the recipe tree from the
-// resolved start directory: children of a directory are observed, a directory
-// below max_depth is descended (its name must be admissible), one at
+// resolved start directory, in the interpreter's order: the children of a
+// directory are observed in name order, and a directory below max_depth is
+// descended as soon as it is observed (its name must be admissible), one at
 // max_depth is pruned, and nothing else is opened. replace_on_descent swaps a
 // node between its observation and its descent.
 //
-// Filesystem-type policy and include_identity refuse the whole walk with
-// unsupported_capability, no entries and no observed path: an include_identity
-// walk is refused before enumeration when walk entry identity is unsupported
-// or the start's filesystem refuses stat; a mount to be descended whose
-// filesystem refuses walk (or stat, under include_identity) is refused at its
-// observation; and under include_identity every entry carries its node's
-// identity, refused when its filesystem refuses stat or it has none.
+// For each observed entry the checks run in this order: name admission;
+// the refusals of a required descent (replace_on_descent, no_xdev
+// cross_device, then a mount whose filesystem refuses walk, or stat under
+// include_identity); the entry's identity under include_identity (refused
+// when its filesystem refuses stat or it has none); and only then the
+// max_entries bound. Filesystem-type and identity refusals refuse the whole
+// walk with unsupported_capability, no entries and no observed path; an
+// include_identity walk is refused before enumeration when walk entry
+// identity is unsupported or the start's filesystem refuses stat.
 func evaluateLogicalWalk(c corpusCase, tree map[string]recipeNode, resolved string, noXdev bool, fsRefused fsRefusal) evalOutcome {
 	if !isDirKind(tree[resolved].Kind) {
 		return outcomeFromError(&root.Error{Kind: root.ErrWrongType})
@@ -625,92 +630,106 @@ func evaluateLogicalWalk(c corpusCase, tree map[string]recipeNode, resolved stri
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	type dirAt struct {
-		path  string
-		depth int
-	}
 	rows := []walkRow{}
 	pruned := false
-	work := []dirAt{{resolved, 0}}
-	for len(work) > 0 {
-		d := work[len(work)-1]
-		work = work[:len(work)-1]
-		if d.depth > 0 {
-			// Descent: whatever the node is now decides the refusal.
-			var refusal *root.Error
-			switch replaced[d.path] {
-			case "symlink":
-				refusal = &root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonLinkRefused}
-			case "fifo":
-				refusal = &root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonSpecialFile}
-			case "regular_file":
-				refusal = &root.Error{Kind: root.ErrWrongType}
-			default:
-				if noXdev && tree[d.path].Kind == "mount_boundary" {
-					refusal = &root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonCrossDevice}
-				}
+
+	// emit attaches the entry's identity, then applies the bound.
+	emit := func(k string, row walkRow) *evalOutcome {
+		if includeIdentity {
+			if fsRefused.effective(k)["stat"] || tree[k].Identity == nil {
+				return &unsupported
 			}
-			if refusal != nil {
-				return withObservedPath(refusal, splitPath(d.path))
-			}
+			row.Identity = tree[k].Identity
 		}
+		rows = append(rows, row)
+		if len(rows) > maxEntries {
+			out := outcomeFromError(&root.Error{Kind: root.ErrBoundExceeded})
+			return &out
+		}
+		return nil
+	}
+
+	var descend func(dir string, depth int) *evalOutcome
+	descend = func(dir string, depth int) *evalOutcome {
 		for _, k := range keys {
-			if k == "" || parentPath(k) != d.path || tree[k].OutsideRoot {
+			if k == "" || parentPath(k) != dir || tree[k].OutsideRoot {
 				continue
 			}
 			name := k[strings.LastIndexByte(k, '/')+1:]
 			if err := root.ValidateObservedEntryName(name); err != nil {
-				return withObservedPath(err, splitPath(d.path))
+				out := withObservedPath(err, splitPath(dir))
+				return &out
 			}
-			kind := tree[k].Kind
-			rawKind := kind
-			switch kind {
+			rawKind := tree[k].Kind
+			kind := rawKind
+			switch rawKind {
 			case "mount_boundary":
 				kind = "directory"
 			case "fifo":
 				kind = "other"
 			}
-			depth := d.depth + 1
-			descent := "not_applicable"
-			if kind == "directory" {
-				if depth < maxDepth {
-					if _, err := root.AdmittedComponents(name, root.ProfileNoLinks, false); err != nil {
-						return withObservedPath(&root.Error{Kind: root.ErrInvalidName}, splitPath(k))
-					}
-					// A mount whose filesystem refuses walk (or stat, under
-					// include_identity) refuses the walk at its observation,
-					// after the descent refusals the interpreter checks first.
-					if rawKind == "mount_boundary" && replaced[k] == "" && !noXdev {
-						if ops := fsRefused.mounts[k]; ops["walk"] || (includeIdentity && ops["stat"]) {
-							return unsupported
-						}
-					}
-					work = append(work, dirAt{k, depth})
-					descent = "descended"
-				} else {
-					pruned = true
-					descent = "not_descended_depth_limit"
+			row := walkRow{Path: splitPath(k), Kind: kind, Depth: depth, Descent: "not_applicable"}
+			if kind != "directory" {
+				if out := emit(k, row); out != nil {
+					return out
+				}
+				continue
+			}
+			if depth == maxDepth {
+				pruned = true
+				row.Descent = "not_descended_depth_limit"
+				if out := emit(k, row); out != nil {
+					return out
+				}
+				continue
+			}
+			if _, err := root.AdmittedComponents(name, root.ProfileNoLinks, false); err != nil {
+				out := withObservedPath(&root.Error{Kind: root.ErrInvalidName}, splitPath(k))
+				return &out
+			}
+			// The descent: whatever the node is now decides the refusal.
+			var refusal *root.Error
+			switch replaced[k] {
+			case "":
+			case "symlink":
+				refusal = &root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonLinkRefused}
+			case "fifo":
+				refusal = &root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonSpecialFile}
+			default:
+				refusal = &root.Error{Kind: root.ErrWrongType}
+			}
+			if refusal == nil && noXdev && rawKind == "mount_boundary" {
+				refusal = &root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonCrossDevice}
+			}
+			if refusal != nil {
+				out := withObservedPath(refusal, splitPath(k))
+				return &out
+			}
+			if rawKind == "mount_boundary" {
+				if ops := fsRefused.mounts[k]; ops["walk"] || (includeIdentity && ops["stat"]) {
+					return &unsupported
 				}
 			}
-			row := walkRow{Path: splitPath(k), Kind: kind, Depth: depth, Descent: descent}
-			if includeIdentity {
-				if fsRefused.effective(k)["stat"] || tree[k].Identity == nil {
-					return unsupported
-				}
-				row.Identity = tree[k].Identity
+			row.Descent = "descended"
+			if out := emit(k, row); out != nil {
+				return out
 			}
-			if len(rows) >= maxEntries {
-				return outcomeFromError(&root.Error{Kind: root.ErrBoundExceeded})
+			if out := descend(k, depth+1); out != nil {
+				return out
 			}
-			rows = append(rows, row)
 		}
+		return nil
+	}
+	if out := descend(resolved, 1); out != nil {
+		return *out
 	}
 	return evalOutcome{Outcome: "accepted", ResolvedPath: resolved, WalkEntries: rows, DepthPruned: &pruned}
 }
 
 // gradeFailure is one failed grader check. check names the stage that caught
-// it: outcome, category, reason, byte_length, mutation, entries, identity,
-// same_object, resolved_path, preserves_nodes or snapshot.
+// it: outcome, category, reason, observed_path, byte_length, mutation,
+// entries, depth_pruned, identity, walk_fields, same_object, resolved_path,
+// preserves_nodes or snapshot.
 type gradeFailure struct {
 	check string
 	msg   string
@@ -898,38 +917,145 @@ func TestConformanceLogicalCorpus(t *testing.T) {
 	}
 }
 
-// TestLogicalFSTypeDerivedControls mirrors the interpreter's derived
-// filesystem-type controls: a depth-pruned identity-refused mount still
-// refuses the whole walk, and a walk started inside a walk-refused mount
-// refuses before enumerating. It adds one: an include_identity walk is refused
-// when walk entry identity is unsupported even if every node has an identity
-// (the vendored case's nodes have none, which refuses on its own).
+// TestLogicalFSTypeDerivedControls grades derived variants of the vendored
+// cases through the logical model. Each expectation is what the vendored
+// interpreter's resolve() returns for the variant. The first two mirror the
+// interpreter's own derived controls (a depth-pruned identity-refused mount
+// still refuses the whole walk; a walk started inside a walk-refused mount
+// refuses before enumerating). The rest pin the walk's refusal order: name
+// admission, then the descent refusals, then entry identity, then the
+// max_entries bound.
 func TestLogicalFSTypeDerivedControls(t *testing.T) {
 	byID := map[string]corpusCase{}
 	for _, c := range loadCorpus(t).Cases {
 		byID[c.ID] = c
 	}
-	pruned := byID["walk-identity-traversed-mount-refuses-whole-walk"]
-	one := 1
-	pruned.MaxDepth = &one
-	rooted := byID["fs-type-walk-traversed-mount-refuses-whole-walk"]
-	rooted.Name = "a/mnt"
-	unsupported := byID["walk-identity-unsupported-refuses-whole-walk"]
-	unsupported.Recipe = append([]recipeNode(nil), unsupported.Recipe...)
-	for i := range unsupported.Recipe {
-		unsupported.Recipe[i].Identity = map[string]interface{}{"kind": "unix", "device": "10", "inode": fmt.Sprint(100 + i)}
+	// variant copies a vendored case deeply enough to edit its limits,
+	// request, runtime and recipe.
+	variant := func(id, suffix string, exp expectedRaw) corpusCase {
+		c, ok := byID[id]
+		if !ok {
+			t.Fatalf("derived control's vendored case %s is missing", id)
+		}
+		c.ID = id + "/" + suffix
+		c.Recipe = append([]recipeNode(nil), c.Recipe...)
+		if c.Runtime != nil {
+			rt := *c.Runtime
+			c.Runtime = &rt
+		} else {
+			c.Runtime = &runtimeRaw{}
+		}
+		c.Expected = exp
+		return c
 	}
-	for _, c := range []corpusCase{pruned, rooted, unsupported} {
-		if c.ID == "" {
-			t.Fatal("derived control's vendored case is missing")
-		}
-		g := &grade{id: c.ID}
-		compareOutcome(g, c.Expected, evaluateLogicalCase(c, buildRecipeTree(c.Recipe)), true)
-		if !g.ok() {
-			t.Fatal(g)
-		}
+	intp := func(n int) *int { return &n }
+	boolp := func(b bool) *bool { return &b }
+	unsupported := expectedRaw{Outcome: "refused", Category: string(root.ErrUnsupportedCapability)}
+	ident := func(inode string) map[string]interface{} {
+		return map[string]interface{}{"kind": "unix", "device": "10", "inode": inode}
+	}
+	var controls []corpusCase
+
+	pruned := variant("walk-identity-traversed-mount-refuses-whole-walk", "max_depth=1", unsupported)
+	pruned.MaxDepth = intp(1)
+	controls = append(controls, pruned)
+
+	rooted := variant("fs-type-walk-traversed-mount-refuses-whole-walk", "start-in-mount", unsupported)
+	rooted.Name = "a/mnt"
+	controls = append(controls, rooted)
+
+	// Walk entry identity unsupported refuses even when every node has one
+	// (the vendored case's nodes have none, which refuses on its own).
+	identUnsupported := variant("walk-identity-unsupported-refuses-whole-walk", "all-nodes-have-identity", unsupported)
+	for i := range identUnsupported.Recipe {
+		identUnsupported.Recipe[i].Identity = ident(fmt.Sprint(100 + i))
+	}
+	controls = append(controls, identUnsupported)
+
+	// (a) A walk-refused mount is refused at its observation, before the bound.
+	for _, n := range []int{0, 1} {
+		c := variant("fs-type-walk-traversed-mount-refuses-whole-walk", fmt.Sprintf("max_entries=%d", n), unsupported)
+		c.MaxEntries = intp(n)
+		controls = append(controls, c)
+	}
+
+	// (b) Two files fill the bound, then a walk-refused mount is observed:
+	// the mount's refusal wins over bound_exceeded.
+	b := variant("fs-type-walk-traversed-mount-refuses-whole-walk", "files-then-refused-mount", unsupported)
+	b.MaxEntries = intp(2)
+	b.Recipe = []recipeNode{
+		{Path: "a", Kind: "directory"},
+		{Path: "a/a1", Kind: "regular_file", ByteLength: uint64p(1)},
+		{Path: "a/a2", Kind: "regular_file", ByteLength: uint64p(1)},
+		{Path: "a/mnt", Kind: "mount_boundary"},
+	}
+	controls = append(controls, b)
+
+	// (c) The second entry has no identity: its identity refusal wins over
+	// bound_exceeded.
+	cIdent := variant("walk-identity-opt-in-nested", "second-entry-without-identity", unsupported)
+	cIdent.MaxEntries, cIdent.MaxDepth = intp(1), intp(2)
+	cIdent.Recipe = []recipeNode{
+		{Path: "a", Kind: "directory"},
+		{Path: "a/f1", Kind: "regular_file", ByteLength: uint64p(1), Identity: ident("1")},
+		{Path: "a/f2", Kind: "regular_file", ByteLength: uint64p(1)},
+	}
+	controls = append(controls, cIdent)
+
+	// (d) Descent admission wins over bound_exceeded.
+	d := variant("walk-refuses-reserved-dir-descent", "max_entries=0",
+		expectedRaw{Outcome: "refused", Category: string(root.ErrInvalidName), ObservedPath: []string{"a", "CON"}})
+	d.MaxEntries = intp(0)
+	controls = append(controls, d)
+
+	// (e) no_xdev's cross_device refusal of the mount wins over the mount's
+	// identity refusal.
+	e := variant("walk-identity-traversed-mount-refuses-whole-walk", "no_xdev",
+		expectedRaw{Outcome: "refused", Category: string(root.ErrPolicyDenied), Reason: string(root.ReasonCrossDevice), ObservedPath: []string{"a", "mnt"}})
+	e.Request = &requestCapsRaw{NoXdev: true}
+	e.Runtime.NoXdevAvailable = boolp(true)
+	controls = append(controls, e)
+
+	// (f) An identity walk of an empty start whose filesystem refuses stat
+	// is refused before enumerating.
+	f := variant("walk-identity-opt-in-nested", "empty-start-stat-refused", unsupported)
+	f.MaxEntries, f.MaxDepth = intp(4), intp(2)
+	f.Recipe = []recipeNode{{Path: "a", Kind: "directory"}}
+	f.Runtime.RootFSRefusedOps = []string{"stat"}
+	controls = append(controls, f)
+
+	// (g) A replaced directory keeps the replacement's refusal under
+	// include_identity, though the directory has no identity.
+	g := variant("walk-dir-replaced-by-link", "include_identity",
+		expectedRaw{Outcome: "refused", Category: string(root.ErrPolicyDenied), Reason: string(root.ReasonLinkRefused), ObservedPath: []string{"a", "sub"}})
+	g.IncludeIdentity = true
+	g.Runtime.WalkEntryIdentitySupported = true
+	controls = append(controls, g)
+
+	// (h) The root filesystem's refusal of a path operation is checked before
+	// resolution, so it wins over not_found.
+	h := variant("fs-type-root-unrecognized-refuses-open-read", "missing-leaf", unsupported)
+	h.Name = "a/missing.txt"
+	controls = append(controls, h)
+
+	ran := 0
+	for _, c := range controls {
+		c := c
+		t.Run(c.ID, func(t *testing.T) {
+			g := &grade{id: c.ID}
+			compareOutcome(g, c.Expected, evaluateLogicalCase(c, buildRecipeTree(c.Recipe)), true)
+			if !g.ok() {
+				t.Fatal(g)
+			}
+			ran++
+		})
+	}
+	if want := 12; ran != want && !subtestsFiltered() {
+		t.Fatalf("ran %d derived controls, want %d", ran, want)
 	}
 }
+
+func uint64p(n uint64) *uint64 { return &n }
 
 // Reasons a job is not executed natively. These are the only native skips.
 const (
@@ -937,8 +1063,8 @@ const (
 	skipFIFOWindows   = "Windows has no FIFOs"
 	skipNULLinkTarget = "a symbolic link target cannot contain NUL"
 	skipWalkReplace   = "replacing a directory between its observation and its descent needs a hook inside walk; the unit test TestWalkDescentIntoReplacedDirectoryIsRefused covers it"
-	skipFSType        = "a filesystem-type refusal needs a filesystem of that type; the overlayfs and virtiofs cells grade it natively"
-	skipWalkIdentity  = "the API offers no walk entry identity; the claim refuses include_identity"
+	skipFSType        = "a filesystem-type refusal needs a filesystem of that type; the fsprims-root fstype_policy tests and the filesystem-type fault-seam unit tests cover it natively"
+	skipWalkIdentity  = "the API offers no walk entry identity, so no native request can ask for it"
 )
 
 // nativeSkipReason is why c cannot be executed natively on this host, or "".
@@ -1376,9 +1502,51 @@ func (a fsprimsAdapter) Walk(prof root.Profile, name string, opts root.WalkOptio
 	}
 	rows := make([]walkRow, 0, len(w.Entries))
 	for _, e := range w.Entries {
-		rows = append(rows, walkRow{Path: e.ObservedPath, Kind: string(e.Kind), Depth: e.Depth, Descent: string(e.Descent)})
+		rows = append(rows, walkRowOf(e))
 	}
 	return w.ResolvedPath, rows, w.DepthPruned, nil
+}
+
+// walkEntryShape is root.WalkEntry as graded. The conversion in walkRowOf
+// stops compiling if WalkEntry gains, loses or changes a field.
+type walkEntryShape struct {
+	ObservedPath []string
+	Kind         root.FileKind
+	Depth        int
+	Descent      root.WalkDescent
+}
+
+// walkRowOf projects a native walk entry without dropping anything: identity
+// and any field beyond the graded four, as the entry serializes, are carried
+// into the row for the grader to refuse.
+func walkRowOf(e root.WalkEntry) walkRow {
+	s := walkEntryShape(e)
+	row := walkRow{Path: s.ObservedPath, Kind: string(s.Kind), Depth: s.Depth, Descent: string(s.Descent)}
+	raw, err := json.Marshal(e)
+	if err != nil {
+		panic(err)
+	}
+	var fields map[string]interface{}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		panic(err)
+	}
+	for k, v := range fields {
+		switch k {
+		case "observed_path", "kind", "depth", "descent":
+		case "identity":
+			id, ok := v.(map[string]interface{})
+			if !ok {
+				id = map[string]interface{}{"value": v}
+			}
+			row.Identity = id
+		default:
+			if row.Extra == nil {
+				row.Extra = map[string]interface{}{}
+			}
+			row.Extra[k] = v
+		}
+	}
+	return row
 }
 
 // hostWalk is an independent no-follow walk of the materialized tree from
@@ -1838,6 +2006,17 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 			break
 		}
 		actual = evalOutcome{Outcome: "accepted", WalkEntries: rows, DepthPruned: &pruned}
+		// The native API offers no walk entry identity (include_identity
+		// cases are skipped), so an entry carrying identity, or any field
+		// beyond the graded four, is a leak.
+		for _, row := range rows {
+			if row.Identity != nil {
+				g.fail("identity", "walk entry %q carries identity %v the request did not ask for", row.Path, row.Identity)
+			}
+			if len(row.Extra) > 0 {
+				g.fail("walk_fields", "walk entry %q carries unexpected fields %v", row.Path, row.Extra)
+			}
+		}
 		if exp.Outcome != "accepted" {
 			break
 		}
@@ -2530,6 +2709,32 @@ func (a followLinksWalkAdapter) Walk(prof root.Profile, name string, opts root.W
 	return start, rows, pruned, nil
 }
 
+// leakWalkAdapter returns fsprims's walk with identity (or, when field is
+// set, that extra field) attached to every entry of kind.
+type leakWalkAdapter struct {
+	pathAdapter
+	kind  string
+	field string
+}
+
+func (a leakWalkAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) ([]string, []walkRow, bool, *root.Error) {
+	start, rows, pruned, err := a.pathAdapter.Walk(prof, name, opts)
+	if err != nil {
+		return start, rows, pruned, err
+	}
+	for i := range rows {
+		if rows[i].Kind != a.kind {
+			continue
+		}
+		if a.field == "" {
+			rows[i].Identity = map[string]interface{}{"kind": "unix", "device": "1", "inode": fmt.Sprint(i + 2)}
+		} else {
+			rows[i].Extra = map[string]interface{}{a.field: true}
+		}
+	}
+	return start, rows, pruned, nil
+}
+
 func wrapAdapter(inner adapterFactory, broken func(inner pathAdapter, rootDir string) pathAdapter) adapterFactory {
 	return func(r *root.Root, rootDir string) pathAdapter { return broken(inner(r, rootDir), rootDir) }
 }
@@ -2552,6 +2757,9 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 	truncate := func(in pathAdapter, dir string) pathAdapter { return clobberExistingAdapter{in, dir, true} }
 	overwrite := func(in pathAdapter, dir string) pathAdapter { return clobberExistingAdapter{in, dir, false} }
 	followLinks := func(in pathAdapter, dir string) pathAdapter { return followLinksWalkAdapter{in, dir} }
+	leak := func(kind, field string) func(pathAdapter, string) pathAdapter {
+		return func(in pathAdapter, _ string) pathAdapter { return leakWalkAdapter{in, kind, field} }
+	}
 
 	controls := []struct {
 		name   string
@@ -2561,6 +2769,9 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		check  string
 	}{
 		{"follow_links_walk", "as_vendored/walk-observes-link-loop", exported, followLinks, "entries"},
+		{"walk_leaks_symlink_identity", "as_vendored/walk-observes-link-loop", exported, leak("symlink", ""), "identity"},
+		{"walk_leaks_directory_identity", "as_vendored/walk-observes-link-loop", exported, leak("directory", ""), "identity"},
+		{"walk_leaks_extra_field", "as_vendored/walk-observes-link-loop", exported, leak("directory", "mount_id"), "walk_fields"},
 		{"prefix_only", "as_vendored/containment-escape-reentry", exported, prefixOnly, "outcome"},
 		{"check_then_open", "as_vendored/nolinks-intermediate-link", exported, checkThenOpen, "outcome"},
 		{"final_component_only_nofollow", "as_vendored/nolinks-intermediate-link", exported, finalOnly, "outcome"},
@@ -2607,6 +2818,77 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		downgraded.Expected = expectedRaw{Outcome: "accepted", ResolvedPath: "a/b/file"}
 		if g := gradeNative(t, downgraded, exported); !g.ok() {
 			t.Fatal(g)
+		}
+	})
+}
+
+// TestNegativeControlWalkIdentity requires the logical comparison to catch a
+// walk whose entry identity is wrong: the symlink reporting its target's
+// identity, an identity dropped, or identity on a walk that did not ask.
+func TestNegativeControlWalkIdentity(t *testing.T) {
+	var c corpusCase
+	for _, cc := range loadCorpus(t).Cases {
+		if cc.ID == "walk-identity-opt-in-nested" {
+			c = cc
+		}
+	}
+	if c.ID == "" {
+		t.Fatal("vendored case walk-identity-opt-in-nested is missing")
+	}
+	good := evaluateLogicalCase(c, buildRecipeTree(c.Recipe))
+	g := &grade{id: c.ID}
+	compareOutcome(g, c.Expected, good, true)
+	if !g.ok() {
+		t.Fatalf("logical model fails the control case: %v", g)
+	}
+	var target map[string]interface{}
+	for _, n := range c.Recipe {
+		if n.Path == "a/sub/file.txt" {
+			target = n.Identity
+		}
+	}
+	brokenRows := map[string]func([]walkRow){
+		"symlink_reports_target_identity": func(rows []walkRow) {
+			for i := range rows {
+				if rows[i].Kind == "symlink" {
+					rows[i].Identity = target
+				}
+			}
+		},
+		"directory_identity_dropped": func(rows []walkRow) {
+			for i := range rows {
+				if rows[i].Kind == "directory" {
+					rows[i].Identity = nil
+				}
+			}
+		},
+	}
+	for name, breakRows := range brokenRows {
+		t.Run(name, func(t *testing.T) {
+			bad := good
+			bad.WalkEntries = make([]walkRow, len(good.WalkEntries))
+			copy(bad.WalkEntries, good.WalkEntries)
+			breakRows(bad.WalkEntries)
+			g := &grade{id: c.ID}
+			compareOutcome(g, c.Expected, bad, true)
+			if g.ok() || !g.caughtBy("entries") {
+				t.Fatalf("wrong walk identity was not caught by the entries check: %v", g)
+			}
+		})
+	}
+	t.Run("identity_not_requested", func(t *testing.T) {
+		plain := c
+		plain.IncludeIdentity = false
+		exp := c.Expected
+		exp.Entries = make([]expectedEntry, len(c.Expected.Entries))
+		for i, e := range c.Expected.Entries {
+			e.Identity = nil
+			exp.Entries[i] = e
+		}
+		g := &grade{id: c.ID}
+		compareOutcome(g, exp, good, true)
+		if g.ok() || !g.caughtBy("entries") {
+			t.Fatalf("identity on a walk that did not ask was not caught: %v", g)
 		}
 	})
 }

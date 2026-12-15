@@ -35,7 +35,7 @@ exactly one grade:
 | Grade | Meaning |
 | ----- | ------- |
 | `as_vendored` | Run as written; the vendored expectation holds. Every case of an offered operation, under either profile, except those graded `refused`. |
-| `refused` | A path operation that requests `no_xdev` where the vendored expectation assumes the capability is available: refused with `unsupported_capability`, leaving the tree unchanged. |
+| `refused` | A path operation that requests a capability the claim declares unsupported, where the vendored expectation assumes it is available: `no_xdev`, or a `walk` with `include_identity` (`walk_entry_identity`). Refused with `unsupported_capability`, leaving the tree unchanged. |
 | `not_claimed` | A case of an operation this release does not offer (`write_atomic_exclusive`): neither modelled nor run, and nothing is claimed for it. |
 
 `trees` would record a tree whose enforced profiles or offered operations
@@ -57,8 +57,8 @@ plus lexical refusals that win over capability selection.
 with the vendored contract interpreter, never with an fsprims tree: the claim pin
 matches [`contract/PIN.md`](../contract/PIN.md), every vendored id is graded once
 with a grade allowed for its operation and request, and every grade and vector
-holds under the interpreter plus refusal of the unavailable `no_xdev`
-capability.
+holds under the interpreter plus refusal of the unsupported `no_xdev` and
+`walk_entry_identity` capabilities.
 
 ## Rules
 
@@ -164,14 +164,15 @@ executed. Go counts a job only when its subtest ran without skipping. When
 | `as_vendored/root-unmapped-reference`, `as_vendored/root-unmapped-no-xdev`, `as_vendored/root-unmapped-concurrent` | `open_root` takes a path, and resolving a `root_ref` binding is the caller's job, so an unmapped reference has no native form | all | all | all |
 | `as_vendored/same-object-reopened-refused` | a Rust `HeldFile` closes only when it is dropped or consumed, so a closed handle cannot be passed | Rust | Rust | Rust |
 | `as_vendored/fifo-root`, `as_vendored/fifo-leaf-containment`, `as_vendored/fifo-component`, `as_vendored/read-dir-observes-fifo`, `as_vendored/walk-observes-fifo` | Windows has no FIFOs | | | all |
-| `as_vendored/fs-type-root-unrecognized-refuses-open-read`, `as_vendored/fs-type-identity-refused-stat`, `as_vendored/fs-type-create-refused-preserves-tree`, `as_vendored/fs-type-walk-traversed-mount-refuses-whole-walk`, `as_vendored/fs-type-plain-walk-across-identity-refused-mount`, `as_vendored/fs-type-expected-identity-open-root-refused`, `as_vendored/fs-type-create-in-refused-mount-preserves-tree`, `as_vendored/walk-identity-traversed-mount-refuses-whole-walk` | a filesystem-type refusal needs a filesystem of that type; the overlayfs and virtiofs cells grade it natively | all | all | all |
-| `as_vendored/walk-identity-unsupported-refuses-whole-walk`, `refused/walk-identity-opt-in-nested`, `refused/walk-identity-cross-mount-reports-mounted-root` | the API offers no walk entry identity; the claim refuses `include_identity` | all | all | all |
+| `as_vendored/fs-type-root-unrecognized-refuses-open-read`, `as_vendored/fs-type-identity-refused-stat`, `as_vendored/fs-type-create-refused-preserves-tree`, `as_vendored/fs-type-walk-traversed-mount-refuses-whole-walk`, `as_vendored/fs-type-plain-walk-across-identity-refused-mount`, `as_vendored/fs-type-expected-identity-open-root-refused`, `as_vendored/fs-type-create-in-refused-mount-preserves-tree`, `as_vendored/walk-identity-traversed-mount-refuses-whole-walk` | a filesystem-type refusal needs a filesystem of that type; the fsprims-root `fstype_policy` tests and the filesystem-type fault-seam unit tests cover it natively | all | all | all |
+| `as_vendored/walk-identity-unsupported-refuses-whole-walk`, `refused/walk-identity-opt-in-nested`, `refused/walk-identity-cross-mount-reports-mounted-root` | the API offers no walk entry identity, so no native request can ask for it | all | all | all |
 | `as_vendored/walk-dir-replaced-by-link` | replacing a directory between its observation and its descent needs a hook inside `walk`; the unit tests `walk_descent_into_replaced_directory_is_refused` (Rust) and `TestWalkDescentIntoReplacedDirectoryIsRefused` (Go) cover it | all | all | all |
 
 On darwin and linux, Go executes 74 of 90 claim jobs, TypeScript 73, and Rust
 72. On windows, Go executes 69, TypeScript 68, and Rust 67.
 Every fsprims vector executes on every OS. Jobs that request `no_xdev`, and
-recipes with a `mount_boundary` but no filesystem-type runtime, run natively; `no_xdev` is refused with
+recipes with a `mount_boundary` but no filesystem-type runtime or
+`include_identity`, run natively; `no_xdev` is refused with
 `unsupported_capability`.
 
 ## Negative Controls
