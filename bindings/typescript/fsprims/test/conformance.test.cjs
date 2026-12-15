@@ -1132,12 +1132,29 @@ function gradeHeldHandle(g, c, work) {
 const WALK_RESULT_FIELDS = ["depthPruned", "entries", "resolvedPath"];
 const WALK_ENTRY_FIELDS = ["depth", "descent", "kind", "observedPath"];
 
-/** Fail the "fields" check unless obj's own keys are exactly want (sorted). */
-function checkFields(g, what, obj, want) {
-  const have = Object.keys(obj).sort();
-  if (!deepEqual(have, want)) {
-    g.fail("fields", `${what} has fields ${JSON.stringify(have)}, want ${JSON.stringify(want)}`);
+/**
+ * The problems with obj's fields: its own keys, enumerable or not, must be
+ * exactly the string keys want (sorted), with no symbol key, and it must not
+ * reach an identity by any route, own or inherited.
+ */
+function fieldProblems(obj, want) {
+  const problems = [];
+  const own = Reflect.ownKeys(obj);
+  const symbols = own.filter((k) => typeof k === "symbol");
+  if (symbols.length > 0) {
+    problems.push(`symbol fields ${JSON.stringify(symbols.map(String))}`);
   }
+  const names = own.filter((k) => typeof k === "string").sort();
+  if (!deepEqual(names, want)) {
+    problems.push(`fields ${JSON.stringify(names)}, want ${JSON.stringify(want)}`);
+  }
+  if ("identity" in obj) problems.push("an identity (own or inherited)");
+  return problems;
+}
+
+/** Fail the "fields" check on any of obj's field problems. */
+function checkFields(g, what, obj, want) {
+  for (const p of fieldProblems(obj, want)) g.fail("fields", `${what} has ${p}`);
 }
 
 function gradePathOp(g, c, work, adapter) {
@@ -1470,6 +1487,47 @@ for (const kind of ["symlink", "directory"]) {
   };
 }
 
+// Returns fsprims's walk with an identity hidden from Object.keys: on the
+// depth-pruned directory entry (non-enumerable, inherited from the prototype,
+// or under a symbol key), or on the walk result itself (non-enumerable or
+// inherited). Each must still fail the fields check.
+{
+  const lstatId = (rootDir, observedPath) => {
+    const st = hostStat(path.join(rootDir, ...observedPath), false);
+    return { kind: "unix", device: String(st.dev), inode: String(st.ino) };
+  };
+  const hide = {
+    nonenumerable: (obj, id) =>
+      Object.defineProperty(obj, "identity", { value: id, enumerable: false }),
+    inherited: (obj, id) => Object.setPrototypeOf(obj, { identity: id }),
+    symbol: (obj, id) => {
+      obj[Symbol("identity")] = id;
+    },
+  };
+  for (const how of ["nonenumerable", "inherited", "symbol"]) {
+    BROKEN[`walk_${how}_identity_on_pruned_directory`] = {
+      ...FSPRIMS,
+      walk(root, rootDir, profile, name, opts) {
+        const res = FSPRIMS.walk(root, rootDir, profile, name, opts);
+        const pruned = res.entries.filter((e) => e.descent === "not_descended_depth_limit");
+        assert.ok(pruned.length > 0, `walk_${how}_identity_on_pruned_directory: no pruned entry`);
+        for (const e of pruned) hide[how](e, lstatId(rootDir, e.observedPath));
+        return res;
+      },
+    };
+  }
+  for (const how of ["nonenumerable", "inherited"]) {
+    BROKEN[`walk_${how}_identity_on_result`] = {
+      ...FSPRIMS,
+      walk(root, rootDir, profile, name, opts) {
+        const res = FSPRIMS.walk(root, rootDir, profile, name, opts);
+        hide[how](res, lstatId(rootDir, res.resolvedPath));
+        return res;
+      },
+    };
+  }
+}
+
 // Rewrites an existing regular-file leaf (truncating it, or overwriting it
 // with as many other bytes), then calls fsprims, which reports already_exists.
 for (const [label, truncate] of [
@@ -1499,6 +1557,11 @@ const NEGATIVE_CONTROLS = [
   ["follow_links_walk", "as_vendored/walk-observes-link-loop", "entries"],
   ["walk_leaks_identity_on_symlink", "as_vendored/walk-observes-link-loop", "fields"],
   ["walk_leaks_identity_on_directory", "as_vendored/walk-observes-link-loop", "fields"],
+  ["walk_nonenumerable_identity_on_pruned_directory", "as_vendored/walk-depth-limit-pruned", "fields"],
+  ["walk_inherited_identity_on_pruned_directory", "as_vendored/walk-depth-limit-pruned", "fields"],
+  ["walk_symbol_identity_on_pruned_directory", "as_vendored/walk-depth-limit-pruned", "fields"],
+  ["walk_nonenumerable_identity_on_result", "as_vendored/walk-depth-limit-pruned", "fields"],
+  ["walk_inherited_identity_on_result", "as_vendored/walk-depth-limit-pruned", "fields"],
   ["prefix_only", "as_vendored/containment-escape-reentry", "outcome"],
   ["check_then_open", "as_vendored/nolinks-intermediate-link", "outcome"],
   ["child_root_delegate", "as_vendored/containment-sibling-link", "outcome"],
@@ -1610,7 +1673,8 @@ function main() {
         // No walk entry identity is offered: no walk entry, of any kind,
         // carries one, nor any field beyond the API's.
         const walked = r.walk("containment/v0", ".", { maxEntries: 8, maxDepth: 2 });
-        assert.deepStrictEqual(Object.keys(walked).sort(), WALK_RESULT_FIELDS, "walk result fields");
+        assert.deepStrictEqual(fieldProblems(walked, WALK_RESULT_FIELDS), [], "walk result fields");
+        assert.ok(!("identity" in walked), "walk result carries an identity");
         assert.deepStrictEqual(
           walked.entries.map((e) => `${e.observedPath.join("/")}:${e.kind}`).sort(),
           ["dir/inner:regular_file", "dir:directory", "file:regular_file", "link:symlink"],
@@ -1618,10 +1682,11 @@ function main() {
         );
         for (const e of walked.entries) {
           assert.deepStrictEqual(
-            Object.keys(e).sort(),
-            WALK_ENTRY_FIELDS,
+            fieldProblems(e, WALK_ENTRY_FIELDS),
+            [],
             `walk entry fields: ${JSON.stringify(e)}`,
           );
+          assert.ok(!("identity" in e), `walk entry carries an identity: ${JSON.stringify(e)}`);
         }
       } finally {
         r.close();
@@ -1761,6 +1826,24 @@ function main() {
         }),
         UNSUPPORTED,
       ],
+      // Depth first across levels: a/b is descended before its siblings a/c
+      // and a/d are observed, so the walk-refused mount a/b/mnt refuses with
+      // one entry (a/b) admitted. A walk that lists all of a before
+      // descending admits a/b, a/c and a/d and overflows the bound first.
+      [
+        walkCase("derived: a walk-refused mount two levels down before two sibling files (max_entries 2)", {
+          max_entries: 2,
+          runtime: { mount_fs_refused_ops: [{ path: "a/b/mnt", refused_ops: ["walk"] }] },
+          recipe: [
+            { path: "a", kind: "directory" },
+            { path: "a/b", kind: "directory" },
+            { path: "a/b/mnt", kind: "mount_boundary" },
+            fileNode("a/c"),
+            fileNode("a/d"),
+          ],
+        }),
+        UNSUPPORTED,
+      ],
       // The entry without an identity is refused before the bound it overflows.
       [
         walkCase("derived: identity walk, second file has no identity (max_entries 1)", {
@@ -1850,7 +1933,7 @@ function main() {
       );
       derivedCount += 1;
     }
-    assert.strictEqual(derivedCount, 14, "every derived logical control ran");
+    assert.strictEqual(derivedCount, 15, "every derived logical control ran");
   }
 
   // The logical comparison checks walk identity: the vendored identity walk

@@ -1427,6 +1427,23 @@ fn logical_fs_type_and_identity_controls() {
             )),
         ),
         (
+            // Depth-first across levels: the refused mount under `a/b` is
+            // observed before the siblings `a/c` and `a/d` would exceed the
+            // bound; listing all of `a` before descending would not.
+            "refused-mount-in-subdir-before-siblings-at-bound",
+            parse(&format!(
+                r#"{{"id":"b3","operation":"walk","profile":"no-links/v0","name":"a",
+                "max_entries":2,"max_depth":4,
+                "runtime":{{"mount_fs_refused_ops":[{{"path":"a/b/mnt","refused_ops":["walk"]}}]}},
+                "recipe":[{{"path":"a","kind":"directory"}},
+                {{"path":"a/b","kind":"directory"}},
+                {{"path":"a/b/mnt","kind":"mount_boundary"}},
+                {{"path":"a/c","kind":"regular_file","byte_length":1}},
+                {{"path":"a/d","kind":"regular_file","byte_length":1}}],
+                "expected":{unsupported}}}"#
+            )),
+        ),
+        (
             "missing-entry-identity-at-bound",
             parse(&format!(
                 r#"{{"id":"c","operation":"walk","profile":"no-links/v0","name":"a",
@@ -1506,7 +1523,7 @@ fn logical_fs_type_and_identity_controls() {
         check(label, variant);
         ran += 1;
     }
-    assert_eq!(ran, 9, "every derived walk-precedence control must run");
+    assert_eq!(ran, 10, "every derived walk-precedence control must run");
 }
 
 /// The logical walk comparison catches a wrong, missing or unrequested entry

@@ -924,7 +924,8 @@ func TestConformanceLogicalCorpus(t *testing.T) {
 // still refuses the whole walk; a walk started inside a walk-refused mount
 // refuses before enumerating). The rest pin the walk's refusal order: name
 // admission, then the descent refusals, then entry identity, then the
-// max_entries bound.
+// max_entries bound, with each subdirectory descended before its later
+// siblings.
 func TestLogicalFSTypeDerivedControls(t *testing.T) {
 	byID := map[string]corpusCase{}
 	for _, c := range loadCorpus(t).Cases {
@@ -1038,6 +1039,22 @@ func TestLogicalFSTypeDerivedControls(t *testing.T) {
 	h.Name = "a/missing.txt"
 	controls = append(controls, h)
 
+	// (i) The walk is depth-first across levels: a/b is descended, and its
+	// walk-refused mount observed, before the later siblings a/c and a/d
+	// would exceed the bound. A walk that lists a whole directory before
+	// descending its subdirectories returns bound_exceeded instead.
+	i := variant("fs-type-walk-traversed-mount-refuses-whole-walk", "depth-first-before-siblings", unsupported)
+	i.MaxEntries, i.MaxDepth = intp(2), intp(4)
+	i.Runtime.MountFSRefusedOps = []mountFSRefusedRaw{{Path: "a/b/mnt", RefusedOps: []string{"walk"}}}
+	i.Recipe = []recipeNode{
+		{Path: "a", Kind: "directory"},
+		{Path: "a/b", Kind: "directory"},
+		{Path: "a/b/mnt", Kind: "mount_boundary"},
+		{Path: "a/c", Kind: "regular_file", ByteLength: uint64p(1)},
+		{Path: "a/d", Kind: "regular_file", ByteLength: uint64p(1)},
+	}
+	controls = append(controls, i)
+
 	ran := 0
 	for _, c := range controls {
 		c := c
@@ -1050,7 +1067,7 @@ func TestLogicalFSTypeDerivedControls(t *testing.T) {
 			ran++
 		})
 	}
-	if want := 12; ran != want && !subtestsFiltered() {
+	if want := 13; ran != want && !subtestsFiltered() {
 		t.Fatalf("ran %d derived controls, want %d", ran, want)
 	}
 }
@@ -1428,8 +1445,19 @@ type pathAdapter interface {
 	OpenRead(prof root.Profile, name string, opts root.ReadOptions) ([]byte, heldObject, *root.Error)
 	CreateExclusive(prof root.Profile, name string, opts root.CreateOptions) (heldObject, *root.Error)
 	ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) ([]root.DirEntry, *root.Error)
-	// Walk returns the resolved start path, the entries and depth_pruned.
-	Walk(prof root.Profile, name string, opts root.WalkOptions) ([]string, []walkRow, bool, *root.Error)
+	Walk(prof root.Profile, name string, opts root.WalkOptions) (walkResult, *root.Error)
+}
+
+// walkResult is an accepted walk as graded: the resolved start path, the
+// entries and depth_pruned. Extra holds any other field the native walk
+// result carried and Missing any graded field it did not serialize; both
+// must stay empty.
+type walkResult struct {
+	ResolvedPath []string
+	Rows         []walkRow
+	DepthPruned  bool
+	Extra        map[string]interface{}
+	Missing      []string
 }
 
 // adapterFactory builds an adapter over the held root r at host path rootDir.
@@ -1487,7 +1515,7 @@ func (a fsprimsAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDi
 	return root.ReadDirWithEnabled(a.r, prof, name, opts, a.enabled)
 }
 
-func (a fsprimsAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) ([]string, []walkRow, bool, *root.Error) {
+func (a fsprimsAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) (walkResult, *root.Error) {
 	var (
 		w   root.Walk
 		err *root.Error
@@ -1498,13 +1526,72 @@ func (a fsprimsAdapter) Walk(prof root.Profile, name string, opts root.WalkOptio
 		w, err = root.WalkWithEnabled(a.r, prof, name, opts, a.enabled)
 	}
 	if err != nil {
-		return nil, nil, false, err
+		return walkResult{}, err
 	}
-	rows := make([]walkRow, 0, len(w.Entries))
-	for _, e := range w.Entries {
-		rows = append(rows, walkRowOf(e))
+	return walkResultOf(w), nil
+}
+
+// walkShape is root.Walk as graded. The conversion in walkResultOf stops
+// compiling if Walk gains, loses or changes a field.
+type walkShape struct {
+	ResolvedPath []string
+	Entries      []root.WalkEntry
+	DepthPruned  bool
+}
+
+// walkResultOf projects a native walk without dropping anything: any field
+// beyond the graded three, as the walk serializes, is carried into Extra and
+// any graded field it does not serialize into Missing, for the grader to
+// refuse.
+func walkResultOf(w root.Walk) walkResult {
+	s := walkShape(w)
+	out := walkResult{ResolvedPath: s.ResolvedPath, Rows: make([]walkRow, 0, len(s.Entries)), DepthPruned: s.DepthPruned}
+	for _, e := range s.Entries {
+		out.Rows = append(out.Rows, walkRowOf(e))
 	}
-	return w.ResolvedPath, rows, w.DepthPruned, nil
+	raw, err := json.Marshal(w)
+	if err != nil {
+		panic(err)
+	}
+	var fields map[string]interface{}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		panic(err)
+	}
+	extra := func(k string, v interface{}) {
+		if out.Extra == nil {
+			out.Extra = map[string]interface{}{}
+		}
+		out.Extra[k] = v
+	}
+	for _, k := range []string{"resolved_path", "entries", "depth_pruned"} {
+		if _, ok := fields[k]; !ok {
+			out.Missing = append(out.Missing, k)
+		}
+	}
+	for k, v := range fields {
+		switch k {
+		case "resolved_path", "entries", "depth_pruned":
+		default:
+			extra(k, v)
+		}
+	}
+	// The serialized graded fields agree with the projection; a field that
+	// serializes differently is reported as unexpected.
+	if v, ok := fields["depth_pruned"]; ok && v != s.DepthPruned {
+		extra("depth_pruned", v)
+	}
+	if v, ok := fields["resolved_path"]; ok {
+		var got []string
+		if b, err := json.Marshal(v); err != nil || json.Unmarshal(b, &got) != nil || len(got) != len(s.ResolvedPath) || (len(got) > 0 && !reflect.DeepEqual(got, s.ResolvedPath)) {
+			extra("resolved_path", v)
+		}
+	}
+	if v, ok := fields["entries"]; ok {
+		if list, isList := v.([]interface{}); !isList || len(list) != len(s.Entries) {
+			extra("entries", v)
+		}
+	}
+	return out
 }
 
 // walkEntryShape is root.WalkEntry as graded. The conversion in walkRowOf
@@ -2000,15 +2087,26 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 
 	case root.OpWalk:
 		opts := root.WalkOptions{MaxEntries: *c.MaxEntries, MaxDepth: *c.MaxDepth, MaxSymlinkHops: maxHops, Capabilities: reqCaps}
-		resolved, rows, pruned, err := ad.Walk(prof, c.Name, opts)
+		w, err := ad.Walk(prof, c.Name, opts)
 		if err != nil {
 			actual = outcomeFromError(err)
 			break
 		}
+		resolved, rows, pruned := w.ResolvedPath, w.Rows, w.DepthPruned
 		actual = evalOutcome{Outcome: "accepted", WalkEntries: rows, DepthPruned: &pruned}
 		// The native API offers no walk entry identity (include_identity
-		// cases are skipped), so an entry carrying identity, or any field
-		// beyond the graded four, is a leak.
+		// cases are skipped), so a walk result or entry carrying identity, or
+		// any field beyond the graded ones, is a leak.
+		for k, v := range w.Extra {
+			if k == "identity" {
+				g.fail("identity", "walk result carries identity %v the request did not ask for", v)
+			} else {
+				g.fail("walk_fields", "walk result carries unexpected field %s = %v", k, v)
+			}
+		}
+		if len(w.Missing) > 0 {
+			g.fail("walk_fields", "walk result does not serialize %v", w.Missing)
+		}
 		for _, row := range rows {
 			if row.Identity != nil {
 				g.fail("identity", "walk entry %q carries identity %v the request did not ask for", row.Path, row.Identity)
@@ -2303,11 +2401,12 @@ func TestSupportedProfilesMatchClaim(t *testing.T) {
 	}
 
 	// Walk entry identity is not advertised: the walk request has no
-	// include_identity and a walk entry carries no identity.
+	// include_identity, and neither a walk result nor its entries carry
+	// identity.
 	if claims.Capabilities["walk_entry_identity"] != string(root.ErrUnsupportedCapability) {
 		t.Fatalf("claims walk_entry_identity = %q; the Go tree offers no walk entry identity", claims.Capabilities["walk_entry_identity"])
 	}
-	for _, typ := range []reflect.Type{reflect.TypeOf(root.WalkOptions{}), reflect.TypeOf(root.WalkEntry{})} {
+	for _, typ := range []reflect.Type{reflect.TypeOf(root.WalkOptions{}), reflect.TypeOf(root.WalkEntry{}), reflect.TypeOf(root.Walk{})} {
 		for i := 0; i < typ.NumField(); i++ {
 			f := typ.Field(i)
 			if strings.Contains(strings.ToLower(f.Name), "identity") || strings.Contains(f.Tag.Get("json"), "identity") {
@@ -2659,11 +2758,12 @@ type followLinksWalkAdapter struct {
 	rootDir string
 }
 
-func (a followLinksWalkAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) ([]string, []walkRow, bool, *root.Error) {
-	start, _, _, err := a.pathAdapter.Walk(prof, name, opts)
+func (a followLinksWalkAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) (walkResult, *root.Error) {
+	inner, err := a.pathAdapter.Walk(prof, name, opts)
 	if err != nil {
-		return nil, nil, false, err
+		return walkResult{}, err
 	}
+	start := inner.ResolvedPath
 	rows := []walkRow{}
 	pruned := false
 	type dirAt struct {
@@ -2677,7 +2777,7 @@ func (a followLinksWalkAdapter) Walk(prof root.Profile, name string, opts root.W
 		host := filepath.Join(append([]string{a.rootDir}, d.path...)...)
 		listing, lerr := os.ReadDir(host)
 		if lerr != nil {
-			return nil, nil, false, &root.Error{Kind: root.ErrIo}
+			return walkResult{}, &root.Error{Kind: root.ErrIo}
 		}
 		for _, de := range listing {
 			p := append(append([]string{}, d.path...), de.Name())
@@ -2706,22 +2806,32 @@ func (a followLinksWalkAdapter) Walk(prof root.Profile, name string, opts root.W
 			rows = append(rows, walkRow{Path: p, Kind: kind, Depth: depth, Descent: descent})
 		}
 	}
-	return start, rows, pruned, nil
+	return walkResult{ResolvedPath: start, Rows: rows, DepthPruned: pruned}, nil
 }
 
 // leakWalkAdapter returns fsprims's walk with identity (or, when field is
-// set, that extra field) attached to every entry of kind.
+// set, that extra field) attached to every entry of kind, or to the walk
+// result itself when kind is "walk".
 type leakWalkAdapter struct {
 	pathAdapter
 	kind  string
 	field string
 }
 
-func (a leakWalkAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) ([]string, []walkRow, bool, *root.Error) {
-	start, rows, pruned, err := a.pathAdapter.Walk(prof, name, opts)
+func (a leakWalkAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) (walkResult, *root.Error) {
+	w, err := a.pathAdapter.Walk(prof, name, opts)
 	if err != nil {
-		return start, rows, pruned, err
+		return w, err
 	}
+	if a.kind == "walk" {
+		if a.field == "" {
+			w.Extra = map[string]interface{}{"identity": map[string]interface{}{"kind": "unix", "device": "1", "inode": "1"}}
+		} else {
+			w.Extra = map[string]interface{}{a.field: true}
+		}
+		return w, nil
+	}
+	rows := w.Rows
 	for i := range rows {
 		if rows[i].Kind != a.kind {
 			continue
@@ -2732,7 +2842,7 @@ func (a leakWalkAdapter) Walk(prof root.Profile, name string, opts root.WalkOpti
 			rows[i].Extra = map[string]interface{}{a.field: true}
 		}
 	}
-	return start, rows, pruned, nil
+	return w, nil
 }
 
 func wrapAdapter(inner adapterFactory, broken func(inner pathAdapter, rootDir string) pathAdapter) adapterFactory {
@@ -2772,6 +2882,8 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		{"walk_leaks_symlink_identity", "as_vendored/walk-observes-link-loop", exported, leak("symlink", ""), "identity"},
 		{"walk_leaks_directory_identity", "as_vendored/walk-observes-link-loop", exported, leak("directory", ""), "identity"},
 		{"walk_leaks_extra_field", "as_vendored/walk-observes-link-loop", exported, leak("directory", "mount_id"), "walk_fields"},
+		{"walk_result_leaks_identity", "as_vendored/walk-observes-link-loop", exported, leak("walk", ""), "identity"},
+		{"walk_result_extra_field", "as_vendored/walk-observes-link-loop", exported, leak("walk", "mount_id"), "walk_fields"},
 		{"prefix_only", "as_vendored/containment-escape-reentry", exported, prefixOnly, "outcome"},
 		{"check_then_open", "as_vendored/nolinks-intermediate-link", exported, checkThenOpen, "outcome"},
 		{"final_component_only_nofollow", "as_vendored/nolinks-intermediate-link", exported, finalOnly, "outcome"},
