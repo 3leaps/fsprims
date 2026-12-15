@@ -69,9 +69,8 @@ cells, and nothing is claimed outside them:
 The TypeScript package ships prebuilt addons for exactly these five targets.
 
 **Go.** From `v0.2.0` the Go module carries a 0.2.x compatibility promise:
-no breaking change to its API within 0.2.x. Both profiles are graded in Go only in the
-cells above; they are not verified
-in Go on any other OS or architecture and must not be relied on there. On any
+no breaking change to its API within 0.2.x. Both profiles are graded in Go
+only in the cells above; they are not verified in Go on any other OS or architecture and must not be relied on there. On any
 other OS (for example FreeBSD) the Go tree keeps a portable `os.Root` engine:
 `walk` is refused with `unsupported_capability`, and the filesystem-type policy
 is not applied. On Linux and

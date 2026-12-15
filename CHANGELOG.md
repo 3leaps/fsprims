@@ -11,7 +11,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 Profile status `bootstrapping`: Rust operating, TypeScript and Go shipped.
 `containment/v0` and `no-links/v0` are supported in every tree; the `no_xdev`
-capability is refused with `unsupported_capability`. The pinned
+capability is refused with `unsupported_capability`, and walk entry identity
+is not offered. The pinned
 `filesystem-access/v0` contract (crucible `v0.2.23`) is experimental.
 
 ### Added
@@ -110,9 +111,9 @@ capability is refused with `unsupported_capability`. The pinned
 - Capability reports list no cell for an operation the root's filesystem type
   refuses.
 - The conformance claim grades every tree alike: `trees` is empty and no case
-  carries a per-tree grade. The Go runner grades every claimed job, including
-  `walk` and `no-links/v0`, natively, and runs the `follow_links_walk`
-  negative control.
+  carries a per-tree grade. The Go runner grades every claimed job outside
+  its per-OS native skip set, including `walk` and `no-links/v0`, natively,
+  and runs the `follow_links_walk` negative control.
 - Pin `crucible v0.2.23` `filesystem-access/v0` (schema tree `1ec0d9ab`, 120
   cases). The pin adds the `walk` and `write_atomic_exclusive` operations, the
   filesystem-type rules, and opt-in walk entry identity. `walk` is graded as

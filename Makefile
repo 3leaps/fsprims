@@ -64,7 +64,7 @@ test: test-rust test-go ## Run all tests
 test-rust: ## Rust tests (the operating tree)
 	cargo test --workspace --locked
 
-test-go: ## Go tests (pure-Go tree; importable preview)
+test-go: ## Go tests (pure-Go twin)
 	CGO_ENABLED=0 GOWORK=off go test ./...
 
 go-check: ## Go tree builds and vets with cgo disabled

@@ -17,16 +17,16 @@ qualify.
   packages, `win32-arm64-msvc` new); Go shipped
   (`github.com/3leaps/fsprims/root`, 0.2.x compatibility promise).
 - Capability profiles: `containment/v0` and `no-links/v0` supported in every
-  tree; `walk` offered under both. The `no_xdev` request capability and walk
-  entry identity are refused with `unsupported_capability`.
+  tree; `walk` offered under both. The `no_xdev` request capability is refused
+  with `unsupported_capability`; walk entry identity is not offered.
 - **Upgrading:** an operation on a filesystem type the policy does not qualify
   is refused, for example
   `unsupported_capability: resolution and reading are not supported on this filesystem type (filesystem type devfs)`.
   `identity` is now fallible in Rust (`Result<ObjectId>`) and Go
-  (`(ObjectId, *Error)`).
+  (`(ObjectId, *Error)`), and throws `unsupported_capability` in TypeScript.
 - Contract pin: crucible `v0.2.23`, `schemas/filesystem-access/v0` tree
   `1ec0d9ab1a6da4f3b893a41a29f92b9d014f598e`. The contract is experimental;
-  fsprims 0.x may change with it.
+  a contract change that needs a breaking API change ships as 0.3.0.
 - Graded cells: Linux x86_64 and arm64 (glibc), macOS arm64, Windows x86_64
   and arm64, each for Rust, TypeScript (Node 22, Bun, Deno) and Go; all pass.
 
