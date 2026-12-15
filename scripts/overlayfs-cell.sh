@@ -17,10 +17,10 @@
 # same-fs:  both lower layers, upper and work on one tmpfs.
 # split-fs: each lower layer and the upper/work pair on its own tmpfs.
 #
-# The create_exclusive cell must pass. The identity cell is an observation:
-# uniqueness (no two live objects across layers or after copy-up share an
-# identity) and copy-up stability (a copied-up file keeps its identity) are
-# reported separately. --require-identity fails the run unless the identity
+# The walk and create_exclusive cells must pass. The identity cell is an
+# observation: uniqueness (no two live objects across layers or after copy-up
+# share an identity) and copy-up stability (a copied-up file keeps its
+# identity) are reported separately. --require-identity fails the run unless the identity
 # cell ran, uniqueness passed and copy-up kept identity.
 set -euo pipefail
 
@@ -102,6 +102,11 @@ ln -s existing "$top/a/link"
 ln -s missing_target "$top/a/dangling"
 ln -s ../../escape_target "$top/a/escape_link"
 for i in $(seq 0 31); do printf 'lower-race-%s' "$i" > "$top/a/race_lower_$i"; done
+# A directory merged from the top lower layer and the upper layer (walk).
+mkdir -p "$top/a/walk_merged/sub"
+printf 'lower-entry' > "$top/a/walk_merged/lower_entry"
+printf 'lower-gone' > "$top/a/walk_merged/gone"
+printf 'lower-deep' > "$top/a/walk_merged/sub/deep"
 for i in $(seq 0 63); do printf 'lower-%s' "$i" > "$top/a/ident_lower_$i"; done
 
 mount -t overlay overlay \
@@ -116,6 +121,8 @@ done
 rm -r "$merged/a/opaque"
 mkdir "$merged/a/opaque"
 for i in $(seq 0 31); do rm "$merged/a/race_lower_$i"; done
+printf 'upper-entry' > "$merged/a/walk_merged/upper_entry"
+rm "$merged/a/walk_merged/gone"
 
 # Effective features of this mount (our own mount, in our namespace).
 super_opts="$(grep " $merged " /proc/self/mountinfo | sed 's/.* - overlay [^ ]* //')"
@@ -161,12 +168,22 @@ run_test() {
   return "$rc"
 }
 
+walk_rc=0
 create_rc=0
 identity_rc=0
+# walk first: the create cell reuses the whited-out names.
+run_test overlay_walk_cell > "$work_root/walk.log" || walk_rc=$?
+cat "$work_root/walk.log"
 run_test overlay_create_exclusive_cell > "$work_root/create.log" || create_rc=$?
 cat "$work_root/create.log"
 run_test overlay_identity_cell > "$work_root/identity.log" || identity_rc=$?
 cat "$work_root/identity.log"
+
+if [[ "$walk_rc" != 0 ]] || ! grep -q 'overlayfs cell: walk passed$' "$work_root/walk.log"; then
+  echo "overlayfs-cell: FAIL walk ($label)"
+  exit 1
+fi
+echo "overlayfs-cell: PASS walk ($label)"
 
 if [[ "$create_rc" != 0 ]] || ! grep -q 'overlayfs cell: create_exclusive passed$' "$work_root/create.log"; then
   echo "overlayfs-cell: FAIL create_exclusive ($label)"

@@ -17,6 +17,7 @@
 //! - [`Root::open_read`] / [`Root::open_read_with`]: bounded regular-file read (`open_read`);
 //! - [`Root::create_exclusive`] / [`Root::create_exclusive_with`]: exclusive regular-file creation (`create_exclusive`);
 //! - [`Root::read_dir`] / [`Root::read_dir_with`]: bounded non-recursive directory listing (`read_dir`);
+//! - [`Root::walk`] / [`Root::walk_with`]: bounded no-follow recursive directory walk (`walk`);
 //! - [`Root::stat`], [`HeldFile::stat`], and [`same_object`]: held-handle identity and metadata (`stat`, `same_object`).
 
 use std::fs::File;
@@ -27,8 +28,8 @@ pub use fsprims_core::{
     admitted_components, validate_observed_entry_name, AdversaryLevel, BackendId, Capabilities,
     CapabilityCell, DirEntry, EnforcementMode, Error, ErrorKind, FileKind, ObjectId,
     ObservationPoint, Operation, PolicyReason, Profile, RequestCapabilities, Result, Stat,
-    DEFAULT_MAX_SYMLINK_HOPS, MAX_NAME_BYTES, MAX_READ_BYTES, MAX_READ_DIR_ENTRIES,
-    MAX_SYMLINK_HOPS,
+    WalkDescent, WalkEntry, DEFAULT_MAX_SYMLINK_HOPS, MAX_NAME_BYTES, MAX_READ_BYTES,
+    MAX_READ_DIR_ENTRIES, MAX_SYMLINK_HOPS, MAX_WALK_DEPTH, MAX_WALK_ENTRIES,
 };
 
 mod fstype;
@@ -79,6 +80,24 @@ pub(crate) fn validate_entry_bound(max_entries: usize) -> Result<()> {
             "max_entries must be between 0 and 65536",
         ))
     }
+}
+
+/// Shape validation for `walk` bounds (`max_entries` `0..=131072`,
+/// `max_depth` `1..=256`), before any resolution.
+pub(crate) fn validate_walk_bounds(max_entries: usize, max_depth: u32) -> Result<()> {
+    if max_entries > MAX_WALK_ENTRIES {
+        return Err(Error::new(
+            ErrorKind::InvalidName,
+            "max_entries must be between 0 and 131072",
+        ));
+    }
+    if max_depth == 0 || max_depth > MAX_WALK_DEPTH {
+        return Err(Error::new(
+            ErrorKind::InvalidName,
+            "max_depth must be between 1 and 256",
+        ));
+    }
+    Ok(())
 }
 
 /// Shape validation for `max_bytes` (`0..=MAX_READ_BYTES`, the schema maximum
@@ -182,6 +201,57 @@ impl Default for ReadDirOptions {
     fn default() -> Self {
         Self::new(MAX_READ_DIR_ENTRIES)
     }
+}
+
+/// Options for [`Root::walk_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalkOptions {
+    /// Maximum number of entries across the whole walk (`0..=131072`); one
+    /// more refuses the walk with [`ErrorKind::BoundExceeded`].
+    pub max_entries: usize,
+    /// Maximum depth (`1..=256`): directories at this depth are reported with
+    /// [`WalkDescent::NotDescendedDepthLimit`] and not opened.
+    pub max_depth: u32,
+    /// Symlink hop budget for resolving the start name under
+    /// [`Profile::Containment`] (`1..=40`, default `40`). Below the start
+    /// directory no link is ever followed.
+    pub max_symlink_hops: u8,
+    /// Optional capability constraints for this operation.
+    pub capabilities: RequestCapabilities,
+}
+
+impl WalkOptions {
+    /// Construct options with both bounds and the default hop budget (`40`).
+    pub const fn new(max_entries: usize, max_depth: u32) -> Self {
+        Self {
+            max_entries,
+            max_depth,
+            max_symlink_hops: DEFAULT_MAX_SYMLINK_HOPS,
+            capabilities: RequestCapabilities {
+                no_xdev: false,
+                adversary: AdversaryLevel::StableTree,
+            },
+        }
+    }
+}
+
+/// A completed walk ([`Root::walk_with`]).
+///
+/// Complete within `max_depth` for a tree that does not change during the
+/// walk (`stable_tree`); not a snapshot under concurrent change. Entries carry
+/// no object identity: hold a handle and use [`HeldFile::stat`] /
+/// [`same_object`] when continuity matters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walk {
+    /// Physical path of the start directory relative to the held root (empty
+    /// for the root itself). Under [`Profile::Containment`] it can differ
+    /// from the requested name when the name traverses a link.
+    pub resolved_path: Vec<String>,
+    /// Every observed entry below the start directory, sorted by
+    /// `observed_path`. The start directory, `.` and `..` are excluded.
+    pub entries: Vec<WalkEntry>,
+    /// `true` when any directory was reported at `max_depth` without descent.
+    pub depth_pruned: bool,
 }
 
 /// An open regular-file handle returned by [`Root::open_read_with`] or [`Root::create_exclusive`].
@@ -438,6 +508,37 @@ impl Root {
         opts: &ReadDirOptions,
     ) -> Result<Vec<DirEntry>> {
         self.inner.read_dir(profile, name, opts, SUPPORTED_PROFILES)
+    }
+
+    /// Resolve the start directory `name` under `profile`, then walk below it
+    /// without following any link, bounded by `max_entries` and `max_depth`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the whole walk, with no partial entries, on the first failure:
+    /// a start name that does not resolve to a directory, more than
+    /// `max_entries` entries ([`ErrorKind::BoundExceeded`]), a directory that
+    /// must be descended but has an inadmissible name
+    /// ([`ErrorKind::InvalidName`]) or is no longer a directory when opened, a
+    /// traversed filesystem type that refuses resolution, or an I/O failure.
+    /// See [`Error::observed_path`].
+    pub fn walk(
+        &self,
+        profile: Profile,
+        name: &str,
+        max_entries: usize,
+        max_depth: u32,
+    ) -> Result<Walk> {
+        self.walk_with(profile, name, &WalkOptions::new(max_entries, max_depth))
+    }
+
+    /// Walk with explicit [`WalkOptions`]. See [`Root::walk`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Root::walk`].
+    pub fn walk_with(&self, profile: Profile, name: &str, opts: &WalkOptions) -> Result<Walk> {
+        self.inner.walk(profile, name, opts, SUPPORTED_PROFILES)
     }
 }
 

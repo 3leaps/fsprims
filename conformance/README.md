@@ -9,21 +9,37 @@ through the claim in this directory. The vendored corpus is never edited.
 
 This release enforces `containment/v0` and `no-links/v0` in Rust and
 TypeScript and `containment/v0` only in Go, and refuses the `no_xdev` request
-capability with `unsupported_capability`. It does not offer the `walk` and
-`write_atomic_exclusive` operations. [`claims.json`](claims.json) records that
-and gives every vendored case exactly one grade:
+capability with `unsupported_capability`. It offers `walk` in Rust and
+TypeScript only, and does not offer `write_atomic_exclusive`. `walk` refuses
+with `unsupported_capability`, before enumeration and with no observed path, a
+start whose stored spelling cannot be verified with the caller's permissions:
+on Unix other than macOS, a start component below an ancestor that can be
+searched but not listed, unless it is an ASCII name in a case-exact directory.
+That cell needs directory permissions the recipe corpus does not express; it is
+graded natively by `crates/fsprims-root/tests/walk_spelling.rs`
+(`walk_start_below_a_search_only_ancestor`: a non-ASCII name is refused, while
+ASCII names and the same names below a listable ancestor resolve). On Windows
+the stored spelling comes from the held handle's normalized name, which NTFS
+and ReFS always report; the fallback refusal, for a filesystem that reports
+neither a normalized name nor a file id the parent's listing can match, or
+whose parent cannot be listed, is not exercised on any graded cell.
+[`claims.json`](claims.json) records that and gives every vendored case
+exactly one grade:
 
 | Grade | Meaning |
 | ----- | ------- |
 | `as_vendored` | Run as written; the vendored expectation holds. Every case of an offered operation, under either profile, except those graded `refused`. |
 | `refused` | A path operation that requests `no_xdev` where the vendored expectation assumes the capability is available: refused with `unsupported_capability`, leaving the tree unchanged. |
-| `not_claimed` | A case of an operation this release does not offer (`walk`, `write_atomic_exclusive`): neither modelled nor run, and nothing is claimed for it. |
+| `not_claimed` | A case of an operation this release does not offer (`write_atomic_exclusive`), or of one a tree does not offer (`walk` in Go): neither modelled nor run there, and nothing is claimed for it. |
 
 `trees` records a tree whose enforced profiles differ: Go does not enforce
 `no-links/v0`. An entry's `go` grade replaces its grade for the Go tree only;
 `"go": "refused"` marks a `no-links/v0` path operation that Go refuses with
 `unsupported_capability`, leaving the tree unchanged. A `no-links/v0` case
-refused earlier by name validation keeps its vendored grade in Go.
+refused earlier by name validation keeps its vendored grade in Go. The Go
+tree's `operations` lists the operations it does not offer (`walk`); every
+case of such an operation carries `"go": "not_claimed"`, and no other case
+does.
 
 On Windows the Rust and TypeScript runners grade a `no-links/v0` expectation of
 `link_refused` natively as `reparse_refused`: the contract refuses every
@@ -97,7 +113,11 @@ After the operation, the grader checks:
 
 - **Outcome:** outcome, category, reason, `byte_length`, `mutation` and
   `same_object` against the expectation, and `entries` order-insensitively
-  (read order is unspecified, F4).
+  (read order is unspecified, F4). For `walk`, the entries are compared as a
+  multiset of `(observed_path, kind, depth, descent)` together with
+  `depth_pruned`. A refusal's `observed_path` must match when the expectation
+  states one and must be absent for `bound_exceeded` and
+  `unsupported_capability`.
 - **Object reached:** for an accepted path operation or `open_root`, the
   object is the one at `<root>/<expected resolved_path>`, checked without
   fsprims:
@@ -110,6 +130,8 @@ After the operation, the grader checks:
   - `read_dir`: the entries equal an independent listing of the path (names
     and `lstat` kinds), order-insensitively, even when the expectation states
     no `entries`.
+  - `walk`: the rows equal an independent walk of the path that follows no
+    link (names, `lstat` kinds, depths and descent), order-insensitively.
   - `create_exclusive`: the snapshot shows exactly one new empty regular file
     at the path. The handle's identity is the path's on Unix in all three
     runners, and on Windows in Go (`os.SameFile`) and TypeScript (`ino`).
@@ -147,9 +169,11 @@ executed. Go counts a job only when its subtest ran without skipping. When
 | `as_vendored/same-object-reopened-refused` | a Rust `HeldFile` closes only when it is dropped or consumed, so a closed handle cannot be passed | Rust | Rust | Rust |
 | `as_vendored/fifo-root`, `as_vendored/fifo-leaf-containment`, `as_vendored/fifo-component` (Go: `refused/`), `as_vendored/read-dir-observes-fifo` (Go: `refused/`) | Windows has no FIFOs | | | all |
 | `walker/fifo-component`, `walker/read-dir-observes-fifo` | Windows has no FIFOs | | | Go |
+| `as_vendored/walk-dir-replaced-by-link` | replacing a directory between its observation and its descent needs a hook inside `walk`; the Rust unit test `walk_descent_into_replaced_directory_is_refused` covers it | Rust, TypeScript | Rust, TypeScript | Rust, TypeScript |
+| `as_vendored/walk-observes-fifo` | Windows has no FIFOs | | | Rust, TypeScript |
 
-On darwin and linux, Go and TypeScript execute 57 of 62 claim jobs and Rust
-executes 56. On windows, Go and TypeScript execute 53 and Rust executes 52.
+On darwin and linux, TypeScript executes 73 of 79 claim jobs, Rust 72, and Go
+57 of 62. On windows, TypeScript executes 68, Rust 67, and Go 53.
 Every fsprims vector executes on every OS. Jobs that request `no_xdev`, and
 recipes with a `mount_boundary`, run natively; `no_xdev` is refused with
 `unsupported_capability`.
@@ -162,6 +186,7 @@ the named check:
 
 | Adapter | Behaviour | Job | Caught by | Runners |
 | ------- | --------- | --- | --------- | ------- |
+| `follow_links_walk` | gets the start from fsprims, then walks below it following links | `as_vendored/walk-observes-link-loop` | entries | Rust, TypeScript |
 | `prefix_only` | normalizes the joined path lexically, checks the root prefix, then opens the path (following links) | `as_vendored/containment-escape-reentry` | outcome | all |
 | `check_then_open` | `lstat`s the joined path, then opens it, so intermediate links are traversed | `as_vendored/nolinks-intermediate-link` (Go: `refused/` and `walker/`) | outcome | all |
 | `final_component_only_nofollow` | opens the parent directory normally and refuses a link only at the final component | `walker/nolinks-intermediate-link` | outcome | Go |

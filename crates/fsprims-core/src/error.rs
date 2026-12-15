@@ -149,12 +149,17 @@ impl fmt::Display for PolicyReason {
 /// Neither it nor the [`Display`](fmt::Display) output ever contains a host
 /// path or a caller-supplied name, so errors are safe to log and to surface
 /// across a trust boundary.
+///
+/// A refused `walk` may also carry the observed in-root path of the entry or
+/// directory where it failed ([`Error::observed_path`]). Those are names read
+/// from the tree, so they are kept out of the `Display` output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     kind: ErrorKind,
     reason: Option<PolicyReason>,
     detail: &'static str,
     filesystem: Option<Box<str>>,
+    observed_path: Option<Box<[String]>>,
 }
 
 /// Longest filesystem type name an [`Error`] carries.
@@ -170,6 +175,7 @@ impl Error {
             reason: None,
             detail,
             filesystem: None,
+            observed_path: None,
         }
     }
 
@@ -195,6 +201,7 @@ impl Error {
             reason: None,
             detail,
             filesystem: Some(name.into_boxed_str()),
+            observed_path: None,
         }
     }
 
@@ -205,6 +212,7 @@ impl Error {
             reason: Some(reason),
             detail,
             filesystem: None,
+            observed_path: None,
         }
     }
 
@@ -226,6 +234,35 @@ impl Error {
     /// The detected filesystem type, for a filesystem-type refusal.
     pub fn filesystem(&self) -> Option<&str> {
         self.filesystem.as_deref()
+    }
+
+    /// For a refused `walk`: the observed in-root path (root-relative
+    /// components) of the first failing entry, or of the verified directory
+    /// whose enumeration failed.
+    ///
+    /// Set only for `invalid_name`, `wrong_type`, `policy_denied`, `io_error`
+    /// and `not_found`, and only when the failure has a verified,
+    /// representable observation.
+    pub fn observed_path(&self) -> Option<&[String]> {
+        self.observed_path.as_deref()
+    }
+
+    /// Attach a walk's observed in-root path. Ignored for the categories that
+    /// never carry one (`bound_exceeded`, `unsupported_capability`,
+    /// `already_exists`, `unknown_mutation_outcome`).
+    #[must_use]
+    pub fn with_observed_path(mut self, path: Vec<String>) -> Self {
+        if matches!(
+            self.kind,
+            ErrorKind::InvalidName
+                | ErrorKind::WrongType
+                | ErrorKind::PolicyDenied
+                | ErrorKind::Io
+                | ErrorKind::NotFound
+        ) {
+            self.observed_path = Some(path.into_boxed_slice());
+        }
+        self
     }
 }
 

@@ -71,16 +71,21 @@ use std::mem::offset_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
+use std::rc::Rc;
 
 use fsprims_core::{
     admitted_components, validate_observed_entry_name, AdversaryLevel, BackendId, Capabilities,
     CapabilityCell, DirEntry, EnforcementMode, Error, ErrorKind, FileKind, ObjectId,
     ObservationPoint, Operation, PolicyReason, Profile, RequestCapabilities, Result, Stat,
+    WalkDescent, WalkEntry,
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_ID_BOTH_DIR_INFO;
 
 use crate::fstype::{FsType, Guarantee};
-use crate::{next_generation, CreateOptions, HeldFile, ReadDirOptions, ReadOptions, RootOptions};
+use crate::{
+    next_generation, CreateOptions, HeldFile, ReadDirOptions, ReadOptions, RootOptions, Walk,
+    WalkOptions,
+};
 
 const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
 const SYMLINK_FLAG_RELATIVE: u32 = 0x1;
@@ -119,6 +124,9 @@ const MECHANISM_CREATE: &str =
 const MECHANISM_READ_DIR: &str =
     "NtCreateFile(FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT) handle stack; \
      GetFileInformationByHandleEx(FileIdBothDirectoryInfo), reparse tag from EaSize";
+const MECHANISM_WALK: &str =
+    "NtCreateFile(FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT) handle stack; each descended dir \
+     opened the same way from its parent's held handle; FileIdBothDirectoryInfo, reparse tag from EaSize";
 const MECHANISM_STAT: &str =
     "GetFileInformationByHandleEx(FileIdInfo, FileStandardInfo) on the held handle";
 const MECHANISM_SAME_OBJECT: &str =
@@ -277,6 +285,11 @@ impl OsRoot {
                     ObservationPoint::IdentityComparison,
                     MECHANISM_SAME_OBJECT,
                 ),
+                (
+                    Operation::Walk,
+                    ObservationPoint::DirectoryEnumeration,
+                    MECHANISM_WALK,
+                ),
             ] {
                 // A cell is a claim: none for an operation this root's
                 // filesystem type refuses.
@@ -286,6 +299,7 @@ impl OsRoot {
                         Operation::Stat | Operation::SameObject => {
                             self.fstype.allows(Guarantee::Identity)
                         }
+                        Operation::Walk => self.fstype.allows(Guarantee::Walk),
                         _ => true,
                     };
                 if !allowed {
@@ -538,9 +552,240 @@ impl OsRoot {
         )
         .map_err(map_ntstatus)?;
 
-        let mut entries = enumerate_directory(&scan_handle, opts.max_entries)?;
+        let mut entries = Vec::new();
+        for_each_dir_entry(&scan_handle, |name, kind, _| {
+            entries.push(DirEntry { name, kind });
+            if entries.len() > opts.max_entries {
+                return Err(Error::new(
+                    ErrorKind::BoundExceeded,
+                    "directory entry count exceeds max_entries",
+                ));
+            }
+            Ok(())
+        })?;
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
+    }
+
+    pub(crate) fn walk(
+        &self,
+        profile: Profile,
+        name: &str,
+        opts: &WalkOptions,
+        enabled: &[Profile],
+    ) -> Result<Walk> {
+        let components = admitted_components(name, profile, false)?;
+        validate_hop_budget(opts.max_symlink_hops)?;
+        crate::validate_walk_bounds(opts.max_entries, opts.max_depth)?;
+        self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
+
+        let mut stack = self.walk_stack()?;
+        self.fstype.require(Guarantee::Walk)?;
+        // Physical names of the directories on the stack above the root.
+        let mut resolved: Vec<String> = Vec::new();
+        let mut pending: VecDeque<String> = components
+            .into_iter()
+            .map(std::borrow::ToOwned::to_owned)
+            .collect();
+        let mut hops: u8 = 0;
+        while let Some(component) = pending.pop_front() {
+            let before = stack.len();
+            step_directory(
+                &mut stack,
+                &mut pending,
+                &component,
+                profile,
+                &mut hops,
+                opts.max_symlink_hops,
+            )?;
+            match stack.len().cmp(&before) {
+                std::cmp::Ordering::Greater => {
+                    // Report the stored spelling, not the requested one: on a
+                    // case-insensitive directory, or through a short name,
+                    // they differ.
+                    let n = stack.len();
+                    resolved.push(stored_spelling(&stack[n - 2], &stack[n - 1], &component)?);
+                }
+                std::cmp::Ordering::Less => {
+                    resolved.pop();
+                }
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        let start = stack.pop().expect("root handle stays on stack");
+        drop(stack);
+
+        // The root's volume type covers the walk: another volume is reached
+        // only through a mount-point reparse point, which is reported and
+        // never traversed.
+        let mut entries: Vec<WalkEntry> = Vec::new();
+        let mut depth_pruned = false;
+        let mut work: Vec<WalkDir> = vec![WalkDir {
+            parent: None,
+            handle: Some(start),
+            path: resolved.clone(),
+            depth: 0,
+        }];
+        while let Some(item) = work.pop() {
+            let dir = match item.handle {
+                Some(h) => h,
+                None => {
+                    let parent = item.parent.as_ref().expect("a child keeps its parent");
+                    let leaf = item.path.last().expect("a child has a name");
+                    open_walk_child(parent, leaf, profile)
+                        .map_err(|e| e.with_observed_path(item.path.clone()))?
+                }
+            };
+            let dir = Rc::new(dir);
+            let scan = ffi::nt_open(
+                &dir,
+                "",
+                ffi::DIR_ACCESS,
+                ffi::DISP_OPEN,
+                ffi::OPT_DIRECTORY | ffi::OPT_OPEN_REPARSE_POINT,
+            )
+            .map_err(|st| map_ntstatus(st).with_observed_path(item.path.clone()))?;
+            let depth = item.depth + 1;
+            for_each_dir_entry(&scan, |entry_name, kind, _| {
+                if entries.len() >= opts.max_entries {
+                    return Err(Error::new(
+                        ErrorKind::BoundExceeded,
+                        "walk entry count exceeds max_entries",
+                    ));
+                }
+                let mut path = item.path.clone();
+                path.push(entry_name);
+                let descent = if kind != FileKind::Directory {
+                    WalkDescent::NotApplicable
+                } else if depth < opts.max_depth {
+                    // A directory that must be descended needs an admissible
+                    // name: it is never resolved through another spelling.
+                    let leaf = path.last().expect("just pushed");
+                    if admitted_components(leaf, Profile::NoLinks, false)
+                        .map(|c| c.len() != 1)
+                        .unwrap_or(true)
+                    {
+                        return Err(Error::new(
+                            ErrorKind::InvalidName,
+                            "a directory that must be descended has an inadmissible name",
+                        )
+                        .with_observed_path(path));
+                    }
+                    work.push(WalkDir {
+                        parent: Some(Rc::clone(&dir)),
+                        handle: None,
+                        path: path.clone(),
+                        depth,
+                    });
+                    WalkDescent::Descended
+                } else {
+                    depth_pruned = true;
+                    WalkDescent::NotDescendedDepthLimit
+                };
+                entries.push(WalkEntry {
+                    observed_path: path,
+                    kind,
+                    depth,
+                    descent,
+                });
+                Ok(())
+            })
+            .map_err(|e| {
+                // An enumeration fault names the directory being listed; a
+                // descent refusal above already names its entry.
+                if e.observed_path().is_some() {
+                    e
+                } else {
+                    e.with_observed_path(item.path.clone())
+                }
+            })?;
+        }
+        entries.sort();
+        Ok(Walk {
+            resolved_path: resolved,
+            entries,
+            depth_pruned,
+        })
+    }
+}
+
+/// A directory the walk will enumerate: the start directory (already held),
+/// or a child to open relative to its parent's held handle.
+struct WalkDir {
+    parent: Option<Rc<OwnedHandle>>,
+    handle: Option<OwnedHandle>,
+    path: Vec<String>,
+    depth: u32,
+}
+
+/// Open a directory observed during a walk for descent: directory-only and
+/// without following a reparse point, relative to its parent's held handle.
+/// Whatever it is by now decides the refusal.
+fn open_walk_child(parent: &OwnedHandle, name: &str, profile: Profile) -> Result<OwnedHandle> {
+    #[cfg(test)]
+    walk_fault::before_open(name);
+    let observed = match ffi::nt_open(
+        parent,
+        name,
+        ffi::DIR_ACCESS,
+        ffi::DISP_OPEN,
+        ffi::OPT_DIRECTORY | ffi::OPT_OPEN_REPARSE_POINT,
+    ) {
+        Ok(h) => observe(h)?,
+        Err(STATUS_NOT_A_DIRECTORY) => match observe(classify_open(parent, name)?)? {
+            Observed::Directory(_) => {
+                return Err(Error::new(
+                    ErrorKind::WrongType,
+                    "directory changed type during walk",
+                ));
+            }
+            other => other,
+        },
+        Err(st) => return Err(map_ntstatus(st)),
+    };
+    match observed {
+        Observed::Directory(Some(h)) => Ok(h),
+        Observed::Directory(None) => Err(Error::new(
+            ErrorKind::Io,
+            "directory observed without a traversal handle",
+        )),
+        // Under no-links/v0 every reparse point is refused as reparse_refused.
+        Observed::Symlink(_) if profile == Profile::NoLinks => Err(reparse_refused()),
+        Observed::Symlink(_) => Err(Error::policy_denied(
+            PolicyReason::LinkRefused,
+            "symbolic link refused",
+        )),
+        Observed::OtherReparse => Err(reparse_refused()),
+        Observed::Special => Err(special_file()),
+        Observed::NonDirectory(_) => Err(Error::new(ErrorKind::WrongType, "expected directory")),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod walk_fault {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut(&str)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `hook` before every walk descent open on this thread.
+    pub(crate) fn arm(hook: impl FnMut(&str) + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(crate) fn disarm() {
+        HOOK.with(|h| *h.borrow_mut() = None);
+    }
+
+    pub(super) fn before_open(name: &str) {
+        HOOK.with(|h| {
+            if let Some(hook) = h.borrow_mut().as_mut() {
+                hook(name);
+            }
+        });
     }
 }
 
@@ -882,11 +1127,98 @@ fn classify_dir_entry(attributes: u32, ea_size: u32) -> FileKind {
     }
 }
 
-/// Enumerate `scan` and stop at `max_entries + 1` reported entries (F4).
-fn enumerate_directory(scan: &OwnedHandle, max_entries: usize) -> Result<Vec<DirEntry>> {
+/// The stored spelling of the directory `child`, just opened from `parent`
+/// by `requested`: the leaf of the held handle's normalized name (long name,
+/// stored case). Where the filesystem does not report a normalized name, the
+/// parent's listing supplies the entry whose file id is the child's,
+/// preferring the requested name; with no usable file id, the requested
+/// spelling is kept only when the listing holds exactly that name. A parent
+/// that cannot be listed, or a listing that cannot verify the name, refuses
+/// the walk with `unsupported_capability`; a child missing from its parent's
+/// listing gives `io_error`.
+fn stored_spelling(parent: &OwnedHandle, child: &OwnedHandle, requested: &str) -> Result<String> {
+    if let Ok(leaf) = ffi::normalized_name_leaf(child) {
+        let name = String::from_utf16(&leaf).map_err(|_| {
+            Error::new(
+                ErrorKind::InvalidName,
+                "ill-formed UTF-16 stored name for a resolved directory",
+            )
+        })?;
+        validate_observed_entry_name(&name)?;
+        return Ok(name);
+    }
+    let unverifiable = || {
+        Error::new(
+            ErrorKind::UnsupportedCapability,
+            "the stored spelling of a resolved directory cannot be verified",
+        )
+    };
+    let scan = match ffi::nt_open(
+        parent,
+        "",
+        ffi::DIR_ACCESS,
+        ffi::DISP_OPEN,
+        ffi::OPT_DIRECTORY | ffi::OPT_OPEN_REPARSE_POINT,
+    ) {
+        Ok(scan) => scan,
+        Err(STATUS_ACCESS_DENIED) => return Err(unverifiable()),
+        Err(status) => return Err(map_ntstatus(status)),
+    };
+    // The listing's 64-bit file id names the child only where the held
+    // handle's 128-bit id is a zero-extended 64-bit one.
+    let want = ffi::file_id(child).ok().and_then(|id| short_file_id(&id));
+    let mut exact = false;
+    let mut matched: Option<String> = None;
+    for_each_dir_entry(&scan, |name, _, file_id| {
+        match want {
+            Some(want) if file_id == want => {
+                if name == requested {
+                    exact = true;
+                } else if matched.is_none() {
+                    matched = Some(name);
+                }
+            }
+            Some(_) => {}
+            None => exact |= name == requested,
+        }
+        Ok(())
+    })?;
+    if exact {
+        return Ok(requested.to_owned());
+    }
+    match (want, matched) {
+        (Some(_), Some(name)) => Ok(name),
+        (Some(_), None) => Err(Error::new(
+            ErrorKind::Io,
+            "a resolved directory is not in its parent's listing",
+        )),
+        (None, _) => Err(unverifiable()),
+    }
+}
+
+/// The 64-bit file id a directory listing reports for `id`: its low eight
+/// bytes, when the upper eight are zero and the id is not zero.
+fn short_file_id(id: &ObjectId) -> Option<u64> {
+    let ObjectId::Windows { file_id_128, .. } = id else {
+        return None;
+    };
+    let (low, high) = file_id_128.split_at(8);
+    if high.iter().any(|&b| b != 0) {
+        return None;
+    }
+    let low = u64::from_le_bytes(low.try_into().ok()?);
+    (low != 0).then_some(low)
+}
+
+/// Enumerate `scan`, calling `visit` with each entry's name, kind and 64-bit
+/// file id (`.` and `..` excluded). The first error, from the query or from
+/// `visit`, stops it.
+fn for_each_dir_entry(
+    scan: &OwnedHandle,
+    mut visit: impl FnMut(String, FileKind, u64) -> Result<()>,
+) -> Result<()> {
     let mut words = vec![0u64; DIR_BUFFER_WORDS];
     let mut restart = true;
-    let mut out = Vec::new();
     while ffi::query_directory_batch(scan, &mut words, restart)? {
         restart = false;
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
@@ -904,27 +1236,29 @@ fn enumerate_directory(scan: &OwnedHandle, max_entries: usize) -> Result<Vec<Dir
                 )
             })?;
             validate_observed_entry_name(&name)?;
-            out.push(DirEntry {
+            visit(
                 name,
-                kind: classify_dir_entry(record.attributes, record.ea_size),
-            });
-            if out.len() > max_entries {
-                return Err(Error::new(
-                    ErrorKind::BoundExceeded,
-                    "directory entry count exceeds max_entries",
-                ));
-            }
+                classify_dir_entry(record.attributes, record.ea_size),
+                record.file_id,
+            )?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct DirRecord {
     attributes: u32,
     ea_size: u32,
+    file_id: u64,
     name: Vec<u16>,
     next_offset: Option<usize>,
+}
+
+fn ne_u64_at(b: &[u8], off: usize) -> Option<u64> {
+    Some(u64::from_ne_bytes(
+        b.get(off..off.checked_add(8)?)?.try_into().ok()?,
+    ))
 }
 
 fn ne_u32_at(b: &[u8], off: usize) -> Option<u32> {
@@ -962,6 +1296,8 @@ fn decode_dir_record(bytes: &[u8], offset: usize) -> Result<DirRecord> {
     .ok_or_else(malformed)? as usize;
     let ea_size = ne_u32_at(bytes, field(offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize))?)
         .ok_or_else(malformed)?;
+    let file_id = ne_u64_at(bytes, field(offset_of!(FILE_ID_BOTH_DIR_INFO, FileId))?)
+        .ok_or_else(malformed)?;
 
     let (record_bound, next_offset) = if next_entry == 0 {
         (bytes.len(), None)
@@ -987,6 +1323,7 @@ fn decode_dir_record(bytes: &[u8], offset: usize) -> Result<DirRecord> {
     Ok(DirRecord {
         attributes,
         ea_size,
+        file_id,
         name,
         next_offset,
     })
@@ -1292,12 +1629,12 @@ mod ffi {
     use windows_sys::Win32::Security::{SecurityIdentification, SECURITY_QUALITY_OF_SERVICE};
     use windows_sys::Win32::Storage::FileSystem::{
         FileAttributeTagInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo,
-        FileStandardInfo, GetFileInformationByHandleEx, GetFileType, GetFullPathNameW,
-        GetVolumeInformationByHandleW, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_128, FILE_ID_INFO, FILE_LIST_DIRECTORY,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK, SYNCHRONIZE,
+        FileNormalizedNameInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFileType,
+        GetFullPathNameW, GetVolumeInformationByHandleW, FILE_ATTRIBUTE_DEVICE,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_TAG_INFO, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_128, FILE_ID_INFO,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK, IO_STATUS_BLOCK_0};
 
@@ -1495,6 +1832,51 @@ mod ffi {
         })
     }
 
+    /// The last component of the handle's normalized name
+    /// (`FileNormalizedNameInfo`: long names, stored case).
+    pub(super) fn normalized_name_leaf(h: &impl AsRawHandle) -> Result<Vec<u16>> {
+        let failed = || Error::new(ErrorKind::Io, "FileNormalizedNameInfo query failed");
+        // A u32-aligned buffer for FILE_NAME_INFO plus a 32767-unit name.
+        let mut words = vec![0u32; 1 + 32_768 / 2 + 1];
+        let bytes = u32::try_from(words.len() * 4).map_err(|_| failed())?;
+        // SAFETY: `words` is writable for `bytes` bytes and aligned for
+        // `FILE_NAME_INFO`.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                raw(h),
+                FileNormalizedNameInfo,
+                words.as_mut_ptr().cast::<c_void>(),
+                bytes,
+            )
+        };
+        if ok == 0 {
+            return Err(failed());
+        }
+        let name_bytes = words[0] as usize;
+        let units: Vec<u16> = words[1..]
+            .iter()
+            .flat_map(|w| {
+                let b = w.to_ne_bytes();
+                [
+                    u16::from_ne_bytes([b[0], b[1]]),
+                    u16::from_ne_bytes([b[2], b[3]]),
+                ]
+            })
+            .collect();
+        if !name_bytes.is_multiple_of(2) || name_bytes / 2 > units.len() {
+            return Err(failed());
+        }
+        let name = &units[..name_bytes / 2];
+        let leaf = match name.iter().rposition(|&u| u == u16::from(b'\\')) {
+            Some(i) => &name[i + 1..],
+            None => name,
+        };
+        if leaf.is_empty() {
+            return Err(failed());
+        }
+        Ok(leaf.to_vec())
+    }
+
     pub(super) fn file_size(h: &impl AsRawHandle) -> Result<u64> {
         // SAFETY: `FILE_STANDARD_INFO` is plain data; all-zero is a valid value.
         let mut standard: FILE_STANDARD_INFO = unsafe { zeroed() };
@@ -1653,6 +2035,71 @@ mod ffi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Swap `a/sub` for a file or a directory symlink after the walk listed
+    /// `a`, just before its descent open: the walk is refused and names it.
+    #[test]
+    fn walk_descent_into_replaced_directory_is_refused() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let cases: [(&'static str, Profile, ErrorKind, Option<PolicyReason>); 3] = [
+            ("file", Profile::NoLinks, ErrorKind::WrongType, None),
+            (
+                "symlink",
+                Profile::NoLinks,
+                ErrorKind::PolicyDenied,
+                Some(PolicyReason::ReparseRefused),
+            ),
+            (
+                "symlink",
+                Profile::Containment,
+                ErrorKind::PolicyDenied,
+                Some(PolicyReason::LinkRefused),
+            ),
+        ];
+        for (replacement, profile, kind, reason) in cases {
+            let base = loop {
+                let p = std::env::temp_dir().join(format!(
+                    "fsp-w-{}-{}",
+                    std::process::id(),
+                    SEQ.fetch_add(1, Ordering::Relaxed)
+                ));
+                match std::fs::create_dir(&p) {
+                    Ok(()) => break p,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("create {}: {e}", p.display()),
+                }
+            };
+            let root_dir = base.join("root");
+            std::fs::create_dir_all(root_dir.join("a").join("sub")).unwrap();
+            std::fs::write(root_dir.join("a").join("sub").join("file.txt"), b"in").unwrap();
+            std::fs::create_dir_all(base.join("outside")).unwrap();
+            let root = crate::Root::open(&root_dir).unwrap();
+            let sub = root_dir.join("a").join("sub");
+            let outside = base.join("outside");
+            walk_fault::arm(move |name| {
+                if name == "sub" && sub.is_dir() && !sub.is_symlink() {
+                    std::fs::remove_dir_all(&sub).unwrap();
+                    if replacement == "file" {
+                        std::fs::write(&sub, b"f").unwrap();
+                    } else {
+                        std::os::windows::fs::symlink_dir(&outside, &sub).unwrap();
+                    }
+                }
+            });
+            let got = root.walk(profile, "a", 16, 3);
+            walk_fault::disarm();
+            drop(root);
+            let _ = std::fs::remove_dir_all(&base);
+            let err = got.expect_err(replacement);
+            assert_eq!((err.kind(), err.reason()), (kind, reason), "{replacement}");
+            assert_eq!(
+                err.observed_path(),
+                Some(&["a".to_owned(), "sub".to_owned()][..]),
+                "{profile:?} {replacement}"
+            );
+        }
+    }
 
     fn w(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
@@ -1813,6 +2260,10 @@ mod tests {
     }
 
     fn record(next: u32, attrs: u32, ea: u32, name: &str) -> Vec<u8> {
+        record_with_id(next, attrs, ea, name, 0)
+    }
+
+    fn record_with_id(next: u32, attrs: u32, ea: u32, name: &str, id: u64) -> Vec<u8> {
         let name_off = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
         let units = w(name);
         let mut rec = vec![0u8; name_off + units.len() * 2];
@@ -1835,6 +2286,8 @@ mod tests {
             (units.len() * 2) as u32,
         );
         put(&mut rec, offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize), ea);
+        let id_off = offset_of!(FILE_ID_BOTH_DIR_INFO, FileId);
+        rec[id_off..id_off + 8].copy_from_slice(&id.to_ne_bytes());
         for (i, u) in units.iter().enumerate() {
             rec[name_off + i * 2..name_off + i * 2 + 2].copy_from_slice(&u.to_ne_bytes());
         }
@@ -1859,7 +2312,13 @@ mod tests {
             "ab",
         );
         buf.resize(padded.len(), 0);
-        buf.extend(record(0, ffi::ATTRIBUTE_DIRECTORY, 0, "dir"));
+        buf.extend(record_with_id(
+            0,
+            ffi::ATTRIBUTE_DIRECTORY,
+            0,
+            "dir",
+            0x0001_0000_0000_002a,
+        ));
 
         let r0 = decode_dir_record(&buf, 0).unwrap();
         assert_eq!(r0.name, w("ab"));
@@ -1868,6 +2327,8 @@ mod tests {
         let r1 = decode_dir_record(&buf, padded.len()).unwrap();
         assert_eq!(r1.name, w("dir"));
         assert_eq!(r1.attributes, ffi::ATTRIBUTE_DIRECTORY);
+        assert_eq!(r1.file_id, 0x0001_0000_0000_002a);
+        assert_eq!(r0.file_id, 0);
         assert_eq!(r1.next_offset, None);
 
         // A name running past the buffer, a misaligned offset, and a next offset
@@ -1888,6 +2349,21 @@ mod tests {
             decode_dir_record(&bad_next, 0).unwrap_err().kind(),
             ErrorKind::Io
         );
+    }
+
+    #[test]
+    fn short_file_id_needs_a_zero_extended_nonzero_id() {
+        let id = |bytes: [u8; 16]| ObjectId::Windows {
+            volume_serial: 7,
+            file_id_128: bytes,
+        };
+        let mut ntfs = [0u8; 16];
+        ntfs[..8].copy_from_slice(&0x0001_0000_0000_002a_u64.to_le_bytes());
+        assert_eq!(short_file_id(&id(ntfs)), Some(0x0001_0000_0000_002a));
+        let mut wide = ntfs;
+        wide[15] = 1;
+        assert_eq!(short_file_id(&id(wide)), None);
+        assert_eq!(short_file_id(&id([0; 16])), None);
     }
 
     #[test]

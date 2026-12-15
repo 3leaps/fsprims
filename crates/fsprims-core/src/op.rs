@@ -20,6 +20,8 @@ pub enum Operation {
     Stat,
     /// Held-handle raw identity comparison (`"same_object"`).
     SameObject,
+    /// Bounded no-follow recursive directory walk (`"walk"`).
+    Walk,
 }
 
 impl Operation {
@@ -31,6 +33,7 @@ impl Operation {
         Operation::ReadDir,
         Operation::Stat,
         Operation::SameObject,
+        Operation::Walk,
     ];
 
     /// The contract wire identifier.
@@ -42,6 +45,7 @@ impl Operation {
             Operation::ReadDir => "read_dir",
             Operation::Stat => "stat",
             Operation::SameObject => "same_object",
+            Operation::Walk => "walk",
         }
     }
 

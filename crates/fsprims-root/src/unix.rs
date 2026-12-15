@@ -9,17 +9,22 @@ use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::rc::Rc;
 
 use fsprims_core::{
     admitted_components, validate_observed_entry_name, AdversaryLevel, BackendId, Capabilities,
     CapabilityCell, DirEntry, EnforcementMode, Error, ErrorKind, FileKind, ObjectId,
     ObservationPoint, Operation, PolicyReason, Profile, RequestCapabilities, Result, Stat,
+    WalkDescent, WalkEntry,
 };
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, CWD};
 use rustix::io::Errno;
 
 use crate::fstype::{FsType, Guarantee};
-use crate::{next_generation, CreateOptions, HeldFile, ReadDirOptions, ReadOptions, RootOptions};
+use crate::{
+    next_generation, CreateOptions, HeldFile, ReadDirOptions, ReadOptions, RootOptions, Walk,
+    WalkOptions,
+};
 
 /// Darwin `O_EXEC`; combined with `O_DIRECTORY` this is `O_SEARCH` (traverses `0o111` dirs).
 #[cfg(target_vendor = "apple")]
@@ -206,6 +211,7 @@ impl OsRoot {
                 (Operation::ReadDir, ObservationPoint::DirectoryEnumeration),
                 (Operation::Stat, ObservationPoint::HeldHandleStat),
                 (Operation::SameObject, ObservationPoint::IdentityComparison),
+                (Operation::Walk, ObservationPoint::DirectoryEnumeration),
             ] {
                 // A cell is a claim: none for an operation this root's
                 // filesystem type refuses.
@@ -215,6 +221,7 @@ impl OsRoot {
                         Operation::Stat | Operation::SameObject => {
                             self.fstype.allows(Guarantee::Identity)
                         }
+                        Operation::Walk => self.fstype.allows(Guarantee::Walk),
                         _ => true,
                     };
                 if !allowed {
@@ -560,6 +567,414 @@ impl OsRoot {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
     }
+
+    pub(crate) fn walk(
+        &self,
+        profile: Profile,
+        name: &str,
+        opts: &WalkOptions,
+        enabled: &[Profile],
+    ) -> Result<Walk> {
+        let components = admitted_components(name, profile, false)?;
+        validate_hop_budget(opts.max_symlink_hops)?;
+        crate::validate_walk_bounds(opts.max_entries, opts.max_depth)?;
+        let required_mnt_id =
+            self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
+
+        self.fstype.require(Guarantee::Resolve)?;
+        self.fstype.require(Guarantee::Walk)?;
+        let root_dup = rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(map_errno)?;
+        let mut stack: Vec<StackEntry> = vec![(root_dup, self.identity, self.fstype.clone())];
+        // Physical names of the directories on the stack above the root:
+        // pushed and popped with the stack, never taken from link targets.
+        let mut resolved: Vec<String> = Vec::new();
+        let mut pending: VecDeque<String> = components
+            .into_iter()
+            .map(std::borrow::ToOwned::to_owned)
+            .collect();
+        let mut hops: u8 = 0;
+        while let Some(component) = pending.pop_front() {
+            let before = stack.len();
+            step_directory(
+                &mut stack,
+                &mut pending,
+                &component,
+                profile,
+                required_mnt_id,
+                &mut hops,
+                opts.max_symlink_hops,
+            )?;
+            match stack.len().cmp(&before) {
+                std::cmp::Ordering::Greater => {
+                    // Report the stored spelling, not the requested one: on a
+                    // case- or normalization-insensitive directory they differ.
+                    let n = stack.len();
+                    resolved.push(stored_spelling(
+                        &stack[n - 2].0,
+                        &stack[n - 1].0,
+                        &component,
+                    )?);
+                }
+                std::cmp::Ordering::Less => {
+                    resolved.pop();
+                }
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        let (start_fd, start_id, start_type) = stack.pop().expect("root handle stays on stack");
+        drop(stack);
+        // The walk enumerates the start directory: its own type must allow it.
+        start_type.require(Guarantee::Walk)?;
+
+        let mut entries: Vec<WalkEntry> = Vec::new();
+        let mut depth_pruned = false;
+        // Directories still to enumerate. Each is opened only when it is taken
+        // from the stack, relative to its parent's held handle; siblings share
+        // that handle, so open handles stay bounded by depth, not by width.
+        let mut work: Vec<WalkDir> = vec![WalkDir {
+            parent: None,
+            fd: Some((start_fd, start_id, start_type)),
+            path: resolved.clone(),
+            depth: 0,
+        }];
+        while let Some(item) = work.pop() {
+            let (dir_fd, dir_id, dir_type) = match item.fd {
+                Some(held) => held,
+                None => {
+                    let parent = item.parent.as_ref().expect("a child keeps its parent");
+                    let leaf = item.path.last().expect("a child has a name");
+                    open_walk_child(&parent.0, leaf, &parent.1, &parent.2, required_mnt_id)
+                        .map_err(|e| e.with_observed_path(item.path.clone()))?
+                }
+            };
+            let dir = Rc::new((dir_fd, dir_id, dir_type));
+            let stream_fd = fs::openat(
+                &dir.0,
+                ".",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|e| map_errno(e).with_observed_path(item.path.clone()))?;
+            let mut stream = Dir::new(stream_fd)
+                .map_err(|e| map_errno(e).with_observed_path(item.path.clone()))?;
+            let depth = item.depth + 1;
+            while let Some(read) = stream.read() {
+                let entry = read.map_err(|e| map_errno(e).with_observed_path(item.path.clone()))?;
+                let raw_name = entry.file_name().to_bytes();
+                if raw_name == b"." || raw_name == b".." {
+                    continue;
+                }
+                // A name that cannot be reported faithfully fails the walk;
+                // the directory being enumerated is the verified observation.
+                let entry_name = std::str::from_utf8(raw_name)
+                    .map_err(|_| {
+                        Error::new(
+                            ErrorKind::InvalidName,
+                            "non-UTF-8 directory entry encountered during walk",
+                        )
+                    })
+                    .and_then(|n| validate_observed_entry_name(n).map(|()| n))
+                    .map_err(|e| e.with_observed_path(item.path.clone()))?;
+                if entries.len() >= opts.max_entries {
+                    return Err(Error::new(
+                        ErrorKind::BoundExceeded,
+                        "walk entry count exceeds max_entries",
+                    ));
+                }
+                let file_type = match entry.file_type() {
+                    FileType::Unknown => {
+                        fs::statat(&dir.0, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)
+                            .map(|st| FileType::from_raw_mode(st.st_mode))
+                            .map_err(|e| map_errno(e).with_observed_path(item.path.clone()))?
+                    }
+                    known => known,
+                };
+                let kind = match file_type {
+                    FileType::Directory => FileKind::Directory,
+                    FileType::RegularFile => FileKind::RegularFile,
+                    FileType::Symlink => FileKind::Symlink,
+                    _ => FileKind::Other,
+                };
+                let mut path = item.path.clone();
+                path.push(entry_name.to_owned());
+                let descent = if kind != FileKind::Directory {
+                    WalkDescent::NotApplicable
+                } else if depth < opts.max_depth {
+                    // A directory that must be descended needs an admissible
+                    // name: it is never resolved through another spelling.
+                    if admitted_components(entry_name, Profile::NoLinks, false)
+                        .map(|c| c.len() != 1)
+                        .unwrap_or(true)
+                    {
+                        return Err(Error::new(
+                            ErrorKind::InvalidName,
+                            "a directory that must be descended has an inadmissible name",
+                        )
+                        .with_observed_path(path));
+                    }
+                    work.push(WalkDir {
+                        parent: Some(Rc::clone(&dir)),
+                        fd: None,
+                        path: path.clone(),
+                        depth,
+                    });
+                    WalkDescent::Descended
+                } else {
+                    depth_pruned = true;
+                    WalkDescent::NotDescendedDepthLimit
+                };
+                entries.push(WalkEntry {
+                    observed_path: path,
+                    kind,
+                    depth,
+                    descent,
+                });
+            }
+        }
+        entries.sort();
+        Ok(Walk {
+            resolved_path: resolved,
+            entries,
+            depth_pruned,
+        })
+    }
+}
+
+/// A directory the walk will enumerate: the start directory (already held),
+/// or a child to open relative to its parent's held handle.
+struct WalkDir {
+    parent: Option<Rc<StackEntry>>,
+    fd: Option<StackEntry>,
+    path: Vec<String>,
+    depth: u32,
+}
+
+/// The stored spelling of the directory `child`, just opened from `parent`
+/// by `requested`. On a case- or normalization-insensitive directory the two
+/// can differ, and a walk reports observed spellings only. Only search
+/// permission on `parent` is assumed, as for resolution itself:
+///
+/// - Apple: the leaf of the held handle's path (`F_GETPATH`), which carries
+///   the stored name, accepted when a no-follow `statat` of it from `parent`
+///   is the child.
+/// - Otherwise, where `parent` can be listed: the entry that is the child
+///   (no-follow `statat` device and inode), preferring the requested name.
+/// - Where it cannot be listed: the requested spelling, only when lookup in
+///   `parent` is shown to be exact for it ([`lookup_is_exact`]); otherwise
+///   the walk is refused with `unsupported_capability`.
+fn stored_spelling(parent: &OwnedFd, child: &OwnedFd, requested: &str) -> Result<String> {
+    let want = fs::fstat(child).map_err(map_errno)?;
+    let is_child = |name: &std::ffi::CStr| {
+        fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| st.st_dev == want.st_dev && st.st_ino == want.st_ino)
+    };
+    let accept = |raw: &std::ffi::CStr| -> Result<String> {
+        let name = std::str::from_utf8(raw.to_bytes()).map_err(|_| {
+            Error::new(
+                ErrorKind::InvalidName,
+                "non-UTF-8 stored name for a resolved directory",
+            )
+        })?;
+        validate_observed_entry_name(name)?;
+        Ok(name.to_owned())
+    };
+
+    #[cfg(target_vendor = "apple")]
+    if let Ok(path) = fs::getpath(child) {
+        let bytes = path.to_bytes();
+        let leaf = &bytes[bytes.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1)..];
+        if let Ok(leaf) = std::ffi::CString::new(leaf) {
+            if !leaf.as_bytes().is_empty() && is_child(&leaf) {
+                return accept(&leaf);
+            }
+        }
+    }
+
+    let listing = fs::openat(
+        parent,
+        ".",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    );
+    let stream_fd = match listing {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => {
+            return if lookup_is_exact(parent, requested, &want) {
+                Ok(requested.to_owned())
+            } else {
+                Err(Error::new(
+                    ErrorKind::UnsupportedCapability,
+                    "the stored spelling of a resolved directory cannot be verified: its \
+                     parent cannot be listed and may not compare names exactly",
+                ))
+            };
+        }
+        Err(e) => return Err(map_errno(e)),
+    };
+    let mut stream = Dir::new(stream_fd).map_err(map_errno)?;
+    let mut names: Vec<std::ffi::CString> = Vec::new();
+    while let Some(read) = stream.read() {
+        let entry = read.map_err(map_errno)?;
+        let raw = entry.file_name();
+        if raw.to_bytes() == b"." || raw.to_bytes() == b".." {
+            continue;
+        }
+        if raw.to_bytes() == requested.as_bytes() && is_child(raw) {
+            return Ok(requested.to_owned());
+        }
+        names.push(raw.to_owned());
+    }
+    match names.iter().find(|raw| is_child(raw)) {
+        Some(raw) => accept(raw),
+        None => Err(Error::new(
+            ErrorKind::Io,
+            "a resolved directory is not in its parent's listing",
+        )),
+    }
+}
+
+/// Whether a successful lookup of `requested` in `parent` shows that
+/// `requested` is the stored spelling, using lookups only (search
+/// permission). Case-insensitive and normalizing directories (casefold,
+/// FAT short names, normalization-insensitive datasets) can alias a name;
+/// they are ruled out only for ASCII names:
+///
+/// - with letters: no other-case variant reaches the same object, so the
+///   directory compares this name's case exactly, and an ASCII name has no
+///   other normalization form;
+/// - without letters: no casefold or normalization maps another name onto
+///   it; a `~` is still refused, since a FAT short name can alias a long one.
+fn lookup_is_exact(parent: &OwnedFd, requested: &str, want: &rustix::fs::Stat) -> bool {
+    if !requested.is_ascii() {
+        return false;
+    }
+    if !requested.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return !requested.contains('~');
+    }
+    [
+        requested.to_ascii_lowercase(),
+        requested.to_ascii_uppercase(),
+    ]
+    .iter()
+    .filter(|v| v.as_str() != requested)
+    .all(|v| {
+        !fs::statat(parent, v.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| st.st_dev == want.st_dev && st.st_ino == want.st_ino)
+    })
+}
+
+/// Open a directory observed during a walk for descent: directory-only and
+/// no-follow relative to its parent's held handle. Whatever it is by now
+/// decides the refusal: a link, a special file, or another non-directory.
+fn open_walk_child(
+    parent_fd: &OwnedFd,
+    name: &str,
+    parent_id: &ObjectId,
+    parent_type: &FsType,
+    required_mnt_id: Option<u64>,
+) -> Result<StackEntry> {
+    if let Some(want_mnt) = required_mnt_id {
+        check_child_mount_id(parent_fd, name, want_mnt)?;
+    }
+    match walk_child_open(parent_fd, name) {
+        Ok(child_fd) => {
+            if let Some(want_mnt) = required_mnt_id {
+                check_fd_mount_id(&child_fd, want_mnt)?;
+            }
+            let st = fs::fstat(&child_fd).map_err(map_errno)?;
+            match FileType::from_raw_mode(st.st_mode) {
+                FileType::Directory => {
+                    // A descended directory on another mount is checked
+                    // before anything in it is listed.
+                    let id = stat_object_id(&st);
+                    let child_type = fstype_below(parent_id, parent_type, &id, child_fd.as_fd());
+                    child_type.require(Guarantee::Walk)?;
+                    Ok((child_fd, id, child_type))
+                }
+                other => Err(refusal_for_type(other)),
+            }
+        }
+        Err(Errno::NOENT) => Err(Error::new(ErrorKind::NotFound, "directory not found")),
+        Err(open_err) => match fs::statat(parent_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => match FileType::from_raw_mode(st.st_mode) {
+                FileType::Directory => Err(map_errno(open_err)),
+                other => Err(refusal_for_type(other)),
+            },
+            Err(Errno::NOENT) => Err(Error::new(ErrorKind::NotFound, "directory not found")),
+            Err(_) => Err(map_errno(open_err)),
+        },
+    }
+}
+
+/// The refusal for a walk descent that met a non-directory.
+fn refusal_for_type(file_type: FileType) -> Error {
+    match file_type {
+        FileType::Symlink => {
+            Error::policy_denied(PolicyReason::LinkRefused, "symbolic link refused")
+        }
+        FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice => {
+            Error::policy_denied(PolicyReason::SpecialFile, "special file refused")
+        }
+        _ => Error::new(ErrorKind::WrongType, "expected directory"),
+    }
+}
+
+/// The descent open. Under `cfg(test)` a hook can replace the entry first, to
+/// exercise a directory swapped between observation and descent.
+fn walk_child_open(parent_fd: &OwnedFd, name: &str) -> rustix::io::Result<OwnedFd> {
+    #[cfg(test)]
+    walk_fault::before_open(parent_fd, name);
+    fs::openat(parent_fd, name, traverse_dir_flags(), Mode::empty())
+}
+
+/// Test seam: classify the directory with a marked identity as an
+/// unrecognised filesystem type, as a traversed mount of a refused type is.
+#[cfg(test)]
+pub(crate) mod fstype_fault {
+    use std::cell::Cell;
+
+    use fsprims_core::ObjectId;
+
+    thread_local! {
+        static MARKED: Cell<Option<ObjectId>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn mark(id: Option<ObjectId>) {
+        MARKED.with(|m| m.set(id));
+    }
+
+    pub(super) fn is_marked(id: &ObjectId) -> bool {
+        MARKED.with(|m| m.get() == Some(*id))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod walk_fault {
+    use std::cell::RefCell;
+    use std::os::fd::OwnedFd;
+
+    type Hook = Box<dyn FnMut(&OwnedFd, &str)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `hook` before every walk descent open on this thread.
+    pub(crate) fn arm(hook: impl FnMut(&OwnedFd, &str) + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(crate) fn disarm() {
+        HOOK.with(|h| *h.borrow_mut() = None);
+    }
+
+    pub(super) fn before_open(parent_fd: &OwnedFd, name: &str) {
+        HOOK.with(|h| {
+            if let Some(hook) = h.borrow_mut().as_mut() {
+                hook(parent_fd, name);
+            }
+        });
+    }
 }
 
 /// Directory-step open used by the walker (see [`traverse_dir_flags`]).
@@ -597,6 +1012,10 @@ fn kernel_mechanism(operation: Operation) -> String {
         ),
         Operation::Stat => "fstat on the held handle".to_owned(),
         Operation::SameObject => "fstat on both live held handles; (st_dev, st_ino)".to_owned(),
+        Operation::Walk => format!(
+            "dirs {WALK_DIR_OPEN}, each from its parent's held handle; '..' parent identity \
+             check; each listed via openat('.', O_RDONLY|O_DIRECTORY|O_NOFOLLOW) + {DIR_STREAM_READ}"
+        ),
         _ => "openat handle walk".to_owned(),
     }
 }
@@ -1096,6 +1515,10 @@ fn fstype_below(
     child: &ObjectId,
     child_fd: BorrowedFd<'_>,
 ) -> FsType {
+    #[cfg(test)]
+    if fstype_fault::is_marked(child) {
+        return FsType::unknown();
+    }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let Ok(st) = fs::fstatfs(child_fd) else {
@@ -1205,13 +1628,20 @@ mod tests {
     impl Scratch {
         fn new() -> Self {
             static SEQ: AtomicU64 = AtomicU64::new(1);
-            let dir = std::env::temp_dir().join(format!(
-                "fsp-u-{}-{}",
-                std::process::id(),
-                SEQ.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
+            // Claim a fresh directory exclusively; never adopt (and later
+            // erase) one that already exists.
+            loop {
+                let dir = std::env::temp_dir().join(format!(
+                    "fsp-u-{}-{}",
+                    std::process::id(),
+                    SEQ.fetch_add(1, Ordering::Relaxed)
+                ));
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("create {}: {e}", dir.display()),
+                }
+            }
         }
     }
 
@@ -1219,6 +1649,101 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// A walk fixture: `root/a/sub/file.txt`, with `outside/sentinel` beside
+    /// the root.
+    fn walk_fixture(s: &Scratch) -> (PathBuf, Root) {
+        let root_dir = s.0.join("root");
+        std::fs::create_dir_all(root_dir.join("a/sub")).unwrap();
+        std::fs::write(root_dir.join("a/sub/file.txt"), b"in").unwrap();
+        std::fs::write(root_dir.join("a/top.txt"), b"top").unwrap();
+        std::fs::create_dir_all(s.0.join("outside")).unwrap();
+        std::fs::write(s.0.join("outside/sentinel"), b"out").unwrap();
+        let root = Root::open(&root_dir).unwrap();
+        (root_dir, root)
+    }
+
+    #[test]
+    fn walk_descent_into_replaced_directory_is_refused() {
+        use super::walk_fault;
+        let cases: [(&'static str, ErrorKind, Option<PolicyReason>); 3] = [
+            (
+                "symlink",
+                ErrorKind::PolicyDenied,
+                Some(PolicyReason::LinkRefused),
+            ),
+            ("file", ErrorKind::WrongType, None),
+            (
+                "fifo",
+                ErrorKind::PolicyDenied,
+                Some(PolicyReason::SpecialFile),
+            ),
+        ];
+        for profile in [Profile::NoLinks, Profile::Containment] {
+            for (replacement, kind, reason) in cases {
+                let s = Scratch::new();
+                let (root_dir, root) = walk_fixture(&s);
+                let sub = root_dir.join("a/sub");
+                let outside = s.0.join("outside");
+                // Swap a/sub after the listing of a observed it as a
+                // directory, just before its descent open.
+                walk_fault::arm(move |_, name| {
+                    if name == "sub" && sub.is_dir() {
+                        std::fs::remove_dir_all(&sub).unwrap();
+                        match replacement {
+                            "symlink" => std::os::unix::fs::symlink(&outside, &sub).unwrap(),
+                            "file" => std::fs::write(&sub, b"f").unwrap(),
+                            _ => assert!(std::process::Command::new("mkfifo")
+                                .arg(&sub)
+                                .status()
+                                .unwrap()
+                                .success()),
+                        }
+                    }
+                });
+                let got = root.walk(profile, "a", 16, 3);
+                walk_fault::disarm();
+                let err = got.expect_err(replacement);
+                assert_eq!((err.kind(), err.reason()), (kind, reason), "{replacement}");
+                assert_eq!(
+                    err.observed_path(),
+                    Some(&["a".to_owned(), "sub".to_owned()][..]),
+                    "{profile:?} {replacement}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn walk_refuses_a_traversed_directory_of_a_refused_type() {
+        use super::fstype_fault;
+        use std::os::unix::fs::MetadataExt;
+        let s = Scratch::new();
+        let (root_dir, root) = walk_fixture(&s);
+        let meta = std::fs::metadata(root_dir.join("a/sub")).unwrap();
+        fstype_fault::mark(Some(crate::ObjectId::Unix {
+            device: meta.dev(),
+            inode: meta.ino(),
+        }));
+        let refused = root.walk(Profile::NoLinks, "a", 16, 3);
+        // At max_depth the directory is reported, never opened: no refusal.
+        let pruned = root.walk(Profile::NoLinks, "a", 16, 1);
+        fstype_fault::mark(None);
+        let err = refused.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnsupportedCapability);
+        assert_eq!(err.filesystem(), Some("unknown"));
+        assert_eq!(
+            err.observed_path(),
+            None,
+            "unsupported_capability never names a path"
+        );
+        let pruned = pruned.unwrap();
+        assert!(pruned.depth_pruned);
+        assert_eq!(pruned.entries.len(), 2);
+        // The unmarked tree walks completely.
+        let all = root.walk(Profile::NoLinks, "a", 16, 3).unwrap();
+        assert_eq!(all.entries.len(), 3);
     }
 
     #[test]
@@ -1389,5 +1914,65 @@ mod tests {
         stx.stx_mask &= !rustix::fs::StatxFlags::MNT_ID.bits();
         let err = super::compare_mount_id(&stx, mnt).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Io);
+    }
+
+    /// The search-only spelling rule: an ASCII name with letters is accepted
+    /// only where no other-case variant reaches the same object; an ASCII
+    /// name without letters unless it has a `~`; never a non-ASCII name.
+    #[test]
+    fn lookup_is_exact_needs_case_exact_ascii_lookup() {
+        use rustix::fs::{self, Mode, OFlags};
+        let s = Scratch::new();
+        for name in ["StartFolder", "2026-12", "abc~1", "12~1", "Caf\u{e9}"] {
+            std::fs::create_dir(s.0.join(name)).unwrap();
+        }
+        let insensitive = std::fs::symlink_metadata(s.0.join("startfolder")).is_ok();
+        let parent = fs::open(&s.0, OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()).unwrap();
+        let stat = |name: &str| fs::stat(s.0.join(name)).unwrap();
+        assert_eq!(
+            super::lookup_is_exact(&parent, "StartFolder", &stat("StartFolder")),
+            !insensitive,
+            "a case-insensitive directory must not verify a name with letters"
+        );
+        assert!(super::lookup_is_exact(&parent, "2026-12", &stat("2026-12")));
+        // A FAT short name has a `~`: with letters, the case check decides;
+        // without, it is refused.
+        assert_eq!(
+            super::lookup_is_exact(&parent, "abc~1", &stat("abc~1")),
+            !insensitive
+        );
+        assert!(!super::lookup_is_exact(&parent, "12~1", &stat("12~1")));
+        assert!(!super::lookup_is_exact(
+            &parent,
+            "Caf\u{e9}",
+            &stat("Caf\u{e9}")
+        ));
+        // Another object under the other-case name does not alias this one.
+        if !insensitive {
+            std::fs::create_dir(s.0.join("startfolder")).unwrap();
+            assert!(super::lookup_is_exact(
+                &parent,
+                "StartFolder",
+                &stat("StartFolder")
+            ));
+        }
+    }
+
+    /// A spelling is accepted only when it names the child in `parent` now:
+    /// a directory moved under another parent after it was opened is refused,
+    /// not reported by its new name.
+    #[test]
+    fn stored_spelling_refuses_a_child_moved_away() {
+        use rustix::fs::{self, Mode, OFlags};
+        let s = Scratch::new();
+        std::fs::create_dir_all(s.0.join("p/A")).unwrap();
+        std::fs::create_dir(s.0.join("q")).unwrap();
+        let dir = OFlags::RDONLY | OFlags::DIRECTORY;
+        let parent = fs::open(s.0.join("p"), dir, Mode::empty()).unwrap();
+        let child = fs::open(s.0.join("p/A"), dir, Mode::empty()).unwrap();
+        assert_eq!(super::stored_spelling(&parent, &child, "A").unwrap(), "A");
+        std::fs::rename(s.0.join("p/A"), s.0.join("q/B")).unwrap();
+        let err = super::stored_spelling(&parent, &child, "A").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io, "{err}");
     }
 }
