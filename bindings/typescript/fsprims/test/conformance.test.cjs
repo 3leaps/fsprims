@@ -82,6 +82,35 @@ function outcomeFromError(err) {
   throw err;
 }
 
+/** runtime.root_fs_refused_ops: operations refused on the root's filesystem type. */
+function rootFsRefusedOps(c) {
+  return new Set((c.runtime && c.runtime.root_fs_refused_ops) || []);
+}
+
+/**
+ * runtime.mount_fs_refused_ops keyed by mount_boundary path (the interpreter's
+ * _mount_fs_policy): operations refused on that mounted filesystem.
+ */
+function mountFsPolicy(c) {
+  const policy = new Map();
+  for (const item of (c.runtime && c.runtime.mount_fs_refused_ops) || []) {
+    assert.ok(!policy.has(item.path), `duplicate mount_fs_refused_ops path: ${item.path}`);
+    policy.set(item.path, new Set(item.refused_ops));
+  }
+  return policy;
+}
+
+/**
+ * The refused-op set for the deepest mount enclosing p, else the root's
+ * (the interpreter's _effective_fs_refused_ops).
+ */
+function effectiveFsRefusedOps(c, p, mountPolicy) {
+  for (let cur = p; cur; cur = parentPath(cur)) {
+    if (mountPolicy.has(cur)) return mountPolicy.get(cur);
+  }
+  return rootFsRefusedOps(c);
+}
+
 function evaluateLogicalCase(c, tree) {
   const op = c.operation;
   const prof = c.profile;
@@ -106,12 +135,18 @@ function evaluateLogicalCase(c, tree) {
         if (caps.no_xdev || caps.adversary === "concurrent_rename_resistant") {
           throw new FsprimsError("unsupported_capability", undefined, "unsupported");
         }
+        if (rootFsRefusedOps(c).has(op)) {
+          throw new FsprimsError("unsupported_capability", undefined, "refused on filesystem type");
+        }
         return { outcome: "accepted", identity: left };
       }
       const left = lookup(req.left_handle, req.left_generation);
       const right = lookup(req.right_handle, req.right_generation);
       if (caps.no_xdev || caps.adversary === "concurrent_rename_resistant") {
         throw new FsprimsError("unsupported_capability", undefined, "unsupported");
+      }
+      if (rootFsRefusedOps(c).has(op)) {
+        throw new FsprimsError("unsupported_capability", undefined, "refused on filesystem type");
       }
       if (left.kind !== right.kind) {
         throw new FsprimsError("unsupported_capability", undefined, "incompatible");
@@ -136,6 +171,14 @@ function evaluateLogicalCase(c, tree) {
       const caps = req.capabilities || {};
       if (caps.no_xdev || caps.adversary === "concurrent_rename_resistant") {
         throw new FsprimsError("unsupported_capability", undefined, "unsupported");
+      }
+      const rootRefused = rootFsRefusedOps(c);
+      if (rootRefused.has(op)) {
+        throw new FsprimsError("unsupported_capability", undefined, "refused on filesystem type");
+      }
+      // Checking an expected identity needs stat on the root's filesystem.
+      if (req.expected_identity != null && rootRefused.has("stat")) {
+        throw new FsprimsError("unsupported_capability", undefined, "identity refused on filesystem type");
       }
       const node = tree.get(binding.path);
       if (!node) {
@@ -172,6 +215,11 @@ function evaluateLogicalCase(c, tree) {
     if (caps.no_xdev && !noXdevAvail) {
       throw new FsprimsError("unsupported_capability", undefined, "no_xdev unavailable");
     }
+    if (rootFsRefusedOps(c).has(op)) {
+      throw new FsprimsError("unsupported_capability", undefined, "refused on filesystem type");
+    }
+    const mountPolicy = mountFsPolicy(c);
+    const fsRefused = (p) => effectiveFsRefusedOps(c, p, mountPolicy);
     const maxHops = c.max_symlink_hops ?? 40;
 
     const walk = (parts) => {
@@ -231,6 +279,9 @@ function evaluateLogicalCase(c, tree) {
       if (!isDirKind(tree.get(dirPath).kind)) {
         throw new FsprimsError("wrong_type", undefined, "not a directory");
       }
+      if (fsRefused(dirPath).has(op)) {
+        throw new FsprimsError("unsupported_capability", undefined, "refused on filesystem type");
+      }
       const leaf = components[components.length - 1];
       const target = joinPath(dirPath, leaf);
       if (leaf === "." || leaf === ".." || tree.has(target)) {
@@ -244,9 +295,12 @@ function evaluateLogicalCase(c, tree) {
     }
 
     const resolved = walk(components);
+    if (fsRefused(resolved).has(op)) {
+      throw new FsprimsError("unsupported_capability", undefined, "refused on filesystem type");
+    }
     const node = tree.get(resolved);
     if (op === "walk") {
-      return evaluateLogicalWalk(c, tree, resolved, Boolean(caps.no_xdev));
+      return evaluateLogicalWalk(c, tree, resolved, Boolean(caps.no_xdev), mountPolicy);
     }
     if (op === "read_dir") {
       if (!isDirKind(node.kind)) {
@@ -290,13 +344,29 @@ function evaluateLogicalCase(c, tree) {
  * children of a directory are observed, a directory below max_depth is
  * descended (its name must be admissible), one at max_depth is pruned, and
  * nothing else is opened. replace_on_descent swaps a node between its
- * observation and its descent.
+ * observation and its descent. A mount whose filesystem refuses walk (or stat,
+ * under include_identity) refuses the whole walk before it is descended, and
+ * include_identity puts each entry's own identity on it, refusing the whole
+ * walk where that identity is unavailable. These refusals carry no
+ * observed_path.
  */
-function evaluateLogicalWalk(c, tree, resolved, noXdev) {
+function evaluateLogicalWalk(c, tree, resolved, noXdev, mountPolicy) {
   const refuse = (category, reason, observed) =>
     new FsprimsError(category, reason, "walk refusal", undefined, observed);
+  const unsupported = (why) => new FsprimsError("unsupported_capability", undefined, why);
+  const fsRefused = (p) => effectiveFsRefusedOps(c, p, mountPolicy);
   if (!isDirKind(tree.get(resolved).kind)) {
     throw new FsprimsError("wrong_type", undefined, "not a directory");
+  }
+  const includeIdentity = c.include_identity ?? false;
+  assert.strictEqual(typeof includeIdentity, "boolean", `${c.id}: invalid include_identity`);
+  if (includeIdentity) {
+    if (!(c.runtime && c.runtime.walk_entry_identity_supported)) {
+      throw unsupported("walk entry identity unsupported");
+    }
+    if (fsRefused(resolved).has("stat")) {
+      throw unsupported("identity refused on filesystem type");
+    }
   }
   const replaced = new Map(
     ((c.runtime && c.runtime.replace_on_descent) || []).map((n) => [n.path, n.kind]),
@@ -342,13 +412,27 @@ function evaluateLogicalWalk(c, tree, resolved, noXdev) {
         } catch {
           throw refuse("invalid_name", undefined, split(k));
         }
+        // replace_on_descent and no_xdev refusals of this node precede the
+        // mount's filesystem-type refusal; both are raised when it is popped.
+        if (v.kind === "mount_boundary" && !noXdev && !replaced.has(k)) {
+          const mountRefused = mountPolicy.get(k) || new Set();
+          if (mountRefused.has("walk") || (includeIdentity && mountRefused.has("stat"))) {
+            throw unsupported("mount refused on filesystem type");
+          }
+        }
         work.push([k, childDepth]);
         descent = "descended";
       } else {
         depthPruned = true;
         descent = "not_descended_depth_limit";
       }
-      entries.push({ observed_path: split(k), kind, depth: childDepth, descent });
+      const entry = { observed_path: split(k), kind, depth: childDepth, descent };
+      if (includeIdentity) {
+        if (fsRefused(k).has("stat")) throw unsupported("identity refused on filesystem type");
+        if (v.identity === undefined) throw unsupported("no identity");
+        entry.identity = v.identity;
+      }
+      entries.push(entry);
     }
   }
   return {
@@ -359,11 +443,33 @@ function evaluateLogicalWalk(c, tree, resolved, noXdev) {
   };
 }
 
-/** Walk entries compare as a multiset of (observed_path, kind, depth, descent). */
+/**
+ * Walk entries compare as a multiset of (observed_path, kind, depth, descent,
+ * identity); identity is absent unless include_identity asked for it.
+ */
 function sortedWalkRows(entries) {
   return [...(entries || [])]
-    .map((e) => JSON.stringify([e.observed_path, e.kind, e.depth, e.descent]))
+    .map((e) =>
+      JSON.stringify([
+        e.observed_path,
+        e.kind,
+        e.depth,
+        e.descent,
+        e.identity === undefined ? null : canonicalJson(e.identity),
+      ]),
+    )
     .sort();
+}
+
+function canonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") {
+    return `{${Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v);
 }
 
 /**
@@ -487,6 +593,10 @@ const SKIP_FIFO_WINDOWS = "Windows has no FIFOs";
 const SKIP_NUL_LINK_TARGET = "a symbolic link target cannot contain NUL";
 const SKIP_WALK_REPLACE =
   "replacing a directory between its observation and its descent needs a hook inside walk; the Rust unit test walk_descent_into_replaced_directory_is_refused covers it";
+const SKIP_FS_TYPE_INJECTION =
+  "a filesystem-type refusal needs a filesystem of that type; the overlayfs and virtiofs cells grade it natively";
+const SKIP_NO_WALK_IDENTITY =
+  "the API offers no walk entry identity; the claim refuses include_identity";
 
 function rootBinding(c) {
   const rootRef = c.access_request && c.access_request.root_ref;
@@ -499,6 +609,10 @@ function rootBinding(c) {
  * is refused before resolution, so those recipes run.
  */
 function nativeSkipReason(c) {
+  if (c.runtime && (c.runtime.root_fs_refused_ops || c.runtime.mount_fs_refused_ops)) {
+    return SKIP_FS_TYPE_INJECTION;
+  }
+  if (c.operation === "walk" && c.include_identity === true) return SKIP_NO_WALK_IDENTITY;
   if (c.runtime && c.runtime.fault_after_create) return SKIP_FAULT_INJECTION;
   if (c.runtime && c.runtime.replace_on_descent) return SKIP_WALK_REPLACE;
   if (c.operation === "open_root" && !rootBinding(c)) return SKIP_UNMAPPED_REF;
@@ -516,6 +630,17 @@ const CLAIM_SKIPS_UNIX = {
   "as_vendored/root-unmapped-no-xdev": SKIP_UNMAPPED_REF,
   "as_vendored/root-unmapped-concurrent": SKIP_UNMAPPED_REF,
   "as_vendored/walk-dir-replaced-by-link": SKIP_WALK_REPLACE,
+  "as_vendored/fs-type-root-unrecognized-refuses-open-read": SKIP_FS_TYPE_INJECTION,
+  "as_vendored/fs-type-identity-refused-stat": SKIP_FS_TYPE_INJECTION,
+  "as_vendored/fs-type-create-refused-preserves-tree": SKIP_FS_TYPE_INJECTION,
+  "as_vendored/fs-type-walk-traversed-mount-refuses-whole-walk": SKIP_FS_TYPE_INJECTION,
+  "as_vendored/fs-type-plain-walk-across-identity-refused-mount": SKIP_FS_TYPE_INJECTION,
+  "as_vendored/fs-type-expected-identity-open-root-refused": SKIP_FS_TYPE_INJECTION,
+  "as_vendored/fs-type-create-in-refused-mount-preserves-tree": SKIP_FS_TYPE_INJECTION,
+  "as_vendored/walk-identity-traversed-mount-refuses-whole-walk": SKIP_FS_TYPE_INJECTION,
+  "as_vendored/walk-identity-unsupported-refuses-whole-walk": SKIP_NO_WALK_IDENTITY,
+  "refused/walk-identity-opt-in-nested": SKIP_NO_WALK_IDENTITY,
+  "refused/walk-identity-cross-mount-reports-mounted-root": SKIP_NO_WALK_IDENTITY,
 };
 
 /** Exact per-OS sets of claimed vendored jobs not executed natively, with reasons. */
@@ -534,6 +659,17 @@ const EXPECTED_CLAIM_SKIPS = {
     "as_vendored/read-dir-observes-fifo": SKIP_FIFO_WINDOWS,
     "as_vendored/walk-dir-replaced-by-link": SKIP_WALK_REPLACE,
     "as_vendored/walk-observes-fifo": SKIP_FIFO_WINDOWS,
+    "as_vendored/fs-type-root-unrecognized-refuses-open-read": SKIP_FS_TYPE_INJECTION,
+    "as_vendored/fs-type-identity-refused-stat": SKIP_FS_TYPE_INJECTION,
+    "as_vendored/fs-type-create-refused-preserves-tree": SKIP_FS_TYPE_INJECTION,
+    "as_vendored/fs-type-walk-traversed-mount-refuses-whole-walk": SKIP_FS_TYPE_INJECTION,
+    "as_vendored/fs-type-plain-walk-across-identity-refused-mount": SKIP_FS_TYPE_INJECTION,
+    "as_vendored/fs-type-expected-identity-open-root-refused": SKIP_FS_TYPE_INJECTION,
+    "as_vendored/fs-type-create-in-refused-mount-preserves-tree": SKIP_FS_TYPE_INJECTION,
+    "as_vendored/walk-identity-traversed-mount-refuses-whole-walk": SKIP_FS_TYPE_INJECTION,
+    "as_vendored/walk-identity-unsupported-refuses-whole-walk": SKIP_NO_WALK_IDENTITY,
+    "refused/walk-identity-opt-in-nested": SKIP_NO_WALK_IDENTITY,
+    "refused/walk-identity-cross-mount-reports-mounted-root": SKIP_NO_WALK_IDENTITY,
   },
 };
 
@@ -1417,7 +1553,10 @@ function main() {
     }
   }
   // A capability the claim refuses is refused under the supported profile.
-  assert.deepStrictEqual(claims.capabilities, { no_xdev: "unsupported_capability" });
+  assert.deepStrictEqual(claims.capabilities, {
+    no_xdev: "unsupported_capability",
+    walk_entry_identity: "unsupported_capability",
+  });
   {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "fsprims-ts-cap-"));
     try {
@@ -1428,6 +1567,12 @@ function main() {
           () => r.openRead("containment/v0", "file", { capabilities: { noXdev: true } }),
           (err) => err instanceof FsprimsError && err.category === "unsupported_capability",
         );
+        // No walk entry identity is offered: a walk entry carries none.
+        const walked = r.walk("containment/v0", ".", { maxEntries: 4, maxDepth: 1 });
+        assert.strictEqual(walked.entries.length, 1, "walk of the capability fixture");
+        for (const e of walked.entries) {
+          assert.ok(!("identity" in e), `walk entry advertises identity: ${JSON.stringify(e)}`);
+        }
       } finally {
         r.close();
       }
@@ -1458,6 +1603,55 @@ function main() {
       );
     }
     logicalCount += 1;
+  }
+
+  // Derived logical controls: each refusal is reached by its own branch, not
+  // by another refusal that happens to coincide on the vendored recipe.
+  let derivedCount = 0;
+  {
+    const byId = new Map(corpus.cases.map((c) => [c.id, c]));
+    const derived = (id, edit) => {
+      const base = byId.get(id);
+      assert.ok(base, `no vendored case ${id}`);
+      const c = structuredClone(base);
+      edit(c);
+      return c;
+    };
+    const controls = [
+      // Every node carries an identity, so only the unsupported-capability
+      // refusal can refuse this walk.
+      derived("walk-identity-unsupported-refuses-whole-walk", (c) => {
+        c.recipe.forEach((n, i) => {
+          n.identity = { kind: "unix", device: "10", inode: String(300 + i) };
+        });
+        c.id += " (identity on every node)";
+      }),
+      // The mount is pruned, not descended: the per-entry stat refusal refuses.
+      derived("walk-identity-traversed-mount-refuses-whole-walk", (c) => {
+        c.max_depth = 1;
+        c.id += " (max_depth 1)";
+      }),
+      // A walk started inside the walk-refused mount refuses before enumerating.
+      derived("fs-type-walk-traversed-mount-refuses-whole-walk", (c) => {
+        c.name = "a/mnt";
+        c.id += " (rooted at a/mnt)";
+      }),
+    ];
+    for (const c of controls) {
+      const state = buildRecipeTree(c.recipe);
+      const before = cloneTree(state);
+      const actual = evaluateLogicalCase(c, state);
+      const g = new Grade(c.id);
+      compareOutcome(g, { outcome: "refused", category: "unsupported_capability" }, actual, true);
+      assert.ok(g.ok(), String(g));
+      assert.strictEqual(
+        JSON.stringify([...state.entries()]),
+        JSON.stringify([...before.entries()]),
+        `${c.id}: unexpected mutation`,
+      );
+      derivedCount += 1;
+    }
+    assert.strictEqual(derivedCount, 3, "every derived logical control ran");
   }
 
   // Native addon: the vendored corpus graded through the claim, and the
@@ -1548,7 +1742,7 @@ function main() {
   }
 
   console.log(
-    `[ok] @3leaps/fsprims conformance: ${logicalCount} logical cases; ` +
+    `[ok] @3leaps/fsprims conformance: ${logicalCount} logical cases + ${derivedCount} derived; ` +
       `${nativeClaims}/${claimJobs.length} claim jobs and ${nativeVectors}/${vectorJobs.length} ` +
       `vectors native on ${process.platform}; ${NEGATIVE_CONTROLS.length} negative controls caught`,
   );

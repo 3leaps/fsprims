@@ -97,10 +97,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   carries a per-tree grade. The Go runner grades every claimed job, including
   `walk` and `no-links/v0`, natively, and runs the `follow_links_walk`
   negative control.
-- Pin `crucible v0.2.19` `filesystem-access/v0` (schema tree `ef2a9493`, 109
-  cases). The pin adds the `walk` and `write_atomic_exclusive` operations;
-  `walk` is graded as above, and `write_atomic_exclusive` cases are graded
-  `not_claimed` until fsprims offers it. The 62
+- Pin `crucible v0.2.23` `filesystem-access/v0` (schema tree `1ec0d9ab`, 120
+  cases). The pin adds the `walk` and `write_atomic_exclusive` operations, the
+  filesystem-type rules, and opt-in walk entry identity. `walk` is graded as
+  above; `write_atomic_exclusive` cases are graded `not_claimed` until fsprims
+  offers it. Walk entry identity is not offered: the claim declares
+  `walk_entry_identity` unsupported, so a walk that requests it is refused
+  with `unsupported_capability`. The filesystem-type cases are graded by the
+  logical model, and natively by the overlayfs and virtiofs cells. The 62
   cases of the previous pin are unchanged.
 
 ### Fixed
