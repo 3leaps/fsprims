@@ -189,6 +189,58 @@ def walk(components, tree, profile, capabilities, max_hops):
     return current
 
 
+def _mount_fs_policy(runtime):
+    policy = {}
+    for item in runtime.get("mount_fs_refused_ops", []):
+        mpath = item["path"]
+        require(mpath not in policy, "duplicate mount_fs_refused_ops path: " + mpath)
+        policy[mpath] = set(item["refused_ops"])
+    return policy
+
+
+def _validate_filesystem_policy_table(table):
+    """Enforce (filesystem, operation) key uniqueness and return policy map."""
+    indexed = {}
+    for row in table:
+        key = (row["filesystem"], row["operation"])
+        if key in indexed:
+            raise AssertionError(f"duplicate filesystem_policy key: {key}")
+        indexed[key] = row["disposition"]
+    return indexed
+
+
+def _policy_allows_guarantee(
+    policy_map,
+    filesystem,
+    operation,
+    *,
+    expected_identity=False,
+    include_identity=False,
+    walk_entry_identity_claimed=False,
+):
+    """Evaluate composed guarantee eligibility from a (filesystem, operation) table."""
+    if policy_map.get((filesystem, operation)) != "allowed":
+        return False
+    if operation == "open_root" and expected_identity:
+        return policy_map.get((filesystem, "stat")) == "allowed"
+    if operation == "walk" and include_identity:
+        return (
+            walk_entry_identity_claimed
+            and policy_map.get((filesystem, "stat")) == "allowed"
+        )
+    return True
+
+
+def _effective_fs_refused_ops(path, runtime, mount_policy):
+    """Return the refused-op set for the deepest enclosing mount, else root."""
+    cur = path
+    while cur:
+        if cur in mount_policy:
+            return mount_policy[cur]
+        cur = parent(cur)
+    return set(runtime.get("root_fs_refused_ops", []))
+
+
 def held_result(case):
     request = case.get("access_request")
     require(isinstance(request, dict), "held operation needs access_request")
@@ -215,6 +267,8 @@ def held_result(case):
         requested.get("no_xdev")
         or requested.get("adversary") == "concurrent_rename_resistant"
     ):
+        raise Refusal("unsupported_capability")
+    if case["operation"] in case.get("runtime", {}).get("root_fs_refused_ops", []):
         raise Refusal("unsupported_capability")
     if case["operation"] == "stat":
         return {"outcome": "accepted", "identity": left}
@@ -264,6 +318,12 @@ def resolve(case, state=None):
             or requested.get("adversary") == "concurrent_rename_resistant"
         ):
             raise Refusal("unsupported_capability")
+        root_fs_refused = runtime.get("root_fs_refused_ops", [])
+        if operation in root_fs_refused:
+            raise Refusal("unsupported_capability")
+        expected_identity = case.get("access_request", {}).get("expected_identity")
+        if expected_identity is not None and "stat" in root_fs_refused:
+            raise Refusal("unsupported_capability")
         root_path = binding["path"]
         node = tree.get(root_path)
         if node is None:
@@ -290,12 +350,17 @@ def resolve(case, state=None):
         raise Refusal("unsupported_capability")
     if capabilities.get("no_xdev") and not runtime.get("no_xdev_available", False):
         raise Refusal("unsupported_capability")
+    if operation in runtime.get("root_fs_refused_ops", []):
+        raise Refusal("unsupported_capability")
+    mount_fs_refused = _mount_fs_policy(runtime)
     max_hops = case.get("max_symlink_hops", 40)
     require(type(max_hops) is int and 1 <= max_hops <= 40, "invalid hop budget")
     if operation == "create_exclusive":
         directory = walk(components[:-1], tree, profile, capabilities, max_hops)
         if tree[directory]["kind"] not in DIRECTORIES:
             raise Refusal("wrong_type")
+        if operation in _effective_fs_refused_ops(directory, runtime, mount_fs_refused):
+            raise Refusal("unsupported_capability")
         leaf = components[-1]
         target = join(directory, leaf)
         if leaf in (".", "..") or target in tree:
@@ -344,6 +409,8 @@ def resolve(case, state=None):
             ) from None
         if tree[directory]["kind"] not in DIRECTORIES:
             raise Refusal("wrong_type", temporary_state="not_created")
+        if operation in _effective_fs_refused_ops(directory, runtime, mount_fs_refused):
+            raise Refusal("unsupported_capability", temporary_state="not_created")
         leaf = components[-1]
         target = join(directory, leaf)
         temp_kind = runtime.get("temp_kind", "named")
@@ -456,6 +523,8 @@ def resolve(case, state=None):
         return res
 
     path = walk(components, tree, profile, capabilities, max_hops)
+    if operation in _effective_fs_refused_ops(path, runtime, mount_fs_refused):
+        raise Refusal("unsupported_capability")
     node = tree[path]
     if operation == "read_dir":
         if node["kind"] not in DIRECTORIES:
@@ -485,6 +554,13 @@ def resolve(case, state=None):
             raise Refusal("wrong_type")
         max_entries = case["max_entries"]
         max_depth = case["max_depth"]
+        include_identity = case.get("include_identity", False)
+        require(type(include_identity) is bool, "invalid include_identity")
+        if include_identity:
+            if not runtime.get("walk_entry_identity_supported", False):
+                raise Refusal("unsupported_capability")
+            if "stat" in _effective_fs_refused_ops(path, runtime, mount_fs_refused):
+                raise Refusal("unsupported_capability")
         require(
             type(max_entries) is int and 0 <= max_entries <= 131072,
             "invalid max_entries",
@@ -499,6 +575,22 @@ def resolve(case, state=None):
         start_segments = path.split("/") if path else []
         entries = []
         depth_pruned = False
+
+        def build_entry(key, obs_segments, obs_kind, depth, descent, child):
+            item = {
+                "observed_path": obs_segments,
+                "kind": obs_kind,
+                "depth": depth,
+                "descent": descent,
+            }
+            if include_identity:
+                if "stat" in _effective_fs_refused_ops(key, runtime, mount_fs_refused):
+                    raise Refusal("unsupported_capability")
+                ident = child.get("identity")
+                if ident is None:
+                    raise Refusal("unsupported_capability")
+                item["identity"] = ident
+            return item
 
         def descend(dir_path, depth, prefix_segments):
             nonlocal depth_pruned
@@ -521,12 +613,14 @@ def resolve(case, state=None):
                     if depth == max_depth:
                         depth_pruned = True
                         entries.append(
-                            {
-                                "observed_path": obs_segments,
-                                "kind": "directory",
-                                "depth": depth,
-                                "descent": "not_descended_depth_limit",
-                            }
+                            build_entry(
+                                key,
+                                obs_segments,
+                                "directory",
+                                depth,
+                                "not_descended_depth_limit",
+                                child,
+                            )
                         )
                         if len(entries) > max_entries:
                             raise Refusal("bound_exceeded")
@@ -559,25 +653,35 @@ def resolve(case, state=None):
                                 "cross_device",
                                 observed_path=obs_segments,
                             )
+                        if raw_kind == "mount_boundary":
+                            refused_mount_ops = mount_fs_refused.get(key, set())
+                            if "walk" in refused_mount_ops or (
+                                include_identity and "stat" in refused_mount_ops
+                            ):
+                                raise Refusal("unsupported_capability")
                         entries.append(
-                            {
-                                "observed_path": obs_segments,
-                                "kind": "directory",
-                                "depth": depth,
-                                "descent": "descended",
-                            }
+                            build_entry(
+                                key,
+                                obs_segments,
+                                "directory",
+                                depth,
+                                "descended",
+                                child,
+                            )
                         )
                         if len(entries) > max_entries:
                             raise Refusal("bound_exceeded")
                         descend(key, depth + 1, obs_segments)
                 else:
                     entries.append(
-                        {
-                            "observed_path": obs_segments,
-                            "kind": obs_kind,
-                            "depth": depth,
-                            "descent": "not_applicable",
-                        }
+                        build_entry(
+                            key,
+                            obs_segments,
+                            obs_kind,
+                            depth,
+                            "not_applicable",
+                            child,
+                        )
                     )
                     if len(entries) > max_entries:
                         raise Refusal("bound_exceeded")
@@ -702,6 +806,9 @@ def check_case(case, evaluator=resolve):
                     item.get("kind", ""),
                     item.get("depth", 0),
                     item.get("descent", ""),
+                    json.dumps(item["identity"], sort_keys=True)
+                    if "identity" in item
+                    else "",
                 )
 
             require(
@@ -1001,6 +1108,45 @@ def controls():
         res["host_path"] = "/outside"
         return res
 
+    def walk_fs_refusal_borrows_cross_device(value, state):
+        try:
+            return resolve(value, state)
+        except Refusal as refusal:
+            if refusal.category == "unsupported_capability":
+                raise Refusal("policy_denied", "cross_device") from None
+            raise
+
+    def stat_fs_refusal_returns_fallback_identity(value, state):
+        try:
+            return resolve(value, state)
+        except Refusal as refusal:
+            if refusal.category == "unsupported_capability":
+                return {
+                    "outcome": "accepted",
+                    "identity": {"kind": "unix", "device": "0", "inode": "0"},
+                }
+            raise
+
+    def ignore_mount_policy_on_resolution(value, state):
+        stripped = copy.deepcopy(value)
+        stripped.get("runtime", {}).pop("mount_fs_refused_ops", None)
+        return resolve(stripped, state)
+
+    def ignore_expected_identity_fs_refusal(value, state):
+        stripped = copy.deepcopy(value)
+        stripped.get("runtime", {}).pop("root_fs_refused_ops", None)
+        return resolve(stripped, state)
+
+    def walk_drops_one_identity(value, state):
+        res = copy.deepcopy(resolve(value, state))
+        del res["entries"][0]["identity"]
+        return res
+
+    def walk_leaks_identity_when_not_requested(value, state):
+        res = copy.deepcopy(resolve(value, state))
+        res["entries"][0]["identity"] = {"kind": "unix", "device": "1", "inode": "1"}
+        return res
+
     for name, broken in (
         ("containment-link-dotdot", collapsed),
         ("read-byte-bound", unbounded),
@@ -1018,7 +1164,33 @@ def controls():
         ("walk-mount-refused-no-xdev", walk_refusal_with_partial_payload),
         ("walk-nested-tree", walk_duplicate_entry),
         ("walk-nested-tree", walk_accepted_with_extra_fields),
+        ("walk-nested-tree", walk_leaks_identity_when_not_requested),
         ("walk-depth-limit-pruned", walk_hides_depth_pruned),
+        ("walk-identity-opt-in-nested", walk_drops_one_identity),
+        (
+            "walk-identity-traversed-mount-refuses-whole-walk",
+            walk_refusal_with_partial_payload,
+        ),
+        (
+            "fs-type-walk-traversed-mount-refuses-whole-walk",
+            walk_fs_refusal_borrows_cross_device,
+        ),
+        (
+            "fs-type-walk-traversed-mount-refuses-whole-walk",
+            walk_refusal_with_partial_payload,
+        ),
+        (
+            "fs-type-identity-refused-stat",
+            stat_fs_refusal_returns_fallback_identity,
+        ),
+        (
+            "fs-type-expected-identity-open-root-refused",
+            ignore_expected_identity_fs_refusal,
+        ),
+        (
+            "fs-type-create-in-refused-mount-preserves-tree",
+            ignore_mount_policy_on_resolution,
+        ),
     ):
         try:
             check_case(indexed[name], broken)
@@ -1026,6 +1198,90 @@ def controls():
             witnesses += 1
         else:
             raise AssertionError(name + ": broken evaluator survived")
+
+    # Semantic controls for filesystem_policy (filesystem, operation) uniqueness and composition.
+    sample_policy = [
+        {"filesystem": "ext4", "operation": "open_root", "disposition": "allowed"},
+        {"filesystem": "ext4", "operation": "stat", "disposition": "allowed"},
+        {"filesystem": "ext4", "operation": "walk", "disposition": "allowed"},
+        {"filesystem": "overlayfs", "operation": "open_root", "disposition": "allowed"},
+        {"filesystem": "overlayfs", "operation": "walk", "disposition": "allowed"},
+        {"filesystem": "overlayfs", "operation": "stat", "disposition": "refused"},
+    ]
+    pmap = _validate_filesystem_policy_table(sample_policy)
+    require(
+        _policy_allows_guarantee(pmap, "overlayfs", "open_root"),
+        "plain open_root allowed on overlayfs",
+    )
+    require(
+        not _policy_allows_guarantee(
+            pmap, "overlayfs", "open_root", expected_identity=True
+        ),
+        "expected-identity open_root requires allowed stat row",
+    )
+    require(
+        _policy_allows_guarantee(pmap, "overlayfs", "walk"),
+        "plain walk allowed on overlayfs",
+    )
+    require(
+        not _policy_allows_guarantee(
+            pmap,
+            "overlayfs",
+            "walk",
+            include_identity=True,
+            walk_entry_identity_claimed=True,
+        ),
+        "identity walk refused when stat row is refused",
+    )
+    require(
+        not _policy_allows_guarantee(
+            pmap,
+            "ext4",
+            "walk",
+            include_identity=True,
+            walk_entry_identity_claimed=False,
+        ),
+        "identity walk requires walk_entry_identity cell claim",
+    )
+    require(
+        _policy_allows_guarantee(
+            pmap,
+            "ext4",
+            "walk",
+            include_identity=True,
+            walk_entry_identity_claimed=True,
+        ),
+        "identity walk allowed when walk + stat allowed and cell claims walk_entry_identity",
+    )
+    try:
+        _validate_filesystem_policy_table(
+            sample_policy
+            + [
+                {
+                    "filesystem": "overlayfs",
+                    "operation": "stat",
+                    "disposition": "allowed",
+                }
+            ]
+        )
+    except AssertionError:
+        witnesses += 1
+    else:
+        raise AssertionError("conflicting duplicate filesystem_policy key survived")
+
+    # Depth-pruned identity refusal: max_depth=1 on an identity-refused mount still refuses whole walk.
+    pruned_id_case = copy.deepcopy(
+        indexed["walk-identity-traversed-mount-refuses-whole-walk"]
+    )
+    pruned_id_case["max_depth"] = 1
+    check_case(pruned_id_case)
+
+    # Walk rooted directly inside a walk-refused mount refuses before enumerating.
+    rooted_mnt_case = copy.deepcopy(
+        indexed["fs-type-walk-traversed-mount-refuses-whole-walk"]
+    )
+    rooted_mnt_case["name"] = "a/mnt"
+    check_case(rooted_mnt_case)
 
     # Deep-start boundary control: 513-component admitted start name + 1 child = 514 components.
     deep_parts = ["a"] * 513

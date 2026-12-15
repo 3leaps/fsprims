@@ -17,9 +17,10 @@ fsprims implementation:
   selection: an unclaimed profile or unsupported capability is refused after
   shape and lexical validation and before resolution or mutation):
   `as_vendored` cases meet their vendored expectation, `refused` cases (a path
-  operation that requests a capability the claim refuses) meet the claim's
-  refusal expectation without mutation, and every vector meets its own
-  expectation;
+  operation that requests a capability the claim refuses: `no_xdev`, or a
+  walk with `include_identity`) meet the claim's refusal expectation without
+  mutation, and every vector meets its own expectation. The reference model
+  never offers walk entry identity, whatever a case's runtime says;
 - per tree: `trees` lists the profiles a tree enforces when it differs from
   `profiles`, and the operations it does not offer yet; an entry's per-tree
   grade (keyed by the tree name) replaces `grade` for that tree. Under that
@@ -56,6 +57,12 @@ PATH_OPS = {"open_read", "create_exclusive", "read_dir", "walk"}
 # Operations this release does not offer; their cases are graded not_claimed.
 UNCLAIMED_OPS = {"write_atomic_exclusive"}
 HELD_OR_ROOT_OPS = {"open_root", "stat", "same_object"}
+# Capabilities the claim refuses with unsupported_capability. No tree reports
+# walk entry identity, so an include_identity walk is refused before acting.
+CLAIMED_CAPABILITIES = {
+    "no_xdev": "unsupported_capability",
+    "walk_entry_identity": "unsupported_capability",
+}
 # Trees whose enforced profiles or offered operations differ from the claim,
 # with the claim they make. Every tree enforces both profiles and offers walk.
 TREES: dict[str, dict] = {}
@@ -109,6 +116,15 @@ def validate_vectors_schema() -> None:
         fail(f"vectors.json does not validate against cases.schema.json: {json.dumps(report)[:600]}")
 
 
+def refuses_capability(case: dict) -> bool:
+    """Whether `case` requests a capability the claim refuses."""
+    if case["operation"] not in PATH_OPS:
+        return False
+    if (case.get("request") or {}).get("no_xdev"):
+        return True
+    return case["operation"] == "walk" and case.get("include_identity") is True
+
+
 def check_expectation_complete(case: dict) -> None:
     cid, exp = case["id"], case["expected"]
     if exp.get("outcome") == "refused":
@@ -143,8 +159,8 @@ def main() -> int:
     supported = {p for p, status in profiles.items() if status == "supported"}
     if profiles != {"containment/v0": "supported", "no-links/v0": "supported"}:
         fail("profiles must claim containment/v0 and no-links/v0 supported")
-    if claims.get("capabilities") != {"no_xdev": "unsupported_capability"}:
-        fail("capabilities must declare no_xdev unsupported_capability")
+    if claims.get("capabilities") != CLAIMED_CAPABILITIES:
+        fail(f"capabilities must be exactly {CLAIMED_CAPABILITIES}")
     if claims.get("operations") != {op: "not_claimed" for op in sorted(UNCLAIMED_OPS)}:
         fail(f"operations must declare exactly {sorted(UNCLAIMED_OPS)} not_claimed")
     if claims.get("trees") != TREES:
@@ -168,6 +184,9 @@ def main() -> int:
             return contract_walk(components, tree, profile, capabilities, max_hops)
 
         def reference(case, state):
+            if case.get("include_identity"):
+                case = copy.deepcopy(case)
+                case.setdefault("runtime", {})["walk_entry_identity_supported"] = False
             interp_globals["walk"] = gated_walk
             try:
                 return resolve(case, state)
@@ -215,8 +234,8 @@ def main() -> int:
         if grade == "as_vendored":
             check_case(copy.deepcopy(case), reference)
         elif grade == "refused":
-            if op not in PATH_OPS or not (case.get("request") or {}).get("no_xdev"):
-                fail(f"{cid}: refused needs a path operation that requests no_xdev")
+            if not refuses_capability(case):
+                fail(f"{cid}: refused needs a path operation that requests no_xdev, or a walk with include_identity")
             if case["expected"] == refusal:
                 fail(f"{cid}: the vendored expectation is already the refusal; grade it as_vendored")
             regraded = copy.deepcopy(case)
@@ -284,7 +303,7 @@ def main() -> int:
     per_tree = "".join(f"{n} regraded in {name}, " for name, n in tree_counts.items())
     print(
         "[ok] claims-check: "
-        f"{counts['as_vendored']} as_vendored, {counts['refused']} refused (no_xdev), "
+        f"{counts['as_vendored']} as_vendored, {counts['refused']} refused (unsupported capability), "
         f"{counts['not_claimed']} not_claimed, {per_tree}"
         f"{len(vector_cases)} fsprims vectors ({refusal_vectors} refusals)"
     )

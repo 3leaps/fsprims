@@ -184,16 +184,16 @@ mode and filesystem policies require explicitly qualified extensions.
 
 ## F4 — Operations, bounds and result semantics
 
-| Operation          | Required semantics                                                                                                                               |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `open_root`        | Trusted acquisition under F2; return a held directory reference.                                                                                 |
-| `open_read`        | Resolve under the requested profile; open a regular file, enforce `max_bytes` on bytes actually read, and refuse overflow with `bound_exceeded`. |
-| `create_exclusive` | Resolve an existing parent under the profile; create a regular file only if the final entry is absent. No automatic parent creation.             |
+| Operation                | Required semantics                                                                                                                                                  |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open_root`              | Trusted acquisition under F2; return a held directory reference.                                                                                                    |
+| `open_read`              | Resolve under the requested profile; open a regular file, enforce `max_bytes` on bytes actually read, and refuse overflow with `bound_exceeded`.                    |
+| `create_exclusive`       | Resolve an existing parent under the profile; create a regular file only if the final entry is absent. No automatic parent creation.                                |
 | `write_atomic_exclusive` | Resolve an existing parent under the profile; write one bounded in-memory buffer to a same-parent temporary object and publish under the final name only if absent. |
-| `read_dir`         | Resolve one directory; observe its immediate entries, bounded by `max_entries`; no recursion.                                                    |
-| `walk`             | Resolve one start directory under the requested profile, then descend handle-relative and no-follow, bounded by `max_entries` and `max_depth`.   |
-| `stat`             | Inspect a currently held handle, with its lifetime generation; never re-lookup a name.                                                           |
-| `same_object`      | Compare raw object identities of currently held handles under F6.                                                                                |
+| `read_dir`               | Resolve one directory; observe its immediate entries, bounded by `max_entries`; no recursion.                                                                       |
+| `walk`                   | Resolve one start directory under the requested profile, then descend handle-relative and no-follow, bounded by `max_entries` and `max_depth`.                      |
+| `stat`                   | Inspect a currently held handle, with its lifetime generation; never re-lookup a name.                                                                              |
+| `same_object`            | Compare raw object identities of currently held handles under F6.                                                                                                   |
 
 The JSON request/result vocabulary describes operation metadata and outcomes.
 It is not an RPC transport or a file-content encoding. Adapters deliver read
@@ -345,13 +345,37 @@ reserved or aliasing spellings without normalizing them or promoting them into
 valid resolution inputs), `kind` (using the `read_dir` vocabulary), `depth`, and
 `descent`. Under `containment/v0`, because the start `name` may traverse a
 relative symlink, the leading components of `observed_path` can differ from the
-caller's request `name`. Entries omit object identity: a walk is observational
-and never establishes held-handle continuity under F6; callers needing
+caller's request `name`; every leading start-prefix component MUST still be a
+verified raw stored entry name rather than an unverified caller request
+spelling (see the start-prefix verification refusal rule below). By default
+(`include_identity` omitted or `false`),
+entries omit object identity and return exactly `(observed_path, kind, depth,
+descent)`. When a caller opts in with `include_identity: true`, every returned
+entry MUST carry `identity` using the same `object_identity` representation as
+`stat` (no new format). That identity belongs to the observed entry itself,
+without following links: a symlink entry carries the link's own identity, never
+its target's. The value MUST be what `stat` would report for that observed
+object — a directory-enumeration inode number does not qualify because at a
+mount point it names the underlying directory rather than the mounted root.
+Opt-in entry identity is an explicit capability (`walk_entry_identity: true` on
+the `walk` capability cell): where the request cannot be met on every entry —
+including when the start directory, any traversed directory, or any reported
+entry (including a depth-pruned mount point) lies on a filesystem type where
+identity is refused (F5) — the entire walk MUST be refused with
+`unsupported_capability` before acting, with no partial entries and
+`observed_path` omitted; no entry is ever returned with `identity` missing.
+Entry identity is an observation at listing time: the only supported use is
+comparing it with the identity of the handle actually opened later. A mismatch
+establishes that the opened object differs from the observed entry; interpret
+it as replacement only when both observations select the entry itself
+(no-follow, as in `walk-identity-opt-in-nested` where a symlink reports its own
+identity while a `containment/v0` read opens its target) and share a comparable
+identity namespace. A match is never proof of continuity; callers needing
 continuity hold an opened handle and compare held handles via `stat` /
-`same_object`. Special objects (FIFO, socket, device) are reported as
-`kind: "other"` with `descent: "not_applicable"` and MUST NEVER be opened. `.`
-and `..` bookkeeping entries and the start directory itself are excluded from
-`entries`.
+`same_object` under F6. Special objects
+(FIFO, socket, device) are reported as `kind: "other"` with
+`descent: "not_applicable"` and MUST NEVER be opened. `.` and `..` bookkeeping
+entries and the start directory itself are excluded from `entries`.
 
 `max_entries` counts every returned entry across the entire walk, including
 depth-pruned directories, symlinks, reparse points, and special objects. An
@@ -378,10 +402,33 @@ Implementations MUST omit `observed_path` on `bound_exceeded`,
 representable in-root observation (never copying link targets, host paths,
 unverified request names, or lossy substitutes for unrepresentable names). In
 particular:
+
 - When `capabilities.no_xdev: true` is requested, crossing a mount boundary
   (including a same-device bind mount) during descent yields `policy_denied` /
   `cross_device`; an adapter that cannot enforce `no_xdev` refuses before acting
   with `unsupported_capability`.
+- When resolving the start `name` traverses an ancestor directory where the
+  caller's permissions or platform/filesystem capabilities cannot verify a
+  start-prefix component's stored spelling without falling back to the
+  unverified request name — either because the caller has search permission
+  (sufficient for `read_dir` under F1/F3) but lacks permission to list that
+  ancestor and the platform provides no handle-based stored-name query under
+  those permissions, or because the platform provides neither a handle-based
+  stored-name query nor a usable object identity to correlate a listable
+  ancestor's directory entries against the held child — an implementation MAY
+  refuse the walk before enumeration with `unsupported_capability`, no partial
+  entries, and `observed_path` omitted (for example, on non-Apple Unix below a
+  search-only ancestor for non-ASCII names, ASCII names with letters in a
+  case-insensitive directory, or ASCII names without letters that contain `~`,
+  a possible FAT short name). Implementations MUST NOT substitute unverified
+  request spellings into `observed_path`. Where an implementation enforces this
+  refusal boundary, it MUST state the boundary in its capability claim (prose
+  disclosure in the conformance claim is sufficient; no new schema field is
+  required) and cover it with native graded controls on each graded platform
+  cell where the refusal path is reachable (refusal of an unverifiable start
+  spelling alongside success for a verifiable control and a listable ancestor),
+  or explicitly state in the claim where a fallback refusal path is unexercised
+  on graded cells.
 - An entry observed as a directory that turns out to be a symlink, special
   object, or non-directory when opened for required descent refuses the whole
   walk (`policy_denied` / `link_refused`, `policy_denied` / `special_file`, or
@@ -444,6 +491,78 @@ sequence (`statx` / `STATX_MNT_ID`). Device or volume equality alone is
 insufficient. An unqualified cell returns `unsupported_capability`; a verified
 crossing yields `policy_denied` / `cross_device`. Mount-ID availability alone
 does not upgrade a manual resolver's adversary qualification.
+
+### Filesystem-type qualification and refusal placement
+
+Filesystem-type rules govern where each guarantee is graded and when an
+unsupported filesystem type must be refused:
+
+1. **Per-guarantee placement, traversed mounts included.** Each requested
+   guarantee is graded on the filesystem where it is exercised, including any
+   mounted filesystem traversed during resolution or descent. A root open MAY
+   refuse immediately when the root's filesystem cannot support the baseline
+   guarantees (or when an expected-identity root open targets a filesystem
+   where identity is refused). Otherwise, an operation whose required guarantee
+   is unsupported on the target filesystem is refused before acting and before
+   any mutation.
+2. **Refusal shape and no host paths.** A filesystem-type refusal returns
+   `unsupported_capability` before acting. Native error diagnostics MUST name
+   the detected filesystem type (when a type value was read, name that detected
+   or raw value; when the query failed, name `unknown`; never invent a type)
+   and MUST NOT contain host paths (F7). `policy_denied` / `cross_device` MUST
+   NOT be used for filesystem-type refusals; it remains reserved strictly for a
+   requested `capabilities.no_xdev`.
+3. **Whole-operation identity refusal.** Where identity is refused on a
+   filesystem type, the entire identity-dependent operation (`stat`,
+   `same_object`, expected-identity `open_root`, or an identity-bearing `walk`)
+   is refused with `unsupported_capability`. No identity fields and no fallback
+   or synthesized identity values are ever returned.
+4. **`walk` across filesystem types.** When `walk` encounters a directory on a
+   filesystem type where `walk` is refused (`read_dir` allowed does not imply
+   `walk` allowed), the entire walk is refused with `unsupported_capability`,
+   no partial entries, and `observed_path` omitted. The filesystem type MUST be
+   checked before that directory is enumerated; a walk rooted on such a type
+   refuses before acting.
+5. **Type read from the held handle; locality is separate.** Implementations
+   MUST query filesystem type and locality from the held handle (for example
+   `fstatfs` on Unix or the volume handle device query on Windows), or from
+   kernel state keyed by an identifier read from the held handle (for example
+   the Linux mount ID from `statx` matched against the caller's procfs
+   mountinfo `fstype` field, with the mountinfo file's own `fstatfs` verified
+   to be procfs). Mount paths and mount sources from mountinfo MUST NOT be
+   used, and a caller-supplied path string or volume label/name alone never
+   qualifies. Locality is a separate property from the reported type name: a
+   remote or network volume (for example a mount lacking `MNT_LOCAL` on macOS
+   or a volume reporting `FILE_REMOTE_DEVICE` or a network device type on
+   Windows) is remote regardless of the filesystem name it reports.
+6. **Explicit allow set.** The set of allowed filesystem types for each
+   guarantee is explicit. Any unrecognised filesystem type, or any failed
+   filesystem-type or locality query, MUST fail closed with
+   `unsupported_capability`.
+7. **Stacked filesystems.** Where an implementation cannot verify the
+   underlying layers of a stacked filesystem type, it MUST declare that limit
+   explicitly in its claim (for example via `stated_limit` in its published
+   table) and MUST NOT infer layer types from host paths.
+8. **Implementation-published table, not a contract table.** This contract
+   specifies the rule above and does not fix a single estate-wide filesystem
+   table. Each implementation publishes its own filesystem-type table keyed by
+   `(filesystem, operation)` declaring: the filesystem type, the operation, the
+   disposition (`allowed` or `refused`), and the evidence basis (`graded_cell`
+   with cell evidence references, `ungraded_allowed`, or `refused_by_policy`),
+   together with any stacked-filesystem limits. Duplicate or conflicting rows
+   for the same `(filesystem, operation)` key in one table are invalid.
+   Implementations MAY carry this table in `capability-report.schema.json`
+   under the optional `filesystem_policy` field. Callers and verifiers combine
+   rows with the requested guarantee as follows: the `stat` row supplies the
+   machine-readable per-filesystem identity policy; an allowed base operation
+   (including `ungraded_allowed`) never advertises a stronger guarantee by
+   itself. Expected-identity `open_root` requires an allowed `stat` row on the
+   root filesystem in addition to `open_root`. An allowed `walk` row covers
+   plain enumeration only; an identity-bearing `walk` (`include_identity: true`)
+   additionally requires `walk_entry_identity: true` on the matching `walk`
+   capability cell and an allowed `stat` row on every relevant filesystem
+   (start directory, traversed directories, and any reported entry including a
+   depth-pruned mount).
 
 ## F6 — Held-handle identity and lifetimes
 

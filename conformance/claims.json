@@ -2,16 +2,17 @@
   "claims": "fsprims filesystem-access/v0 claim suite",
   "contract": "filesystem-access/v0",
   "pin": {
-    "crucible_commit": "74a23d73ff5502be9cac7dc446bf32cffd14d59a",
-    "crucible_tag": "v0.2.19",
-    "schema_tree": "ef2a94939c47ef29a021a8735c4872ce4574b1ae"
+    "crucible_commit": "3b4afd76c0720f8fadcdf1d71fa57f89fb14900d",
+    "crucible_tag": "v0.2.23",
+    "schema_tree": "1ec0d9ab1a6da4f3b893a41a29f92b9d014f598e"
   },
   "profiles": {
     "containment/v0": "supported",
     "no-links/v0": "supported"
   },
   "capabilities": {
-    "no_xdev": "unsupported_capability"
+    "no_xdev": "unsupported_capability",
+    "walk_entry_identity": "unsupported_capability"
   },
   "operations": {
     "write_atomic_exclusive": "not_claimed"
@@ -457,6 +458,50 @@
     {
       "id": "atomic-publish-final-case-collision-existing-file-refused",
       "grade": "not_claimed"
+    },
+    {
+      "id": "fs-type-root-unrecognized-refuses-open-read",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "fs-type-identity-refused-stat",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "fs-type-create-refused-preserves-tree",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "fs-type-walk-traversed-mount-refuses-whole-walk",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "fs-type-plain-walk-across-identity-refused-mount",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "fs-type-expected-identity-open-root-refused",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "fs-type-create-in-refused-mount-preserves-tree",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "walk-identity-opt-in-nested",
+      "grade": "refused"
+    },
+    {
+      "id": "walk-identity-cross-mount-reports-mounted-root",
+      "grade": "refused"
+    },
+    {
+      "id": "walk-identity-unsupported-refuses-whole-walk",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "walk-identity-traversed-mount-refuses-whole-walk",
+      "grade": "as_vendored"
     }
   ]
 }

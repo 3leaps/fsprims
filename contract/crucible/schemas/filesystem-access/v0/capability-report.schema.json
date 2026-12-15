@@ -24,9 +24,97 @@
       "items": {
         "$ref": "#/$defs/cell"
       }
+    },
+    "filesystem_policy": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 512,
+      "items": {
+        "$ref": "#/$defs/filesystem_policy_entry"
+      }
     }
   },
   "$defs": {
+    "filesystem_policy_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filesystem", "operation", "disposition", "evidence"],
+      "properties": {
+        "filesystem": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "operation": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/operation"
+        },
+        "disposition": {
+          "enum": ["allowed", "refused"]
+        },
+        "evidence": {
+          "enum": ["graded_cell", "ungraded_allowed", "refused_by_policy"]
+        },
+        "evidence_refs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/evidence_ref"
+          }
+        },
+        "stated_limit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "evidence": {
+                "const": "refused_by_policy"
+              }
+            },
+            "not": {
+              "required": ["evidence_refs"]
+            }
+          },
+          "else": {
+            "properties": {
+              "evidence": {
+                "enum": ["graded_cell", "ungraded_allowed"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "evidence": {
+                "const": "graded_cell"
+              }
+            }
+          },
+          "then": {
+            "required": ["evidence_refs"]
+          },
+          "else": {
+            "not": {
+              "required": ["evidence_refs"]
+            }
+          }
+        }
+      ]
+    },
     "cell": {
       "type": "object",
       "additionalProperties": false,
@@ -98,6 +186,9 @@
           }
         },
         "no_xdev": {
+          "type": "boolean"
+        },
+        "walk_entry_identity": {
           "type": "boolean"
         },
         "publish_mechanism": {
@@ -337,6 +428,11 @@
               "enforcement": {
                 "const": "manual_stepwise"
               }
+            }
+          },
+          "else": {
+            "not": {
+              "required": ["walk_entry_identity"]
             }
           }
         },
