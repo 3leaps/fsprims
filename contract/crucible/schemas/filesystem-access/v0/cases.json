@@ -3323,6 +3323,546 @@
         ]
       },
       "note": "On a case-insensitive parent, publishing a/EXIST.TXT when a/exist.txt exists yields already_exists and preserves the existing file."
+    },
+    {
+      "id": "fs-type-root-unrecognized-refuses-open-read",
+      "operation": "open_read",
+      "profile": "no-links/v0",
+      "name": "a/file.txt",
+      "max_bytes": 1024,
+      "runtime": {
+        "root_fs_refused_ops": [
+          "open_read"
+        ]
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/file.txt",
+          "kind": "regular_file",
+          "byte_length": 4
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "An unrecognised or refused root filesystem refuses open_read with unsupported_capability before acting."
+    },
+    {
+      "id": "fs-type-identity-refused-stat",
+      "operation": "stat",
+      "profile": "no-links/v0",
+      "name": "held-handle",
+      "access_request": {
+        "contract": "filesystem-access/v0",
+        "capabilities": {},
+        "operation": "stat",
+        "handle": "handle:file",
+        "lifetime_generation": 1
+      },
+      "runtime": {
+        "root_fs_refused_ops": [
+          "stat"
+        ],
+        "live_handles": [
+          {
+            "handle": "handle:file",
+            "generation": 1,
+            "object": {
+              "kind": "unix",
+              "device": "42",
+              "inode": "99"
+            }
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "file.txt",
+          "kind": "regular_file",
+          "byte_length": 4
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "Where identity is refused on the filesystem type, stat refuses the whole operation with unsupported_capability and returns no identity."
+    },
+    {
+      "id": "fs-type-create-refused-preserves-tree",
+      "operation": "create_exclusive",
+      "profile": "no-links/v0",
+      "name": "dir/new.txt",
+      "runtime": {
+        "root_fs_refused_ops": [
+          "create_exclusive"
+        ]
+      },
+      "recipe": [
+        {
+          "path": "dir",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability",
+        "preserves_nodes": [
+          "dir"
+        ]
+      },
+      "note": "When create_exclusive is refused on the filesystem type, refusal occurs before any mutation."
+    },
+    {
+      "id": "fs-type-walk-traversed-mount-refuses-whole-walk",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 32,
+      "max_depth": 4,
+      "runtime": {
+        "mount_fs_refused_ops": [
+          {
+            "path": "a/mnt",
+            "refused_ops": [
+              "walk"
+            ]
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/ok.txt",
+          "kind": "regular_file",
+          "byte_length": 2
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary"
+        },
+        {
+          "path": "a/mnt/secret.txt",
+          "kind": "regular_file",
+          "byte_length": 5
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "Walking into a mounted directory whose filesystem type refuses walk refuses the entire walk with unsupported_capability, no partial entries, and observed_path omitted (not cross_device)."
+    },
+    {
+      "id": "fs-type-plain-walk-across-identity-refused-mount",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 32,
+      "max_depth": 4,
+      "runtime": {
+        "mount_fs_refused_ops": [
+          {
+            "path": "a/mnt",
+            "refused_ops": [
+              "stat"
+            ]
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/ok.txt",
+          "kind": "regular_file",
+          "byte_length": 2
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary"
+        },
+        {
+          "path": "a/mnt/item.txt",
+          "kind": "regular_file",
+          "byte_length": 3
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "mnt"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended"
+          },
+          {
+            "observed_path": [
+              "a",
+              "mnt",
+              "item.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 2,
+            "descent": "not_applicable"
+          },
+          {
+            "observed_path": [
+              "a",
+              "ok.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 1,
+            "descent": "not_applicable"
+          }
+        ]
+      },
+      "note": "A plain walk without include_identity crossing into a mount where only stat is refused succeeds and returns its entries."
+    },
+    {
+      "id": "fs-type-expected-identity-open-root-refused",
+      "operation": "open_root",
+      "profile": "no-links/v0",
+      "name": "expected-identity-root",
+      "access_request": {
+        "contract": "filesystem-access/v0",
+        "capabilities": {},
+        "operation": "open_root",
+        "root_ref": "root:fixture",
+        "expected_identity": {
+          "kind": "unix",
+          "device": "42",
+          "inode": "1"
+        }
+      },
+      "runtime": {
+        "root_fs_refused_ops": [
+          "stat"
+        ],
+        "root_bindings": [
+          {
+            "ref": "root:fixture",
+            "path": "",
+            "identity": {
+              "kind": "unix",
+              "device": "42",
+              "inode": "1"
+            }
+          }
+        ]
+      },
+      "recipe": [],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "An expected-identity open_root on a filesystem where identity is refused returns unsupported_capability before acting."
+    },
+    {
+      "id": "fs-type-create-in-refused-mount-preserves-tree",
+      "operation": "create_exclusive",
+      "profile": "no-links/v0",
+      "name": "a/mnt/new.txt",
+      "runtime": {
+        "mount_fs_refused_ops": [
+          {
+            "path": "a/mnt",
+            "refused_ops": [
+              "create_exclusive"
+            ]
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability",
+        "preserves_nodes": [
+          "a",
+          "a/mnt"
+        ]
+      },
+      "note": "Creating inside a traversed mount whose filesystem refuses create_exclusive refuses with unsupported_capability before mutation."
+    },
+    {
+      "id": "walk-identity-opt-in-nested",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "include_identity": true,
+      "runtime": {
+        "walk_entry_identity_supported": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "100"
+          }
+        },
+        {
+          "path": "a/sub/file.txt",
+          "kind": "regular_file",
+          "byte_length": 4,
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "101"
+          }
+        },
+        {
+          "path": "a/link",
+          "kind": "symlink",
+          "target": "sub/file.txt",
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "102"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "link"
+            ],
+            "kind": "symlink",
+            "depth": 1,
+            "descent": "not_applicable",
+            "identity": {
+              "kind": "unix",
+              "device": "10",
+              "inode": "102"
+            }
+          },
+          {
+            "observed_path": [
+              "a",
+              "sub"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended",
+            "identity": {
+              "kind": "unix",
+              "device": "10",
+              "inode": "100"
+            }
+          },
+          {
+            "observed_path": [
+              "a",
+              "sub",
+              "file.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 2,
+            "descent": "not_applicable",
+            "identity": {
+              "kind": "unix",
+              "device": "10",
+              "inode": "101"
+            }
+          }
+        ]
+      },
+      "note": "Opt-in walk with include_identity=true returns observational stat identity on every entry, carrying the symlink's own identity rather than its target's."
+    },
+    {
+      "id": "walk-identity-cross-mount-reports-mounted-root",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "include_identity": true,
+      "runtime": {
+        "walk_entry_identity_supported": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "20",
+            "inode": "2"
+          }
+        },
+        {
+          "path": "a/mnt/item.txt",
+          "kind": "regular_file",
+          "byte_length": 3,
+          "identity": {
+            "kind": "unix",
+            "device": "20",
+            "inode": "201"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "mnt"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended",
+            "identity": {
+              "kind": "unix",
+              "device": "20",
+              "inode": "2"
+            }
+          },
+          {
+            "observed_path": [
+              "a",
+              "mnt",
+              "item.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 2,
+            "descent": "not_applicable",
+            "identity": {
+              "kind": "unix",
+              "device": "20",
+              "inode": "201"
+            }
+          }
+        ]
+      },
+      "note": "An opt-in identity walk crossing a mount boundary where identity is allowed on both sides reports the mounted root's stat identity (device 20), not the underlying mount-point directory."
+    },
+    {
+      "id": "walk-identity-unsupported-refuses-whole-walk",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "include_identity": true,
+      "runtime": {
+        "walk_entry_identity_supported": false
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/file.txt",
+          "kind": "regular_file",
+          "byte_length": 4
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "When walk_entry_identity is unsupported, include_identity=true refuses the entire walk with unsupported_capability before acting."
+    },
+    {
+      "id": "walk-identity-traversed-mount-refuses-whole-walk",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "include_identity": true,
+      "runtime": {
+        "walk_entry_identity_supported": true,
+        "mount_fs_refused_ops": [
+          {
+            "path": "a/mnt",
+            "refused_ops": [
+              "stat"
+            ]
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/ok.txt",
+          "kind": "regular_file",
+          "byte_length": 2,
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "200"
+          }
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "11",
+            "inode": "1"
+          }
+        },
+        {
+          "path": "a/mnt/item.txt",
+          "kind": "regular_file",
+          "byte_length": 3
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "An opt-in identity walk crossing into a mount whose filesystem refuses identity refuses the entire walk with unsupported_capability, no partial entries, and observed_path omitted."
     }
   ]
 }

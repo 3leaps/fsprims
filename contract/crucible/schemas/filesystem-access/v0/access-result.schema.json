@@ -248,6 +248,20 @@
         "entries": {
           "type": "array",
           "maxItems": 131072,
+          "anyOf": [
+            {
+              "items": {
+                "required": ["identity"]
+              }
+            },
+            {
+              "items": {
+                "not": {
+                  "required": ["identity"]
+                }
+              }
+            }
+          ],
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -266,6 +280,9 @@
               },
               "descent": {
                 "enum": ["descended", "not_descended_depth_limit", "not_applicable"]
+              },
+              "identity": {
+                "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
               }
             },
             "allOf": [

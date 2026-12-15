@@ -58,6 +58,7 @@
         },
         "max_entries": { "type": "integer", "minimum": 0, "maximum": 131072 },
         "max_depth": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "include_identity": { "type": "boolean" },
         "max_symlink_hops": { "type": "integer", "minimum": 1, "maximum": 40 }
       },
       "allOf": [
@@ -86,6 +87,9 @@
               "max_entries": { "maximum": 131072 }
             },
             "not": { "required": ["max_bytes"] }
+          },
+          "else": {
+            "not": { "required": ["include_identity"] }
           }
         },
         {
