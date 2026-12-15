@@ -6,6 +6,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const util = require("node:util");
 
 const {
   FsprimsError,
@@ -1139,6 +1140,12 @@ const WALK_ENTRY_FIELDS = ["depth", "descent", "kind", "observedPath"];
  */
 function fieldProblems(obj, want) {
   const problems = [];
+  // The guard catches an API that starts carrying fields (walk entry
+  // identity above all), not a library built to disguise them: results must
+  // be plain objects with exactly the API's own fields.
+  if (util.types.isProxy(obj)) return ["a Proxy"];
+  const proto = Object.getPrototypeOf(obj);
+  if (proto !== Object.prototype && proto !== null) problems.push("a non-plain prototype");
   const own = Reflect.ownKeys(obj);
   const symbols = own.filter((k) => typeof k === "symbol");
   if (symbols.length > 0) {
@@ -1489,40 +1496,57 @@ for (const kind of ["symlink", "directory"]) {
 
 // Returns fsprims's walk with an identity hidden from Object.keys: on the
 // depth-pruned directory entry (non-enumerable, inherited from the prototype,
-// or under a symbol key), or on the walk result itself (non-enumerable or
-// inherited). Each must still fail the fields check.
+// under a symbol key, behind a Proxy, under an inherited symbol, or emitted only
+// by an inherited toJSON), or on the walk result itself. Each must still fail
+// the fields check.
 {
   const lstatId = (rootDir, observedPath) => {
     const st = hostStat(path.join(rootDir, ...observedPath), false);
     return { kind: "unix", device: String(st.dev), inode: String(st.ino) };
   };
+  // Each returns the object to hand back in place of obj.
   const hide = {
     nonenumerable: (obj, id) =>
       Object.defineProperty(obj, "identity", { value: id, enumerable: false }),
     inherited: (obj, id) => Object.setPrototypeOf(obj, { identity: id }),
     symbol: (obj, id) => {
       obj[Symbol("identity")] = id;
+      return obj;
     },
+    proxy: (obj, id) =>
+      new Proxy(obj, {
+        get: (t, k, r) => (k === "identity" ? id : Reflect.get(t, k, r)),
+        has: (t, k) => k !== "identity" && Reflect.has(t, k),
+      }),
+    inherited_symbol: (obj, id) => Object.setPrototypeOf(obj, { [Symbol("identity")]: id }),
+    inherited_tojson: (obj, id) =>
+      Object.setPrototypeOf(obj, {
+        toJSON() {
+          return { ...this, identity: id };
+        },
+      }),
   };
-  for (const how of ["nonenumerable", "inherited", "symbol"]) {
+  const ALL = ["nonenumerable", "inherited", "symbol", "proxy", "inherited_symbol", "inherited_tojson"];
+  for (const how of ALL) {
     BROKEN[`walk_${how}_identity_on_pruned_directory`] = {
       ...FSPRIMS,
       walk(root, rootDir, profile, name, opts) {
         const res = FSPRIMS.walk(root, rootDir, profile, name, opts);
         const pruned = res.entries.filter((e) => e.descent === "not_descended_depth_limit");
         assert.ok(pruned.length > 0, `walk_${how}_identity_on_pruned_directory: no pruned entry`);
-        for (const e of pruned) hide[how](e, lstatId(rootDir, e.observedPath));
+        res.entries = res.entries.map((e) =>
+          pruned.includes(e) ? hide[how](e, lstatId(rootDir, e.observedPath)) : e,
+        );
         return res;
       },
     };
   }
-  for (const how of ["nonenumerable", "inherited"]) {
+  for (const how of ALL) {
     BROKEN[`walk_${how}_identity_on_result`] = {
       ...FSPRIMS,
       walk(root, rootDir, profile, name, opts) {
         const res = FSPRIMS.walk(root, rootDir, profile, name, opts);
-        hide[how](res, lstatId(rootDir, res.resolvedPath));
-        return res;
+        return hide[how](res, lstatId(rootDir, res.resolvedPath));
       },
     };
   }
@@ -1557,11 +1581,12 @@ const NEGATIVE_CONTROLS = [
   ["follow_links_walk", "as_vendored/walk-observes-link-loop", "entries"],
   ["walk_leaks_identity_on_symlink", "as_vendored/walk-observes-link-loop", "fields"],
   ["walk_leaks_identity_on_directory", "as_vendored/walk-observes-link-loop", "fields"],
-  ["walk_nonenumerable_identity_on_pruned_directory", "as_vendored/walk-depth-limit-pruned", "fields"],
-  ["walk_inherited_identity_on_pruned_directory", "as_vendored/walk-depth-limit-pruned", "fields"],
-  ["walk_symbol_identity_on_pruned_directory", "as_vendored/walk-depth-limit-pruned", "fields"],
-  ["walk_nonenumerable_identity_on_result", "as_vendored/walk-depth-limit-pruned", "fields"],
-  ["walk_inherited_identity_on_result", "as_vendored/walk-depth-limit-pruned", "fields"],
+  ...["nonenumerable", "inherited", "symbol", "proxy", "inherited_symbol", "inherited_tojson"].flatMap(
+    (how) => [
+      [`walk_${how}_identity_on_pruned_directory`, "as_vendored/walk-depth-limit-pruned", "fields"],
+      [`walk_${how}_identity_on_result`, "as_vendored/walk-depth-limit-pruned", "fields"],
+    ],
+  ),
   ["prefix_only", "as_vendored/containment-escape-reentry", "outcome"],
   ["check_then_open", "as_vendored/nolinks-intermediate-link", "outcome"],
   ["child_root_delegate", "as_vendored/containment-sibling-link", "outcome"],

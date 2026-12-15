@@ -4,6 +4,7 @@ package root_test
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -2411,6 +2412,18 @@ func TestSupportedProfilesMatchClaim(t *testing.T) {
 			f := typ.Field(i)
 			if strings.Contains(strings.ToLower(f.Name), "identity") || strings.Contains(f.Tag.Get("json"), "identity") {
 				t.Fatalf("%s.%s advertises walk entry identity the claim refuses", typ.Name(), f.Name)
+			}
+		}
+		// Neither the value nor its pointer may serialize itself or expose an
+		// identity method: what the grader projects is all there is.
+		for _, rt := range []reflect.Type{typ, reflect.PointerTo(typ)} {
+			if rt.Implements(reflect.TypeOf((*json.Marshaler)(nil)).Elem()) || rt.Implements(reflect.TypeOf((*encoding.TextMarshaler)(nil)).Elem()) {
+				t.Fatalf("%s serializes itself; the walk grader cannot see what it would emit", rt)
+			}
+			for i := 0; i < rt.NumMethod(); i++ {
+				if strings.Contains(strings.ToLower(rt.Method(i).Name), "identity") {
+					t.Fatalf("%s.%s advertises walk entry identity the claim refuses", rt, rt.Method(i).Name)
+				}
 			}
 		}
 	}
