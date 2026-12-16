@@ -7,6 +7,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-16
+
+No library change: the Rust crates, the TypeScript binding and the Go module
+behave as in `0.2.0`, against the same pinned contract (crucible `v0.2.23`).
+
+### Changed
+
+- `make version-check` also checks the version in
+  `bindings/typescript/fsprims/package-lock.json`.
+- The `v0.2.0` release notes record the runner images of the two arm64 cells.
+
 ## [0.2.0] - 2026-12-15
 
 Profile status `bootstrapping`: Rust operating, TypeScript and Go shipped.
@@ -190,6 +201,7 @@ capability are refused with `unsupported_capability`. The pinned
   addon, named by `@3leaps/fsprims` as optional dependencies at pack time;
   Node.js 22 or later is required
 
-[Unreleased]: https://github.com/3leaps/fsprims/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/3leaps/fsprims/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/3leaps/fsprims/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/3leaps/fsprims/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/3leaps/fsprims/releases/tag/v0.1.0

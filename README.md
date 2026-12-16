@@ -43,7 +43,7 @@ operation families and are not built.
 
 ## Status
 
-**`v0.2.0`, Profile B, `bootstrapping`.** Rust is the operating tree;
+**`v0.2.1`, Profile B, `bootstrapping`.** Rust is the operating tree;
 TypeScript is shipped from it; Go is a shipped pure-Go twin.
 
 | Surface | Package | Status |
