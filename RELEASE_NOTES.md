@@ -6,6 +6,17 @@ The latest three releases, newest first. The complete history is in
 
 ---
 
+## v0.2.1
+
+A patch release with no library change: the Rust crates, the TypeScript
+binding and the Go module behave as in `v0.2.0`, against the same pinned
+contract (crucible `v0.2.23`). `make version-check` now also checks the npm
+lockfile.
+
+Details: [docs/releases/v0.2.1.md](docs/releases/v0.2.1.md).
+
+---
+
 ## v0.2.0
 
 `no-links/v0` and `walk` in every tree, Go moved to handle-relative resolution
