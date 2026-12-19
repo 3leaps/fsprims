@@ -31,6 +31,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - The `read_dir` `max_entries` ceiling is 131072 (was 65536).
 - TypeScript grades `open_regular`, `lookup` and `read_dir` metadata mode as
   `not_claimed`.
+- Go `Stat` and `LookupResult` serialize to JSON with the contract field
+  names (`kind`, `identity`, `mtime`, `byte_length`, and `parent_identity` for
+  a lookup), with `byte_length` present for a regular file only (`Stat`
+  previously serialized its Go field names).
 
 ## [0.2.1] - 2026-12-16
 

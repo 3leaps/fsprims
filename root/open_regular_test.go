@@ -3,6 +3,7 @@
 package root_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -183,6 +184,78 @@ func TestReadDirMaxEntriesBoundary(t *testing.T) {
 	}
 	if _, err := r.ReadDir(root.ProfileNoLinks, "big", root.MaxReadDirEntries+1); err == nil || err.Kind != root.ErrInvalidName {
 		t.Fatalf("max_entries above the ceiling: %v, want invalid_name", err)
+	}
+}
+
+// TestByteLengthSerializesForRegularFilesOnly: lookup, stat and metadata
+// read_dir results serialize byte_length for a regular file, zero included,
+// and for no other kind.
+func TestByteLengthSerializesForRegularFilesOnly(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "d", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(dir, "d", "empty"), "")
+	mustWrite(t, filepath.Join(dir, "d", "five"), "12345")
+	r := mustOpenRoot(t, dir)
+	field := func(what string, v interface{}) (json.RawMessage, bool) {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", what, err)
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("%s: %s: %v", what, raw, err)
+		}
+		b, ok := m["byte_length"]
+		return b, ok
+	}
+	want := map[string]string{"empty": "0", "five": "5", "sub": ""}
+	check := func(what, name string, v interface{}) {
+		t.Helper()
+		b, ok := field(what, v)
+		if w := want[name]; w == "" && ok {
+			t.Fatalf("%s %s: serialized byte_length %s for a non-regular entry", what, name, b)
+		} else if w != "" && (!ok || string(b) != w) {
+			t.Fatalf("%s %s: serialized byte_length %q (present %v), want %s", what, name, b, ok, w)
+		}
+	}
+	for name := range want {
+		res, err := r.Lookup(root.ProfileNoLinks, "d/"+name)
+		if err != nil {
+			t.Fatalf("Lookup %s: %v", name, err)
+		}
+		check("lookup", name, res)
+		if raw, _ := json.Marshal(res); !strings.Contains(string(raw), `"parent_identity"`) {
+			t.Fatalf("lookup %s: no parent_identity in %s", name, raw)
+		}
+	}
+	for _, name := range []string{"empty", "five"} {
+		held, st, err := r.OpenRegular(root.ProfileNoLinks, "d/"+name)
+		if err != nil {
+			t.Fatalf("OpenRegular %s: %v", name, err)
+		}
+		check("open_regular stat", name, st)
+		hst, serr := held.Stat()
+		_ = held.Close()
+		if serr != nil {
+			t.Fatalf("Stat %s: %v", name, serr)
+		}
+		check("stat", name, hst)
+	}
+	// The root is a directory: its stat carries no byte_length.
+	dst, serr := r.Stat()
+	if serr != nil {
+		t.Fatalf("root Stat: %v", serr)
+	}
+	check("stat", "sub", dst)
+	l, lerr := r.ReadDirListing(root.ProfileNoLinks, "d", root.ReadDirOptions{MaxEntries: 10, Metadata: true})
+	if lerr != nil {
+		t.Fatalf("ReadDirListing: %v", lerr)
+	}
+	for _, e := range l.Entries {
+		check("read_dir entry", e.Name, e)
 	}
 }
 

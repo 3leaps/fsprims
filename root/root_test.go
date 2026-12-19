@@ -2502,11 +2502,8 @@ func gradeHeldHandle(t *testing.T, g *grade, c corpusCase, work string) {
 		if err != nil {
 			actual = outcomeFromError(err)
 		} else {
-			actual = evalOutcome{Outcome: "accepted", Identity: objectIDMap(st.Identity), Kind: string(st.Kind), Mtime: mtimeOf(st.Mtime)}
-			if st.Kind == root.KindRegularFile {
-				n := st.ByteLength
-				actual.ByteLength = &n
-			}
+			actual = evalOutcome{Outcome: "accepted", Identity: objectIDMap(st.Identity), Kind: string(st.Kind), Mtime: mtimeOf(st.Mtime),
+				ByteLength: serializedByteLength(g, st)}
 			checkMtimeAt(g, "mtime", b.hostPath, st.Mtime)
 			if fi, lerr := os.Lstat(b.hostPath); lerr != nil {
 				g.fail("kind", "independent lstat: %v", lerr)
@@ -2675,7 +2672,7 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 			actual.DirectoryIdentity = objectIDMap(*l.DirectoryIdentity)
 		}
 		for _, e := range l.Entries {
-			entry := expectedEntry{Name: e.Name, Kind: string(e.Kind), ByteLength: e.ByteLength}
+			entry := expectedEntry{Name: e.Name, Kind: string(e.Kind), ByteLength: serializedByteLength(g, e)}
 			if e.Identity != nil {
 				entry.Identity = objectIDMap(*e.Identity)
 			}
@@ -2720,7 +2717,7 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 					}
 					checkIdentityAt(g, "identity", ep, *e.Identity)
 					checkMtimeAt(g, "mtime", ep, *e.Mtime)
-					checkByteLengthAt(g, ep, string(e.Kind), e.ByteLength)
+					checkByteLengthAt(g, ep, string(e.Kind), serializedByteLength(g, e))
 				}
 			}
 			if !reflect.DeepEqual(sortedEntries(got), sortedEntries(want)) {
@@ -2739,8 +2736,7 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 			break
 		}
 		pid, hasParent := hf.ParentIdentity()
-		n := st.ByteLength
-		actual = evalOutcome{Outcome: "accepted", Identity: objectIDMap(st.Identity), ByteLength: &n, Mtime: mtimeOf(st.Mtime)}
+		actual = evalOutcome{Outcome: "accepted", Identity: objectIDMap(st.Identity), ByteLength: serializedByteLength(g, st), Mtime: mtimeOf(st.Mtime)}
 		if hasParent {
 			actual.ParentIdentity = objectIDMap(pid)
 		}
@@ -2759,7 +2755,7 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 			}
 			checkIdentityAt(g, "parent_identity", filepath.Dir(p), pid)
 			checkMtimeAt(g, "mtime", p, st.Mtime)
-			checkByteLengthAt(g, p, string(root.KindRegularFile), &n)
+			checkByteLengthAt(g, p, string(root.KindRegularFile), actual.ByteLength)
 		}
 		_ = hf.Close()
 
@@ -2770,13 +2766,7 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 			break
 		}
 		actual = evalOutcome{Outcome: "accepted", Kind: string(res.Kind), Identity: objectIDMap(res.Identity),
-			Mtime: mtimeOf(res.Mtime), ParentIdentity: objectIDMap(res.ParentIdentity)}
-		if res.Kind == root.KindRegularFile {
-			n := res.ByteLength
-			actual.ByteLength = &n
-		} else if res.ByteLength != 0 {
-			g.fail("byte_length", "a %s lookup carries byte_length %d", res.Kind, res.ByteLength)
-		}
+			Mtime: mtimeOf(res.Mtime), ParentIdentity: objectIDMap(res.ParentIdentity), ByteLength: serializedByteLength(g, res)}
 		if p, ok := expectedHostPath(g, rootDir, exp); ok {
 			checkIdentityAt(g, "identity", p, res.Identity)
 			checkIdentityAt(g, "parent_identity", filepath.Dir(p), res.ParentIdentity)
@@ -2929,6 +2919,31 @@ func checkMtimeAt(g *grade, check, hostPath string, got root.Mtime) {
 
 // checkByteLengthAt checks that a regular file's reported length is the
 // length of hostPath, and that no other kind reports one.
+// serializedByteLength is the byte_length a result serializes, nil when the
+// field is absent. A byte_length that is not an unsigned integer is a failure.
+func serializedByteLength(g *grade, v interface{}) *uint64 {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		g.fail("byte_length", "serialize %T: %v", v, err)
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		g.fail("byte_length", "decode serialized %T: %v", v, err)
+		return nil
+	}
+	field, ok := fields["byte_length"]
+	if !ok {
+		return nil
+	}
+	var n uint64
+	if err := json.Unmarshal(field, &n); err != nil || string(field) == "null" {
+		g.fail("byte_length", "serialized byte_length %s is not an unsigned integer", field)
+		return nil
+	}
+	return &n
+}
+
 func checkByteLengthAt(g *grade, hostPath, kind string, got *uint64) {
 	if kind != string(root.KindRegularFile) {
 		if got != nil {

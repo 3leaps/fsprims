@@ -7,6 +7,7 @@
 package root
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -326,9 +327,33 @@ type Stat struct {
 	Kind     FileKind
 	Identity ObjectId
 	// ByteLength is the length of a regular file; it is zero for every other
-	// kind, which reports no length.
+	// kind, which reports no length. It serializes as byte_length for a
+	// regular file only (zero included).
 	ByteLength uint64
 	Mtime      Mtime
+}
+
+// statWire is the serialized shape of Stat and LookupResult: byte_length is
+// present for a regular file only.
+type statWire struct {
+	Kind           FileKind  `json:"kind"`
+	Identity       ObjectId  `json:"identity"`
+	ByteLength     *uint64   `json:"byte_length,omitempty"`
+	Mtime          Mtime     `json:"mtime"`
+	ParentIdentity *ObjectId `json:"parent_identity,omitempty"`
+}
+
+func regularLength(kind FileKind, n uint64) *uint64 {
+	if kind != KindRegularFile {
+		return nil
+	}
+	return &n
+}
+
+// MarshalJSON serializes kind, identity, mtime and, for a regular file only,
+// byte_length.
+func (s Stat) MarshalJSON() ([]byte, error) {
+	return json.Marshal(statWire{Kind: s.Kind, Identity: s.Identity, ByteLength: regularLength(s.Kind, s.ByteLength), Mtime: s.Mtime})
 }
 
 // statInfo is what an engine reads from a held handle.
@@ -361,11 +386,18 @@ type LookupResult struct {
 	// Identity is the observed entry's own identity.
 	Identity ObjectId `json:"identity"`
 	// ByteLength is the length of a regular file; zero for every other kind.
+	// It serializes as byte_length for a regular file only (zero included).
 	ByteLength uint64 `json:"byte_length"`
 	Mtime      Mtime  `json:"mtime"`
 	// ParentIdentity is the identity of the held parent directory handle the
 	// final component was observed from (the root's for a direct child).
 	ParentIdentity ObjectId `json:"parent_identity"`
+}
+
+// MarshalJSON serializes the result with byte_length for a regular file only.
+func (r LookupResult) MarshalJSON() ([]byte, error) {
+	pid := r.ParentIdentity
+	return json.Marshal(statWire{Kind: r.Kind, Identity: r.Identity, ByteLength: regularLength(r.Kind, r.ByteLength), Mtime: r.Mtime, ParentIdentity: &pid})
 }
 
 // RequestCapabilities specifies optional capability requirements.
