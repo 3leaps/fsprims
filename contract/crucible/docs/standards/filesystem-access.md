@@ -4,7 +4,7 @@ description: "Root-relative name admission, held-object access profiles and boun
 category: "standards"
 status: "draft"
 version: "0.0.0"
-lastUpdated: "2026-12-02"
+lastUpdated: "2026-12-18"
 maintainer: "core-standards"
 reviewers: ["architecture", "security", "development"]
 approvers: ["lead-maintainer"]
@@ -23,7 +23,9 @@ corpus for access relative to a held directory object. The
 standard. MUST, MUST NOT and MAY state requirements of the candidate contract.
 Adopters pin an exact revision; v0 can change before stabilization.
 
-The operations are root acquisition, bounded regular-file read, exclusive
+The operations are root acquisition, bounded regular-file read, opening a held
+regular-file handle without reading (with caller-owned read byte bounds),
+root-relative no-follow leaf observation, exclusive
 regular-file creation, bounded write-then-publish without replacement, bounded
 non-recursive directory listing, bounded no-follow recursive directory walking,
 and metadata or identity inspection of held objects. Replacement, deletion,
@@ -122,9 +124,15 @@ FIFO-at-root and FIFO-at-intermediate-component controls; a schema or simulated
 FIFO refusal is not that evidence.
 
 If the caller provides an expected pre-open object identity, compare it to the
-identity obtained from the opened handle, never to a second path lookup. A
-mismatch closes the handle and refuses admission (`io_error`). A cached numeric identity by
-itself cannot prove continuity across a period with no retained handle (F6).
+identity obtained from the opened handle, never to a second path lookup. If the
+opened handle's identity cannot be obtained because the identity mechanism or
+filesystem is unsupported, close the handle and refuse admission with
+`unsupported_capability` (preserving genuine native I/O faults as `io_error`),
+never admitting the handle and never reporting `identity_mismatch`. A
+mismatch between the obtained handle identity and the expected identity closes
+the handle and refuses admission (`policy_denied` / `identity_mismatch`). A
+cached numeric identity by itself cannot prove continuity across a period with
+no retained handle (F6).
 
 ## F3 — Resolution profiles
 
@@ -147,7 +155,9 @@ checks. Otherwise require F1's relative component grammar, allowing exact `.`
 and `..` for physical resolution. Empty targets/components, trailing `/`,
 backslash, colon and portable alias violations yield `invalid_name`.
 The same target interpretation applies to final links for reads and directory
-listing. `stat` operates on a held handle and never follows a newly supplied name.
+listing. `stat` operates on a held handle and never follows a newly supplied name;
+`lookup` resolves intermediate components under the requested profile and
+observes, without following, the final component of a newly supplied name.
 
 An upward-relative sibling link is valid: from `a/link -> ../b/file`, the walk
 visits `a`, then the root, then `b/file`. For `a/link -> sub/dir`, the name
@@ -174,7 +184,10 @@ per-component directory-only no-follow opens. Optional `no_xdev` is separate.
 
 On Windows every reparse point is refused (`policy_denied` / `reparse_refused`),
 including cloud and virtualization tags. v0 defines no reparse-tag allowlist.
-On Unix encountered links yield `policy_denied` / `link_refused`. Exclusive
+On Unix encountered links yield `policy_denied` / `link_refused`. This link and
+reparse refusal applies equally to the final component of `lookup` under
+`no-links/v0` so strict-profile callers never receive an accepted result on a
+link. Exclusive
 create's existing-final-entry rule takes precedence as specified in F4.
 
 Neither profile proves file-content provenance, confidentiality against another
@@ -184,16 +197,18 @@ mode and filesystem policies require explicitly qualified extensions.
 
 ## F4 — Operations, bounds and result semantics
 
-| Operation                | Required semantics                                                                                                                                                  |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `open_root`              | Trusted acquisition under F2; return a held directory reference.                                                                                                    |
-| `open_read`              | Resolve under the requested profile; open a regular file, enforce `max_bytes` on bytes actually read, and refuse overflow with `bound_exceeded`.                    |
-| `create_exclusive`       | Resolve an existing parent under the profile; create a regular file only if the final entry is absent. No automatic parent creation.                                |
-| `write_atomic_exclusive` | Resolve an existing parent under the profile; write one bounded in-memory buffer to a same-parent temporary object and publish under the final name only if absent. |
-| `read_dir`               | Resolve one directory; observe its immediate entries, bounded by `max_entries`; no recursion.                                                                       |
-| `walk`                   | Resolve one start directory under the requested profile, then descend handle-relative and no-follow, bounded by `max_entries` and `max_depth`.                      |
-| `stat`                   | Inspect a currently held handle, with its lifetime generation; never re-lookup a name.                                                                              |
-| `same_object`            | Compare raw object identities of currently held handles under F6.                                                                                                   |
+| Operation                | Required semantics                                                                                                                                                                                       |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open_root`              | Trusted acquisition under F2; return a held directory reference.                                                                                                                                         |
+| `open_read`              | Resolve under the requested profile; open a regular file, enforce `max_bytes` on bytes actually read, and refuse overflow with `bound_exceeded`.                                                         |
+| `open_regular`           | Resolve under the requested profile; open a regular file under the `open_read` leaf sequence and return a held handle with its metadata and open-time parent identity before any byte is read.           |
+| `lookup`                 | Resolve the parent of `name` under the requested profile from the held root; observe the final component without following it (refusing final links under `no-links/v0`); report metadata and parent ID. |
+| `create_exclusive`       | Resolve an existing parent under the profile; create a regular file only if the final entry is absent. No automatic parent creation.                                                                     |
+| `write_atomic_exclusive` | Resolve an existing parent under the profile; write one bounded in-memory buffer to a same-parent temporary object and publish under the final name only if absent.                                      |
+| `read_dir`               | Resolve one directory; observe its immediate entries, bounded by `max_entries`, with optional per-entry metadata and expected-directory identity check; no recursion.                                    |
+| `walk`                   | Resolve one start directory under the requested profile, then descend handle-relative and no-follow, bounded by `max_entries` and `max_depth`.                                                           |
+| `stat`                   | Inspect a currently held handle, with its lifetime generation; report kind, identity, `mtime`, and (for regular files) byte length; never re-lookup a name.                                              |
+| `same_object`            | Compare raw object identities of currently held handles under F6.                                                                                                                                        |
 
 The JSON request/result vocabulary describes operation metadata and outcomes.
 It is not an RPC transport or a file-content encoding. Adapters deliver read
@@ -212,6 +227,30 @@ handle-relative non-directory no-follow sequence plus reparse and device/type
 checks. A pre-read size stat alone cannot enforce `max_bytes` if the file grows;
 read at most the permitted bytes plus a bounded overflow observation. Refusal
 MUST NOT be returned as a successful truncated read.
+
+`open_regular` MUST resolve, refuse, and open a regular file exactly as
+`open_read` does up to and including clearing non-blocking mode: directories
+yield `wrong_type`; special objects yield `policy_denied` / `special_file` or
+`wrong_type` before any blocking operation; the Unix leaf sequence uses
+`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, verifies regular-file type via `fstat`,
+and clears non-blocking mode (closing the handle and refusing with `io_error` if
+clearing fails), while Windows uses the qualified handle-relative non-directory
+no-follow sequence with reparse and device/type checks. `open_regular` MUST NOT
+read file content and takes no byte bound in the request. The accepted result
+carries `handle`, `lifetime_generation`, and the opened handle's metadata
+(`identity`, `byte_length`, and `mtime` queried from that opened handle) plus
+`parent_identity`: the identity of the held directory handle relative to which
+the final regular-file component was opened (under `containment/v0`, the
+directory holding the resolved target rather than a directory holding an
+expanded link; for a direct child of the root, the held root handle's identity).
+`parent_identity` is an observation as of open (F6) and does not track later
+renames. Byte bounds on subsequent reads through the returned handle belong to
+the caller; adapters MUST NOT describe reads through an `open_regular` handle as
+bounded by this contract. Because acquiring both `parent_identity` and the leaf
+handle spans parent and leaf objects, `open_regular` capability cells qualify at
+`observation_point: "final_open"` under `stable_tree` and `manual_stepwise`
+only. `open_read` is
+unchanged.
 
 For `create_exclusive`, acquire the parent under the profile and perform the final
 open with `O_CREAT | O_EXCL | O_NOFOLLOW` or the platform equivalent
@@ -322,6 +361,57 @@ If invalid encoding and overflow coexist, the first observed fault may determine
 the error; native mixed-fault directories have no single portable error priority.
 Reference cases isolate these faults.
 
+With `metadata: true`, every returned `read_dir` entry carries `identity`,
+`mtime`, and (for `regular_file` entries only) `byte_length`, each observed
+without following links relative to the held directory handle. That identity
+belongs to the observed entry itself, without following links: a symlink entry
+carries the link's own identity, never its target's. The value MUST be what
+`stat` would report for that observed object — a directory-enumeration inode
+number does not qualify because at a mount point it names the underlying
+directory rather than the mounted root. Opt-in entry metadata is an
+explicit capability (`read_dir_entry_metadata: true` on the `read_dir`
+capability cell): where the request cannot be met on every entry — including
+when `read_dir_entry_metadata` is unclaimed or `false`, or when the listed
+directory or any reported entry (including a mount point) lies on a filesystem
+type where identity is refused (F5) — the entire listing MUST be refused with
+`unsupported_capability` before acting, with no partial entries; no entry is
+ever returned with `identity` or `mtime` missing. Entry metadata is an
+observation at listing time (F6). Plain `read_dir` (`metadata` omitted or
+`false`) enumerates entry names from the held parent directory without crossing
+into child mount points, whereas `metadata: true` queries each observed entry's
+metadata (`stat`) across any child mount point; consequently, when
+`capabilities.no_xdev: true` is requested on a `metadata: true` listing,
+encountering an entry whose metadata observation crosses a mount boundary
+(including a same-device bind mount) MUST refuse the entire listing with
+`policy_denied` / `cross_device` and no partial entries.
+
+A `read_dir` result when `metadata: true` or when `expected_directory_identity`
+is supplied carries `directory_identity`: the identity read from the directory
+handle held during enumeration, including when `entries` is empty. `read_dir`
+closes that directory handle before returning (returning no handle reference),
+so a cached `directory_identity` — like any unretained observation — cannot by
+itself rule out directory removal and inode or file-ID reuse after `read_dir`
+returns unless another live handle to that directory (such as `root_handle` when
+listing the root) spans the interval (F6). When the request
+carries `expected_directory_identity`, the adapter compares it against the
+identity of that held directory handle **before** enumeration, never via a
+second path lookup; if that handle's identity cannot be obtained because the
+identity mechanism or filesystem is unsupported, close the handle and refuse
+the listing with `unsupported_capability` and no entries (preserving genuine
+native I/O faults as `io_error`, and never admitting the listing or reporting
+`identity_mismatch`), whereas a mismatch between the obtained handle identity
+and `expected_directory_identity` closes the handle and refuses the listing
+with `policy_denied` / `identity_mismatch` and no entries, even when the
+directory is empty. The `max_entries` (`0..65536`) bound and `bound_exceeded` overflow rule
+are unchanged in metadata mode. On the same additional entry, the order of the
+`max_entries` entry-limit check and required per-entry encoding, metadata,
+filesystem-type, or `no_xdev` checks is unspecified: implementations preserve
+the first refusal observed and need not query metadata after detecting overflow.
+That allowance never relaxes pre-enumeration capability or
+`expected_directory_identity` checks, overrides a refusal already established on
+an earlier entry, or permits partial results; single-fault expectations remain
+exact.
+
 `walk` resolves its start `name` under the requested profile (`containment/v0`
 or `no-links/v0`) using the same F1/F3 rules as `read_dir`, producing a held
 start directory at depth `0`. Below the start directory, descent MUST NEVER
@@ -392,11 +482,22 @@ pruned directories or about snapshot consistency under concurrent mutation.
 
 Any failure during a required descent or enumeration refuses the entire walk
 with no success payload or partial entries, preserving the first observed F7
-category. A refused `walk` result MAY carry an optional top-level
+category. On the same additional in-scope entry, the order of the `max_entries`
+entry-limit check and required per-entry admission, identity, or descent checks
+is unspecified: implementations preserve the first refusal observed and need not
+perform further checks or descend after detecting overflow. Implementations MAY
+enumerate siblings in a directory before descending or interleave enumeration
+and descent; a refusal discoverable only during descent need not precede a bound
+check on another entry in the same directory. Neither rule relaxes
+pre-enumeration capability checks, overrides a refusal already established
+during enumeration, permits partial results, or allows reporting success without
+completing all required in-scope descents; single-fault expectations remain
+exact. A refused `walk` result MAY carry an optional top-level
 `observed_path` (using the same `observed-relative-path` component array, while
 keeping the shared `error` object closed) naming the first failing observed
 in-root entry or the verified directory whose enumeration failed, restricted to
-`invalid_name`, `wrong_type`, `policy_denied`, `io_error`, and `not_found`.
+`invalid_name`, `wrong_type`, `policy_denied`, `io_error`, and `not_found` and
+always tied to the reported category.
 Implementations MUST omit `observed_path` on `bound_exceeded`,
 `unsupported_capability`, non-`walk` refusals, and any fault without a verified,
 representable in-root observation (never copying link targets, host paths,
@@ -404,7 +505,9 @@ unverified request names, or lossy substitutes for unrepresentable names). In
 particular:
 
 - When `capabilities.no_xdev: true` is requested, crossing a mount boundary
-  (including a same-device bind mount) during descent yields `policy_denied` /
+  (including a same-device bind mount) during descent — or when querying
+  per-entry `identity` (`include_identity: true`) on a depth-pruned mount point
+  — yields `policy_denied` /
   `cross_device`; an adapter that cannot enforce `no_xdev` refuses before acting
   with `unsupported_capability`.
 - When resolving the start `name` traverses an ancestor directory where the
@@ -450,6 +553,46 @@ In capability reports (F5), `walk` is a separate operation from `read_dir`: a
 `read_dir` cell never implies `walk`. Manual stepwise walkers qualify `walk`
 under `stable_tree` only; `walk` MUST NOT claim `concurrent_rename_resistant` or
 `kernel_atomic`.
+
+`lookup` resolves every component except the last under F1/F3 from the held
+root exactly as `read_dir` resolves its directory (for a single-component
+`name`, the held root handle is the parent), then observes the final component
+relative to that held parent handle without following it (`fstatat(...,
+AT_SYMLINK_NOFOLLOW)` on Unix; on Windows, opening relative to the held parent
+handle with `FILE_OPEN_REPARSE_POINT` and no blocking data-access rights,
+querying metadata, identity, and reparse state, and closing). Implementations
+MUST NOT open the root or any component by a host pathname and MUST NOT join
+names into a path re-resolved from the root. A final `.` or `..` component MUST
+be refused with `invalid_name` under both profiles; the held root itself is
+inspected with `stat` on its handle. Under `no-links/v0`, a final symlink or
+Windows reparse point MUST be refused (`policy_denied` / `link_refused` or
+`reparse_refused`) so strict-profile callers never receive an accepted result on
+a link. Under `containment/v0`, the final component is observed without
+following (consuming no symlink hop budget on the final component): a symlink or
+reparse point is reported as `symlink` or `reparse_point` with its own identity
+and `mtime`, never its target's. When `capabilities.no_xdev: true` is requested,
+a final component whose observation crosses a mount boundary (including a
+same-device bind mount, requiring mount-identifier verification between the held
+parent handle and the observed entry where a no-follow stat call alone would
+cross into the mounted root) MUST be refused with `policy_denied` /
+`cross_device`. Special objects (FIFO, socket, device) at the
+final component are reported as `other` without opening for data I/O. The
+accepted result carries `kind`, `identity`, `mtime`, `byte_length` (for
+`regular_file` only), and `parent_identity` (the identity of the held parent
+directory handle actually used for the observation). `lookup` is qualified at
+`observation_point: "final_observation"` under `stable_tree` and
+`manual_stepwise` only: it detects changes between observations and does not
+resist a rename racing the lookup itself. Its reported identities are
+observations under F6. Callers comparing `open_regular` `(identity,
+parent_identity)` against a subsequent `lookup` of the same name while holding
+the `open_regular` handle MUST compare only like selections in compatible
+identity namespaces: under `containment/v0`, `open_regular` follows a final
+symlink to its regular-file target and reports the target's directory in
+`parent_identity`, whereas `lookup` observes the final symlink itself (`kind:
+"symlink"`) and reports the link's directory in `parent_identity` (with no
+resolved target name returned on `open_regular`). Consequently, a post-open
+name-to-handle parent and leaf recheck via `lookup` requires `no-links/v0` or a
+final component known not to be a link.
 
 ## F5 — Capability selection and claim boundaries
 
@@ -514,9 +657,11 @@ unsupported filesystem type must be refused:
    requested `capabilities.no_xdev`.
 3. **Whole-operation identity refusal.** Where identity is refused on a
    filesystem type, the entire identity-dependent operation (`stat`,
-   `same_object`, expected-identity `open_root`, or an identity-bearing `walk`)
-   is refused with `unsupported_capability`. No identity fields and no fallback
-   or synthesized identity values are ever returned.
+   `same_object`, `open_regular`, `lookup`, expected-identity `open_root`,
+   `read_dir` with `metadata: true` or `expected_directory_identity`, or `walk`
+   with `include_identity: true`) is refused with `unsupported_capability`. No
+   identity fields and no fallback or synthesized identity values are ever
+   returned.
 4. **`walk` across filesystem types.** When `walk` encounters a directory on a
    filesystem type where `walk` is refused (`read_dir` allowed does not imply
    `walk` allowed), the entire walk is refused with `unsupported_capability`,
@@ -557,7 +702,17 @@ unsupported filesystem type must be refused:
    machine-readable per-filesystem identity policy; an allowed base operation
    (including `ungraded_allowed`) never advertises a stronger guarantee by
    itself. Expected-identity `open_root` requires an allowed `stat` row on the
-   root filesystem in addition to `open_root`. An allowed `walk` row covers
+   root filesystem in addition to `open_root`. `open_regular` requires allowed
+   `open_regular` and `stat` rows on the leaf filesystem and an allowed `stat`
+   row on the parent directory's filesystem. `lookup` requires an allowed
+   `lookup` row on the observed entry's filesystem and allowed `stat` rows on
+   both the parent directory's filesystem and the observed entry's filesystem.
+   `read_dir` with `expected_directory_identity` requires an allowed `stat` row
+   on the listed directory's filesystem in addition to `read_dir`; `read_dir`
+   with `metadata: true` additionally requires `read_dir_entry_metadata: true`
+   on the matching `read_dir` capability cell and an allowed `stat` row on the
+   listed directory's filesystem and on every reported entry's filesystem
+   (including mount points). An allowed `walk` row covers
    plain enumeration only; an identity-bearing `walk` (`include_identity: true`)
    additionally requires `walk_entry_identity: true` on the matching `walk`
    capability cell and an allowed `stat` row on every relevant filesystem
@@ -569,8 +724,25 @@ unsupported filesystem type must be refused:
 Unix identity is the raw `(st_dev, st_ino)` pair. Windows identity is the raw
 `(volume_serial, file_id_128)` pair, without hashing or random fallbacks. Wire
 encodings preserve the full native width without floating-point rounding.
-`stat` inspects a held handle. `same_object` compares compatible raw identities
-from held handles; it does not compare path spellings or file contents.
+`stat` inspects a held handle and reports `kind`, `identity`, `mtime`, and (for
+`regular_file` handles) `byte_length`. `same_object` compares compatible raw identities
+from held handles; it does not compare path spellings or file contents. For
+entry-identity observations (`read_dir` with `metadata: true` and `walk` with
+`include_identity: true`), a platform directory-enumeration file-identifier
+query (such as a Windows 128-bit file-ID directory listing) qualifies equally
+for `read_dir` and `walk` only where native qualification proves exact equality
+with `stat` on the observed entry across regular files, directories, hard links,
+mount/reparse boundaries, and symlinks on every allowed filesystem.
+
+`mtime` is the native last-modification time with no rounding: Unix `st_mtim`
+seconds and nanoseconds, and Windows `LastWriteTime` converted exactly from
+100 ns ticks since `1601-01-01T00:00:00Z` to signed 64-bit seconds since
+`1970-01-01T00:00:00Z` (encoded as a canonical decimal string) and integer
+nanoseconds. `seconds` is floor-divided so `nanoseconds` is always
+`0..999999999`, including for timestamps before `1970-01-01T00:00:00Z`.
+Precision is whatever the underlying filesystem stores; a filesystem with
+coarser granularity reports its stored value unchanged. `mtime` is an
+observation, never evidence that file content is unchanged.
 
 At least one handle must remain open throughout an asserted object's continuity
 interval. After all handles close, an inode or file ID may be reused.
@@ -582,13 +754,42 @@ matching cached numeric IDs does not rehabilitate it. Identity namespaces must
 also match: IDs from different hosts, volumes or incompatible identity schemes
 cannot be equated by dropping fields.
 
+Identities from `lookup` and from a metadata listing are observations. The
+identity of a held handle, and `stat` of that handle, are held identities.
+Every source uses the same `object_identity` shape.
+
+If a handle with identity X is held for the whole interval of an observation
+that returns X, the observed name selected that held object at observation
+time. That holds only where identity is unique among live objects. It is not
+a claim that the name will still select that object later. A match is never
+proof of continuity.
+
+If the observation was taken before the handle was opened, or after it was
+closed, equality is `stable_tree` evidence only. Inode or file-id reuse in
+between is possible.
+
+Specifically across operations in this contract, `lookup` (`identity` and
+`parent_identity`), `open_regular` `parent_identity` (observed as of open
+without retaining the parent handle afterward), `read_dir` entry identities
+(`metadata: true`), and `walk` entry identities (`include_identity: true`) are
+observations; `open_root.identity`, `open_regular.identity`, and `stat` on a
+currently held handle are held identities while that handle remains open. Any
+equality between two observations (including `open_regular.parent_identity`
+versus `lookup.parent_identity`, or comparisons involving `read_dir` metadata
+or `walk` entry identities) is `stable_tree` evidence only. Likewise,
+`read_dir.directory_identity` is read from the directory handle held during
+enumeration, but because `read_dir` closes that handle before returning, using a
+prior `directory_identity` (or any prior `lookup` or `walk` observation) in a
+later comparison or `expected_directory_identity` check with no live handle to
+that directory spanning the interval provides `stable_tree` evidence only.
+
 ## F7 — Errors and validation layers
 
 The closed category vocabulary is `invalid_name`, `policy_denied`,
 `unsupported_capability`, `not_found`, `already_exists`, `wrong_type`,
 `bound_exceeded`, `io_error`, and `unknown_mutation_outcome`. `policy_denied`
 has a reason from `escape`, `link_refused`, `reparse_refused`, `special_file`,
-`cross_device`, `hop_limit`; other categories do not borrow policy reasons.
+`cross_device`, `hop_limit`, `identity_mismatch`; other categories do not borrow policy reasons.
 Adapters return each result in association with exactly one live request;
 this family does not define a detached response-correlation protocol. A result
 without that association must not be used to infer held-handle continuity.
@@ -600,7 +801,15 @@ name-admission or byte/entry-bound stage: stale references yield `io_error`, and
 an unsupported identity mechanism yields `unsupported_capability`.
 
 Perform shape validation, lexical/handle-reference validation, capability
-selection, resolution and operation checks in that order. Within an operation,
+selection, resolution and operation checks in that order. An expected object
+identity (`open_root.expected_identity` or `read_dir.expected_directory_identity`)
+is checked against the opened directory handle after capability selection and
+resolution and before any directory enumeration or entry-bound check; a mismatch
+closes the handle and refuses with `policy_denied` / `identity_mismatch` (while
+unsupported identity refuses earlier at capability selection with
+`unsupported_capability`, stale handle generations and unmapped root references
+stay `io_error`, and ordinary `same_object` inequality remains an accepted
+comparison result). Within an operation,
 refuse on the first visited violation; do not explore beyond an escape to find a
 later success. The existing final-entry rule for exclusive create is evaluated
 only after a valid parent is admitted, without inspecting the final entry's type
@@ -631,9 +840,58 @@ operation-matched `access_request` and forbid duplicate flat request/bound field
 For these cases, `name` and `profile` are descriptive fixture labels only;
 neither drives a path re-lookup. A root `root_ref` resolves through the case's
 explicit `runtime.root_bindings` table to a synthetic recipe location and its
-optional observed identity. An unmapped root reference yields `io_error`;
+optional observed identity (`runtime.root_bindings[].identity` is the sole
+authoritative observed-identity source for `open_root` fixtures; when
+`access_request.expected_identity` is supplied and the resolved binding carries
+no observed `identity`, the logical evaluator refuses with
+`unsupported_capability` rather than misclassifying an absent observation as
+`identity_mismatch`, while preserving earlier unmapped-root `io_error`,
+capability, `not_found`, link/special, and `wrong_type` checks). Likewise, when
+`read_dir` supplies `expected_directory_identity` and the resolved directory
+fixture carries no observed `identity`, the logical evaluator refuses with
+`unsupported_capability` before enumeration. Because real local directories on
+identity-capable filesystems always expose a native handle identity, fixtures
+that omit a bound or directory `identity` purely to exercise that
+missing-observation branch (`root-expected-identity-observation-unavailable`
+and `read-dir-expected-identity-observation-unavailable`) are
+logical-evaluator controls unless a native test runner explicitly injects an
+unavailable-identity fault seam. An unmapped root reference yields `io_error`;
 duplicate bindings are invalid test data. Capability requirements come only
-from the embedded request.
+from the embedded request. Held-handle cases (`stat`, `same_object`) bind
+opaque handle references through `runtime.live_handles`.
+
+Stepwise post-open observation cases (`lookup-parent-swap-hardlink-detected`,
+`lookup-parent-renamed-old-name-not-found`, and
+`lookup-parent-renamed-new-name-reports-parent`) are scoped to path-operation
+cases (`lookup` in this corpus) and always pair `runtime.pre_open` (`{name,
+profile}`) with `runtime.mutations` (`mutations` without `pre_open` is
+forbidden). They declare the initial pre-mutation tree in `recipe`, acquire a
+held `open_regular` handle via `runtime.pre_open`, and apply `runtime.mutations`
+in order while that handle remains open:
+
+- `rename` (`{op: "rename", from, to}`): moves an existing in-root node (and
+  any descendants) to an absent in-root destination whose parent directory
+  already exists (`to` MUST NOT already exist and MUST NOT equal or lie beneath
+  `from`);
+- `mkdir` (`{op: "mkdir", path, identity?, mtime?}`): creates an absent in-root
+  directory under an existing in-root parent directory (`mkdir.identity`
+  supplies the synthetic directory identity whenever the logical corpus case's
+  `expected` asserts `parent_identity` or `identity` on that created directory);
+- `hardlink` (`{op: "hardlink", target, path}`): creates an absent in-root
+  directory entry at `path` under an existing in-root parent directory linking
+  to an existing in-root `regular_file` at `target`.
+
+Sources and destination parents in `runtime.mutations` MUST NOT be
+`outside_root` sentinels. After applying `runtime.mutations`, the evaluator runs
+the case's operation against the mutated tree and checks
+`expected.matches_pre_open_identity` and
+`expected.matches_pre_open_parent_identity` against the `pre_open` handle's
+open-time `(identity, parent_identity)`. Native conformance runners materialize
+`recipe` in a private temporary workspace, call `open_regular` for `pre_open`,
+execute the OS `rename` / `mkdir` / hard-link steps while holding that handle
+open, run the case operation, and verify parent swaps and renames via
+`matches_pre_open_identity` and `matches_pre_open_parent_identity` against live
+OS object identities rather than synthetic recipe inode numbers.
 
 The Python controls exercise lexical admission, physical link resolution,
 exclusive-create non-mutation, bounded reads/listings, capability refusals and

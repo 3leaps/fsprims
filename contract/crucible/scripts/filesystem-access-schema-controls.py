@@ -89,6 +89,22 @@ def run_schema_controls():
             },
             {
                 **request_base,
+                "operation": "open_regular",
+                "root_handle": "handle:root",
+                "lifetime_generation": 1,
+                "profile": "no-links/v0",
+                "name": "dir/file",
+            },
+            {
+                **request_base,
+                "operation": "lookup",
+                "root_handle": "handle:root",
+                "lifetime_generation": 1,
+                "profile": "containment/v0",
+                "name": "dir/file",
+            },
+            {
+                **request_base,
                 "operation": "create_exclusive",
                 "root_handle": "handle:root",
                 "lifetime_generation": 1,
@@ -177,71 +193,95 @@ def run_schema_controls():
             )
         for index, key in (
             (1, "max_bytes"),
-            (3, "max_bytes"),
-            (3, "content_length"),
-            (4, "max_entries"),
-            (5, "max_entries"),
-            (5, "max_depth"),
-            (7, "right_generation"),
+            (5, "max_bytes"),
+            (5, "content_length"),
+            (6, "max_entries"),
+            (7, "max_entries"),
+            (7, "max_depth"),
+            (9, "right_generation"),
         ):
             value = dict(requests[index])
             del value[key]
             check("access-request", value, False, "missing " + key)
+        walk_req = next(r for r in requests if r["operation"] == "walk")
+        atomic_req = next(
+            r for r in requests if r["operation"] == "write_atomic_exclusive"
+        )
+        create_req = next(r for r in requests if r["operation"] == "create_exclusive")
+        open_reg_req = next(r for r in requests if r["operation"] == "open_regular")
+        lookup_req = next(r for r in requests if r["operation"] == "lookup")
         for bad_depth in (0, -1, 257, True):
             check(
                 "access-request",
-                {**requests[5], "max_depth": bad_depth},
+                {**walk_req, "max_depth": bad_depth},
                 False,
                 "walk invalid max_depth " + repr(bad_depth),
             )
         check(
             "access-request",
-            {**requests[5], "max_bytes": 10},
+            {**walk_req, "max_bytes": 10},
             False,
             "walk forbids max_bytes",
         )
         check(
             "access-request",
-            {**requests[5], "max_entries": 131072},
+            {**walk_req, "max_entries": 131072},
             True,
             "walk max_entries at 131072 ceiling",
         )
         check(
             "access-request",
-            {**requests[5], "max_entries": 131073},
+            {**walk_req, "max_entries": 131073},
             False,
             "walk max_entries above 131072 ceiling",
         )
         check(
             "access-request",
-            {**requests[3], "max_bytes": 67108864, "content_length": 67108864},
+            {**atomic_req, "max_bytes": 67108864, "content_length": 67108864},
             True,
             "write_atomic_exclusive 64 MiB exact fit",
         )
         check(
             "access-request",
-            {**requests[3], "max_bytes": 0, "content_length": 0},
+            {**atomic_req, "max_bytes": 0, "content_length": 0},
             True,
             "write_atomic_exclusive empty buffer",
         )
         check(
             "access-request",
-            {**requests[3], "max_bytes": 67108865, "content_length": 67108865},
+            {**atomic_req, "max_bytes": 67108865, "content_length": 67108865},
             False,
             "write_atomic_exclusive max_bytes above 64 MiB ceiling",
         )
         check(
             "access-request",
-            {**requests[2], "content_length": 10},
+            {**create_req, "content_length": 10},
             False,
             "create_exclusive forbids content_length",
         )
         check(
             "access-request",
-            {**requests[2], "durability": {"sync_data": True}},
+            {**create_req, "durability": {"sync_data": True}},
             False,
             "create_exclusive forbids durability",
         )
+        for req_item in (open_reg_req, lookup_req):
+            for forbidden_k, forbidden_v in (
+                ("max_bytes", 10),
+                ("max_entries", 10),
+                ("max_depth", 2),
+                ("metadata", True),
+                (
+                    "expected_directory_identity",
+                    {"kind": "unix", "device": "1", "inode": "2"},
+                ),
+            ):
+                check(
+                    "access-request",
+                    {**req_item, forbidden_k: forbidden_v},
+                    False,
+                    f"{req_item['operation']} forbids {forbidden_k}",
+                )
         # write_atomic_exclusive accepted & refused result schema controls
         atomic_ok = {
             "outcome": "accepted",
@@ -425,6 +465,8 @@ def run_schema_controls():
             )
 
         identity = {"kind": "unix", "device": "1", "inode": "23"}
+        parent_identity = {"kind": "unix", "device": "1", "inode": "2"}
+        sample_mtime = {"seconds": "1766050000", "nanoseconds": 123456789}
         handle = {"handle": "handle:result", "lifetime_generation": 1}
         results = [
             {
@@ -438,6 +480,24 @@ def run_schema_controls():
                 "operation": "open_read",
                 **handle,
                 "byte_length": 5,
+            },
+            {
+                "outcome": "accepted",
+                "operation": "open_regular",
+                **handle,
+                "identity": identity,
+                "byte_length": 5,
+                "mtime": sample_mtime,
+                "parent_identity": parent_identity,
+            },
+            {
+                "outcome": "accepted",
+                "operation": "lookup",
+                "kind": "regular_file",
+                "byte_length": 5,
+                "identity": identity,
+                "mtime": sample_mtime,
+                "parent_identity": parent_identity,
             },
             {
                 "outcome": "accepted",
@@ -469,7 +529,14 @@ def run_schema_controls():
                     },
                 ],
             },
-            {"outcome": "accepted", "operation": "stat", "identity": identity},
+            {
+                "outcome": "accepted",
+                "operation": "stat",
+                "kind": "regular_file",
+                "byte_length": 5,
+                "identity": identity,
+                "mtime": sample_mtime,
+            },
             {"outcome": "accepted", "operation": "same_object", "same_object": False},
         ]
         walk_pruned_result = {
@@ -492,7 +559,10 @@ def run_schema_controls():
                 "walk depth_pruned false with pruned entry",
             ),
             (
-                {**results[4], "depth_pruned": True},
+                {
+                    **next(r for r in results if r["operation"] == "walk"),
+                    "depth_pruned": True,
+                },
                 "walk depth_pruned true with no pruned entry",
             ),
             (
@@ -578,6 +648,41 @@ def run_schema_controls():
                 },
                 True,
                 "policy " + reason,
+            )
+        for allowed_op in ("open_root", "read_dir"):
+            check(
+                "access-result",
+                {
+                    "outcome": "refused",
+                    "operation": allowed_op,
+                    "error": {
+                        "category": "policy_denied",
+                        "reason": "identity_mismatch",
+                    },
+                },
+                True,
+                f"identity_mismatch allowed on {allowed_op}",
+            )
+        for disallowed_op in (
+            "open_read",
+            "open_regular",
+            "lookup",
+            "walk",
+            "create_exclusive",
+            "write_atomic_exclusive",
+        ):
+            check(
+                "access-result",
+                {
+                    "outcome": "refused",
+                    "operation": disallowed_op,
+                    "error": {
+                        "category": "policy_denied",
+                        "reason": "identity_mismatch",
+                    },
+                },
+                False,
+                f"identity_mismatch forbidden on {disallowed_op}",
             )
         for category in (
             "invalid_name",
@@ -693,6 +798,7 @@ def run_schema_controls():
                     False,
                     "impossible held-handle error",
                 )
+        stat_result = next(r for r in results if r["operation"] == "stat")
         windows_identity = {
             "kind": "windows",
             "volume_serial": "000000000000000A",
@@ -700,13 +806,13 @@ def run_schema_controls():
         }
         check(
             "access-result",
-            {**results[5], "identity": windows_identity},
+            {**stat_result, "identity": windows_identity},
             True,
             "full-width Windows identity",
         )
         check(
             "access-result",
-            {**results[5], "identity": {**windows_identity, "volume_serial": "A"}},
+            {**stat_result, "identity": {**windows_identity, "volume_serial": "A"}},
             False,
             "noncanonical Windows serial",
         )
@@ -717,7 +823,7 @@ def run_schema_controls():
         ):
             check(
                 "access-result",
-                {**results[5], "identity": bad_identity},
+                {**stat_result, "identity": bad_identity},
                 False,
                 "identity precision",
             )
@@ -776,6 +882,8 @@ def run_schema_controls():
         )
         for operation, point in (
             ("create_exclusive", "parent_admission"),
+            ("open_regular", "final_open"),
+            ("lookup", "final_observation"),
             ("read_dir", "directory_enumeration"),
             ("walk", "directory_enumeration"),
             ("stat", "held_handle_stat"),
@@ -1020,7 +1128,19 @@ def run_schema_controls():
         valid_policy_report = {
             "capabilities": ["contract: filesystem-access/v0"],
             "report_id": "report-fs-policy-1",
-            "cells": [base_cell],
+            "cells": [
+                base_cell,
+                {
+                    **base_cell,
+                    "operation": "open_regular",
+                    "observation_point": "final_open",
+                },
+                {
+                    **base_cell,
+                    "operation": "lookup",
+                    "observation_point": "final_observation",
+                },
+            ],
             "filesystem_policy": [
                 {
                     "filesystem": "ext4",
@@ -1041,6 +1161,27 @@ def run_schema_controls():
                     "operation": "open_read",
                     "disposition": "refused",
                     "evidence": "refused_by_policy",
+                },
+                {
+                    "filesystem": "ext4",
+                    "operation": "open_regular",
+                    "disposition": "allowed",
+                    "evidence": "graded_cell",
+                    "evidence_refs": ["evidence:linux-ext4-read"],
+                },
+                {
+                    "filesystem": "ext4",
+                    "operation": "lookup",
+                    "disposition": "allowed",
+                    "evidence": "graded_cell",
+                    "evidence_refs": ["evidence:linux-ext4-read"],
+                },
+                {
+                    "filesystem": "ext4",
+                    "operation": "stat",
+                    "disposition": "allowed",
+                    "evidence": "graded_cell",
+                    "evidence_refs": ["evidence:linux-ext4-read"],
                 },
             ],
         }
@@ -1191,6 +1332,415 @@ def run_schema_controls():
             {**corpus, "cases": [bad_case_false_with_id]},
             False,
             "cases walk include_identity=false forbids identity on expected entries",
+        )
+
+        # Extended schema controls: mtime, stat, lookup, open_regular, read_dir metadata & expected_directory_identity
+        check(
+            "access-request",
+            {
+                **read_dir_req,
+                "metadata": True,
+                "expected_directory_identity": parent_identity,
+            },
+            True,
+            "read_dir metadata and expected_directory_identity valid",
+        )
+        check(
+            "access-request",
+            {**walk_req, "metadata": True},
+            False,
+            "walk forbids read_dir metadata flag",
+        )
+        lookup_res = next(r for r in results if r["operation"] == "lookup")
+        check(
+            "access-result",
+            {
+                "outcome": "accepted",
+                "operation": "lookup",
+                "kind": "directory",
+                "identity": identity,
+                "mtime": sample_mtime,
+                "parent_identity": parent_identity,
+            },
+            True,
+            "lookup directory omits byte_length",
+        )
+        check(
+            "access-result",
+            {**lookup_res, "kind": "symlink"},
+            False,
+            "lookup symlink forbids byte_length",
+        )
+        lookup_missing_len = dict(lookup_res)
+        del lookup_missing_len["byte_length"]
+        check(
+            "access-result",
+            lookup_missing_len,
+            False,
+            "lookup regular_file requires byte_length",
+        )
+        check(
+            "access-result",
+            {
+                "outcome": "accepted",
+                "operation": "stat",
+                "kind": "directory",
+                "identity": identity,
+                "mtime": sample_mtime,
+            },
+            True,
+            "stat directory omits byte_length",
+        )
+        check(
+            "access-result",
+            {"outcome": "accepted", "operation": "stat", "identity": identity},
+            False,
+            "legacy identity-only stat rejected",
+        )
+        open_regular_res = next(r for r in results if r["operation"] == "open_regular")
+        for op_name, base_obj, required_fields in (
+            ("stat", stat_result, ("kind", "identity", "mtime", "byte_length")),
+            (
+                "lookup",
+                lookup_res,
+                ("kind", "identity", "mtime", "parent_identity", "byte_length"),
+            ),
+            (
+                "open_regular",
+                open_regular_res,
+                (
+                    "handle",
+                    "lifetime_generation",
+                    "identity",
+                    "byte_length",
+                    "mtime",
+                    "parent_identity",
+                ),
+            ),
+        ):
+            for omitted_field in required_fields:
+                partial_res = dict(base_obj)
+                del partial_res[omitted_field]
+                check(
+                    "access-result",
+                    partial_res,
+                    False,
+                    f"{op_name} accepted result rejects omitted {omitted_field}",
+                )
+        check(
+            "access-result",
+            {
+                "outcome": "accepted",
+                "operation": "lookup",
+                "kind": "reparse_point",
+                "identity": windows_identity,
+                "mtime": sample_mtime,
+                "parent_identity": windows_identity,
+            },
+            True,
+            "lookup reparse_point omits byte_length",
+        )
+        check(
+            "access-result",
+            {
+                "outcome": "refused",
+                "operation": "lookup",
+                "error": {"category": "policy_denied", "reason": "reparse_refused"},
+            },
+            True,
+            "lookup refused reparse_refused valid",
+        )
+        for valid_i64_sec, label in (
+            ("9223372036854775807", "mtime int64 max seconds"),
+            ("-9223372036854775808", "mtime int64 min seconds"),
+        ):
+            check(
+                "access-result",
+                {**stat_result, "mtime": {"seconds": valid_i64_sec, "nanoseconds": 0}},
+                True,
+                label,
+            )
+        for bad_mtime, label in (
+            ({"seconds": "-0", "nanoseconds": 0}, "mtime -0 seconds"),
+            ({"seconds": "01", "nanoseconds": 0}, "mtime leading zero seconds"),
+            ({"seconds": "+1", "nanoseconds": 0}, "mtime plus sign seconds"),
+            (
+                {"seconds": "9223372036854775808", "nanoseconds": 0},
+                "mtime int64 max+1 overflow seconds",
+            ),
+            (
+                {"seconds": "-9223372036854775809", "nanoseconds": 0},
+                "mtime int64 min-1 underflow seconds",
+            ),
+            ({"seconds": 100, "nanoseconds": 0}, "mtime numeric seconds"),
+            ({"seconds": "0", "nanoseconds": -1}, "mtime negative nanoseconds"),
+            ({"seconds": "0", "nanoseconds": 1000000000}, "mtime 1e9 nanoseconds"),
+        ):
+            check(
+                "access-result",
+                {**stat_result, "mtime": bad_mtime},
+                False,
+                label,
+            )
+        read_dir_meta_ok = {
+            "outcome": "accepted",
+            "operation": "read_dir",
+            "directory_identity": parent_identity,
+            "entries": [
+                {
+                    "name": "f.txt",
+                    "kind": "regular_file",
+                    "byte_length": 4,
+                    "identity": identity,
+                    "mtime": sample_mtime,
+                },
+                {
+                    "name": "sub",
+                    "kind": "directory",
+                    "identity": identity,
+                    "mtime": sample_mtime,
+                },
+            ],
+        }
+        check(
+            "access-result",
+            read_dir_meta_ok,
+            True,
+            "read_dir metadata result valid",
+        )
+        read_dir_meta_no_dir_id = dict(read_dir_meta_ok)
+        del read_dir_meta_no_dir_id["directory_identity"]
+        check(
+            "access-result",
+            read_dir_meta_no_dir_id,
+            False,
+            "read_dir non-empty metadata entries require directory_identity",
+        )
+        check(
+            "access-result",
+            {
+                "outcome": "accepted",
+                "operation": "read_dir",
+                "entries": [
+                    {"name": "f.txt", "kind": "regular_file", "byte_length": 4}
+                ],
+            },
+            False,
+            "plain read_dir forbids byte_length without identity and mtime",
+        )
+        bad_mixed_rd = copy.deepcopy(read_dir_meta_ok)
+        bad_mixed_rd["entries"].append({"name": "plain", "kind": "directory"})
+        check(
+            "access-result",
+            bad_mixed_rd,
+            False,
+            "read_dir forbids mixed metadata and plain entries",
+        )
+        bad_dir_len_rd = copy.deepcopy(read_dir_meta_ok)
+        bad_dir_len_rd["entries"][1]["byte_length"] = 0
+        check(
+            "access-result",
+            bad_dir_len_rd,
+            False,
+            "read_dir metadata directory entry forbids byte_length",
+        )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [
+                    {
+                        **cell,
+                        "operation": "open_regular",
+                        "observation_point": "final_open",
+                    }
+                ],
+            },
+            True,
+            "open_regular stable_tree final_open cell valid",
+        )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [
+                    {
+                        **cell,
+                        "operation": "lookup",
+                        "observation_point": "final_observation",
+                    }
+                ],
+            },
+            True,
+            "lookup stable_tree final_observation cell valid",
+        )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [
+                    {
+                        **cell,
+                        "operation": "lookup",
+                        "observation_point": "final_open",
+                    }
+                ],
+            },
+            False,
+            "lookup cell rejects final_open observation_point",
+        )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [
+                    {
+                        **cell,
+                        "operation": "read_dir",
+                        "observation_point": "directory_enumeration",
+                        "read_dir_entry_metadata": True,
+                    }
+                ],
+            },
+            True,
+            "read_dir cell allows read_dir_entry_metadata",
+        )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [
+                    {
+                        **cell,
+                        "backend": "linux-openat2",
+                        "enforcement": "kernel_atomic",
+                        "adversary_level": "stable_tree",
+                        "operation": "open_regular",
+                        "observation_point": "final_open",
+                    }
+                ],
+            },
+            False,
+            "open_regular rejects kernel_atomic enforcement",
+        )
+        check(
+            "capability-report",
+            {
+                **report,
+                "cells": [{**cell, "read_dir_entry_metadata": True}],
+            },
+            False,
+            "non-read_dir cell forbids read_dir_entry_metadata",
+        )
+
+        # cases.schema.json read_dir directory_identity and entry-shape parity controls
+        rd_expected_id_case = next(
+            c
+            for c in corpus["cases"]
+            if c["id"] == "read-dir-expected-identity-match-empty"
+        )
+        bad_rd_missing_dir_id = copy.deepcopy(rd_expected_id_case)
+        del bad_rd_missing_dir_id["expected"]["directory_identity"]
+        check(
+            "cases",
+            {**corpus, "cases": [bad_rd_missing_dir_id]},
+            False,
+            "cases read_dir expected_directory_identity requires expected.directory_identity",
+        )
+        plain_rd_case = next(
+            c
+            for c in corpus["cases"]
+            if c["operation"] == "read_dir"
+            and not c.get("metadata")
+            and "expected_directory_identity" not in c
+            and c["expected"]["outcome"] == "accepted"
+        )
+        bad_plain_rd_dir_id = copy.deepcopy(plain_rd_case)
+        bad_plain_rd_dir_id["expected"]["directory_identity"] = parent_identity
+        check(
+            "cases",
+            {**corpus, "cases": [bad_plain_rd_dir_id]},
+            False,
+            "cases plain read_dir forbids expected.directory_identity",
+        )
+        bad_rd_walk_entry = copy.deepcopy(plain_rd_case)
+        bad_rd_walk_entry["expected"]["entries"] = [
+            {
+                "observed_path": ["a", "b"],
+                "kind": "directory",
+                "depth": 1,
+                "descent": "descended",
+            }
+        ]
+        check(
+            "cases",
+            {**corpus, "cases": [bad_rd_walk_entry]},
+            False,
+            "cases read_dir rejects walk-shaped expected entries",
+        )
+        swap_case = next(
+            c
+            for c in corpus["cases"]
+            if c["id"] == "lookup-parent-swap-hardlink-detected"
+        )
+        bad_swap_no_pre_open = copy.deepcopy(swap_case)
+        del bad_swap_no_pre_open["runtime"]["pre_open"]
+        check(
+            "cases",
+            {**corpus, "cases": [bad_swap_no_pre_open]},
+            False,
+            "cases matches_pre_open_* requires runtime.pre_open",
+        )
+        bad_swap_refused = copy.deepcopy(swap_case)
+        bad_swap_refused["expected"] = {
+            "outcome": "refused",
+            "category": "not_found",
+            "matches_pre_open_identity": False,
+        }
+        check(
+            "cases",
+            {**corpus, "cases": [bad_swap_refused]},
+            False,
+            "cases refused outcome forbids matches_pre_open_*",
+        )
+        bad_live_handle_parent = copy.deepcopy(
+            next(c for c in corpus["cases"] if c["id"] == "stat-directory-handle")
+        )
+        bad_live_handle_parent["runtime"]["live_handles"][0]["parent_identity"] = (
+            parent_identity
+        )
+        check(
+            "cases",
+            {**corpus, "cases": [bad_live_handle_parent]},
+            False,
+            "cases live_handles rejects parent_identity",
+        )
+        bad_mutations_without_pre_open = copy.deepcopy(
+            next(
+                c
+                for c in corpus["cases"]
+                if c["id"] == "lookup-parent-renamed-old-name-not-found"
+            )
+        )
+        del bad_mutations_without_pre_open["runtime"]["pre_open"]
+        check(
+            "cases",
+            {**corpus, "cases": [bad_mutations_without_pre_open]},
+            False,
+            "cases runtime.mutations requires runtime.pre_open",
+        )
+        bad_held_with_pre_open = copy.deepcopy(
+            next(c for c in corpus["cases"] if c["id"] == "stat-directory-handle")
+        )
+        bad_held_with_pre_open["runtime"]["pre_open"] = {
+            "name": "dir",
+            "profile": "no-links/v0",
+        }
+        check(
+            "cases",
+            {**corpus, "cases": [bad_held_with_pre_open]},
+            False,
+            "cases held-handle operation forbids runtime.pre_open",
         )
     require(not failures, "schema controls failed:\n" + "\n".join(failures))
     print(f"[ok] filesystem-access schema controls: {count}")

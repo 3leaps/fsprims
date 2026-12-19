@@ -6,8 +6,8 @@ immutable identity, never by branch.
 | Field | Value |
 | --- | --- |
 | Repository | `3leaps/crucible` (public) |
-| Commit | `3b4afd76c0720f8fadcdf1d71fa57f89fb14900d` (tag `v0.2.23`) |
-| Family tree `schemas/filesystem-access/v0` | `1ec0d9ab1a6da4f3b893a41a29f92b9d014f598e` |
+| Commit | `704f335a38a844921659cf24badfa02cd656a36d` (tag `unreleased`) |
+| Family tree `schemas/filesystem-access/v0` | `eeebc4e9af719daa029a940f51a66dfb143b0d9b` |
 | Status | proposed / experimental (crucible ADR-0020) |
 
 ## Vendored set
@@ -17,18 +17,18 @@ crucible's own relative layout, so the reference interpreter runs unmodified:
 
 | Path | Git blob or tree |
 | --- | --- |
-| `schemas/filesystem-access/v0/` | tree `1ec0d9ab1a6da4f3b893a41a29f92b9d014f598e` |
-| `docs/standards/filesystem-access.md` | `2d1a3483fa368c18bb0ca4c9c98f664c2e72f494` |
-| `docs/decisions/ADR-0020-filesystem-access-contract.md` | `2fe02a22932cc4b6fdecfc609e48a49a91132aa3` |
-| `scripts/test-filesystem-access-controls.py` | `3dd65b93e7adec19fd64031a4a3fd16f11c54586` |
-| `scripts/filesystem-access-schema-controls.py` | `1ea5d8bbcce7478086936d3161122e3d6a8a9ed5` |
-| `scripts/filesystem-access-native-probes.py` | `43a1c88a953e520e71b185ae649d8b7e7f70b8f7` |
+| `schemas/filesystem-access/v0/` | tree `eeebc4e9af719daa029a940f51a66dfb143b0d9b` |
+| `docs/standards/filesystem-access.md` | `2a4461db02100056409d6c1ee44833e1e15e8cd8` |
+| `docs/decisions/ADR-0020-filesystem-access-contract.md` | `2591dbc6d8df815dd75ca420f5fec8172a734f1a` |
+| `scripts/test-filesystem-access-controls.py` | `ac999e1139753a2e0095eccba8fa569c010e0fb2` |
+| `scripts/filesystem-access-schema-controls.py` | `62cbf8ebc4dfb3a5900008be42a3d3ebecd8ba4b` |
+| `scripts/filesystem-access-native-probes.py` | `681445c78e31cea4dba66aa5279de8c24d576032` |
 
 Archive identity, produced by
-`git archive 3b4afd76c0720f8fadcdf1d71fa57f89fb14900d <the paths above, in table order> | shasum -a 256`:
+`git archive 704f335a38a844921659cf24badfa02cd656a36d <the paths above, in table order> | shasum -a 256`:
 
 ```text
-58dac4032637cc22d8185d385e0ace145b2acb9b5ce55c30c382a19000a557af
+7d798fee0af4a5f56eaac1c47d80dbc7dcadc060c06fa4128f26efc950168778
 ```
 
 `INVENTORY.sha256` lists the SHA-256 of every vendored file.

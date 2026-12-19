@@ -3,7 +3,7 @@ id: "ADR-0020"
 title: "Filesystem access through qualified held-root profiles"
 status: "proposed"
 date: "2026-11-13"
-last_updated: "2026-11-13"
+last_updated: "2026-12-18"
 deciders: ["@3leapsdave", "cxotech", "entarch", "secrev"]
 scope: "Crucible foundation / portable filesystem contracts"
 tags: ["filesystem", "handles", "containment", "contract"]
@@ -34,7 +34,10 @@ acquisition from operations starting at an admitted directory object.
 
 Specify non-blocking directory-only root and intermediate acquisition, physical
 link and parent resolution, exclusive creation without final-link following,
-bounded reads/listings, and identity comparison over held-handle lifetimes.
+bounded reads/listings, open-only regular-file handles (`open_regular`, where
+subsequent read byte bounds belong to the caller rather than the contract),
+root-relative no-follow leaf observations (`lookup`), and identity/metadata
+inspection over held-handle lifetimes.
 Qualify every runtime claim by platform, backend, operation, adversary and
 observation point. Optional mount-boundary enforcement is distinct from device
 identity. An unsupported requested guarantee is refused without fallback.
@@ -60,3 +63,13 @@ a backend label or a successful availability probe.
 The family may ship as proposed/experimental. Stabilization requires independently
 authored agreement on its corpus and qualified consumer cells with their negative
 and temporal controls. Unresolved disagreements must be closed before tagging.
+
+For pinned `filesystem-access/v0` adopters upgrading to the streaming and
+observation revision, three observable behaviors change together: (1) accepted
+`stat` results require `kind`, `mtime`, and (for `regular_file` handles)
+`byte_length`; (2) `open_root` `expected_identity` mismatches move from
+`io_error` to `policy_denied` / `identity_mismatch` (matching `read_dir`
+`expected_directory_identity`, while stale handle generations and unmapped root
+references remain `io_error`); and (3) `walk` with `include_identity: true` and
+`capabilities.no_xdev: true` refuses a depth-pruned mount point with
+`policy_denied` / `cross_device`.
