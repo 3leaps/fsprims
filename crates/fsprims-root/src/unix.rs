@@ -13,17 +13,17 @@ use std::rc::Rc;
 
 use fsprims_core::{
     admitted_components, validate_observed_entry_name, AdversaryLevel, BackendId, Capabilities,
-    CapabilityCell, DirEntry, EnforcementMode, Error, ErrorKind, FileKind, ObjectId,
-    ObservationPoint, Operation, PolicyReason, Profile, RequestCapabilities, Result, Stat,
-    WalkDescent, WalkEntry,
+    CapabilityCell, DirEntry, DirListing, EnforcementMode, EntryMetadata, Error, ErrorKind,
+    FileKind, Lookup, Mtime, ObjectId, ObservationPoint, Operation, PolicyReason, Profile,
+    RequestCapabilities, Result, Stat, WalkDescent, WalkEntry,
 };
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, CWD};
 use rustix::io::Errno;
 
 use crate::fstype::{FsType, Guarantee};
 use crate::{
-    next_generation, CreateOptions, HeldFile, ReadDirOptions, ReadOptions, RootOptions, Walk,
-    WalkOptions,
+    next_generation, CreateOptions, HeldFile, LookupOptions, OpenRegularOptions, ReadDirOptions,
+    ReadOptions, RootOptions, Walk, WalkOptions,
 };
 
 /// Darwin `O_EXEC`; combined with `O_DIRECTORY` this is `O_SEARCH` (traverses `0o111` dirs).
@@ -74,18 +74,11 @@ impl OsHeldFile {
         // live handle rather than reusing the type recorded at acquisition.
         detect_fstype(self.file.as_fd()).require(Guarantee::Identity)?;
         let st = fs::fstat(&self.file).map_err(map_errno)?;
-        let byte_length = if self.kind == FileKind::RegularFile {
-            Some(
-                u64::try_from(st.st_size)
-                    .map_err(|_| Error::new(ErrorKind::Io, "negative file size from fstat"))?,
-            )
-        } else {
-            None
-        };
         Ok(Stat {
             kind: self.kind,
             identity: stat_object_id(&st),
-            byte_length,
+            byte_length: regular_length(self.kind, &st)?,
+            mtime: stat_mtime(&st)?,
         })
     }
 }
@@ -147,8 +140,8 @@ impl OsRoot {
             // An expected-identity open is refused where identity is.
             fstype.require(Guarantee::Identity)?;
             if expected != &identity {
-                return Err(Error::new(
-                    ErrorKind::Io,
+                return Err(Error::policy_denied(
+                    PolicyReason::IdentityMismatch,
                     "opened root identity did not match expected_identity",
                 ));
             }
@@ -181,6 +174,7 @@ impl OsRoot {
             kind: FileKind::Directory,
             identity: stat_object_id(&st),
             byte_length: None,
+            mtime: stat_mtime(&st)?,
         })
     }
 
@@ -204,6 +198,8 @@ impl OsRoot {
             for &(operation, obs) in &[
                 (Operation::OpenRoot, ObservationPoint::RootOpen),
                 (Operation::OpenRead, ObservationPoint::FinalOpen),
+                (Operation::OpenRegular, ObservationPoint::FinalOpen),
+                (Operation::Lookup, ObservationPoint::FinalObservation),
                 (
                     Operation::CreateExclusive,
                     ObservationPoint::ParentAdmission,
@@ -218,9 +214,10 @@ impl OsRoot {
                 let allowed = self.fstype.allows(Guarantee::Resolve)
                     && match operation {
                         Operation::CreateExclusive => self.fstype.allows(Guarantee::Create),
-                        Operation::Stat | Operation::SameObject => {
-                            self.fstype.allows(Guarantee::Identity)
-                        }
+                        Operation::Stat
+                        | Operation::SameObject
+                        | Operation::OpenRegular
+                        | Operation::Lookup => self.fstype.allows(Guarantee::Identity),
                         Operation::Walk => self.fstype.allows(Guarantee::Walk),
                         _ => true,
                     };
@@ -240,6 +237,8 @@ impl OsRoot {
                     kernel_mechanism: kernel_mechanism(operation),
                     evidence_refs: vec!["evidence:ddr-0001-capprobe".to_owned()],
                     no_xdev: crate::NO_XDEV_QUALIFIED && self.mount_id.is_some(),
+                    read_dir_entry_metadata: operation == Operation::ReadDir
+                        && self.fstype.allows(Guarantee::Identity),
                 });
             }
         }
@@ -295,7 +294,71 @@ impl OsRoot {
         crate::validate_byte_bound(opts.max_bytes)?;
         let required_mnt_id =
             self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
+        let leaf = self.open_regular_leaf(
+            components,
+            profile,
+            required_mnt_id,
+            opts.max_symlink_hops,
+            false,
+        )?;
+        let mut file = File::from(leaf.fd);
+        let bytes = read_bounded(&mut file, opts.max_bytes)?;
+        let held = HeldFile::new(OsHeldFile {
+            file,
+            identity: leaf.identity,
+            kind: FileKind::RegularFile,
+            fstype: leaf.fstype,
+        });
+        Ok((bytes, held))
+    }
 
+    /// `open_regular`: the `open_read` leaf sequence with no read, plus the
+    /// identity of the held parent handle the leaf was opened from. Identity
+    /// must be allowed on both the leaf's and the parent's filesystem.
+    pub(crate) fn open_regular(
+        &self,
+        profile: Profile,
+        name: &str,
+        opts: &OpenRegularOptions,
+        enabled: &[Profile],
+    ) -> Result<(OsHeldFile, ObjectId)> {
+        let components = admitted_components(name, profile, false)?;
+        validate_hop_budget(opts.max_symlink_hops)?;
+        let required_mnt_id =
+            self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
+        let leaf = self.open_regular_leaf(
+            components,
+            profile,
+            required_mnt_id,
+            opts.max_symlink_hops,
+            true,
+        )?;
+        leaf.fstype.require(Guarantee::Identity)?;
+        let held = OsHeldFile {
+            file: File::from(leaf.fd),
+            identity: leaf.identity,
+            kind: FileKind::RegularFile,
+            fstype: leaf.fstype,
+        };
+        Ok((held, leaf.parent_identity))
+    }
+
+    /// Resolve `components` under `profile` and open the final regular file
+    /// with the `open_read` leaf sequence: `O_NOFOLLOW | O_NONBLOCK |
+    /// O_CLOEXEC`, `fstat` type check, then clear `O_NONBLOCK`. Nothing is read.
+    ///
+    /// With `parent_identity`, identity must be allowed on the filesystem of
+    /// the parent the leaf is opened from; that is checked before the leaf is
+    /// probed, except that a final symlink under `containment/v0` is followed
+    /// first (its target may lie in another directory).
+    fn open_regular_leaf(
+        &self,
+        components: Vec<&str>,
+        profile: Profile,
+        required_mnt_id: Option<u64>,
+        max_hops: u8,
+        parent_identity: bool,
+    ) -> Result<RegularLeaf> {
         self.fstype.require(Guarantee::Resolve)?;
         let root_dup = rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(map_errno)?;
         let mut stack: Vec<StackEntry> = vec![(root_dup, self.identity, self.fstype.clone())];
@@ -314,7 +377,7 @@ impl OsRoot {
                     profile,
                     required_mnt_id,
                     &mut hops,
-                    opts.max_symlink_hops,
+                    max_hops,
                 )?;
                 if pending.is_empty() {
                     return Err(Error::new(
@@ -325,7 +388,18 @@ impl OsRoot {
                 continue;
             }
 
-            let (current_fd, _, _) = stack.last().expect("root handle stays on stack");
+            let (current_fd, current_id, current_type) =
+                stack.last().expect("root handle stays on stack");
+            if parent_identity && !current_type.allows(Guarantee::Identity) {
+                // Refused before the leaf is opened, unless the leaf is a
+                // symlink that containment/v0 follows elsewhere.
+                let is_link = profile == Profile::Containment
+                    && fs::statat(current_fd, component.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                        .is_ok_and(|st| FileType::from_raw_mode(st.st_mode) == FileType::Symlink);
+                if !is_link {
+                    current_type.require(Guarantee::Identity)?;
+                }
+            }
             if let Some(want_mnt) = required_mnt_id {
                 check_child_mount_id(current_fd, &component, want_mnt)?;
             }
@@ -350,21 +424,22 @@ impl OsRoot {
                             let id = stat_object_id(&st);
                             let leaf_type = detect_fstype(fd.as_fd());
                             leaf_type.require(Guarantee::Resolve)?;
+                            if parent_identity {
+                                current_type.require(Guarantee::Identity)?;
+                                leaf_type.require(Guarantee::Identity)?;
+                            }
                             fs::fcntl_setfl(&fd, OFlags::RDONLY).map_err(|_| {
                                 Error::new(
                                     ErrorKind::Io,
                                     "failed to clear O_NONBLOCK on regular file",
                                 )
                             })?;
-                            let mut file = File::from(fd);
-                            let bytes = read_bounded(&mut file, opts.max_bytes)?;
-                            let held = HeldFile::new(OsHeldFile {
-                                file,
+                            return Ok(RegularLeaf {
+                                fd,
                                 identity: id,
-                                kind: FileKind::RegularFile,
                                 fstype: leaf_type,
+                                parent_identity: *current_id,
                             });
-                            return Ok((bytes, held));
                         }
                         FileType::Directory => {
                             return Err(Error::new(
@@ -400,7 +475,7 @@ impl OsRoot {
                         profile,
                         &mut pending,
                         &mut hops,
-                        opts.max_symlink_hops,
+                        max_hops,
                         false,
                     )?;
                 }
@@ -411,6 +486,72 @@ impl OsRoot {
             ErrorKind::WrongType,
             "resolved object is a directory, not a regular file",
         ))
+    }
+
+    /// `lookup`: resolve every component but the last like `read_dir`
+    /// resolves its directory, then observe the last relative to that held
+    /// parent with `fstatat(AT_SYMLINK_NOFOLLOW)`. Nothing is opened for data
+    /// I/O; a mount point is opened directory-only and no-follow only to read
+    /// its filesystem type.
+    pub(crate) fn lookup(
+        &self,
+        profile: Profile,
+        name: &str,
+        opts: &LookupOptions,
+        enabled: &[Profile],
+    ) -> Result<Lookup> {
+        let components = admitted_components(name, profile, false)?;
+        let (leaf, parent_parts) = components
+            .split_last()
+            .expect("admitted_components never returns an empty slice");
+        if *leaf == "." || *leaf == ".." {
+            return Err(Error::new(
+                ErrorKind::InvalidName,
+                "lookup refuses a final dot or dot-dot component",
+            ));
+        }
+        validate_hop_budget(opts.max_symlink_hops)?;
+        let required_mnt_id =
+            self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
+
+        self.fstype.require(Guarantee::Resolve)?;
+        let root_dup = rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(map_errno)?;
+        let mut stack: Vec<StackEntry> = vec![(root_dup, self.identity, self.fstype.clone())];
+        let mut pending: VecDeque<String> = parent_parts.iter().map(|s| (*s).to_owned()).collect();
+        let mut hops: u8 = 0;
+        while let Some(component) = pending.pop_front() {
+            step_directory(
+                &mut stack,
+                &mut pending,
+                &component,
+                profile,
+                required_mnt_id,
+                &mut hops,
+                opts.max_symlink_hops,
+            )?;
+        }
+
+        let (parent_fd, _, parent_type) = stack.last().expect("root handle stays on stack");
+        parent_type.require(Guarantee::Identity)?;
+        // The parent identity actually used: read from the held handle now.
+        let parent_st = fs::fstat(parent_fd).map_err(map_errno)?;
+        let parent_id = stat_object_id(&parent_st);
+        let (st, _) = observe_entry(
+            parent_fd,
+            &parent_id,
+            parent_type,
+            leaf,
+            required_mnt_id,
+            Some(profile),
+        )?;
+        let kind = file_kind(FileType::from_raw_mode(st.st_mode));
+        Ok(Lookup {
+            kind,
+            identity: stat_object_id(&st),
+            mtime: stat_mtime(&st)?,
+            byte_length: regular_length(kind, &st)?,
+            parent_identity: parent_id,
+        })
     }
 
     pub(crate) fn create_exclusive(
@@ -486,7 +627,7 @@ impl OsRoot {
         name: &str,
         opts: &ReadDirOptions,
         enabled: &[Profile],
-    ) -> Result<Vec<DirEntry>> {
+    ) -> Result<DirListing> {
         let components = admitted_components(name, profile, false)?;
         validate_hop_budget(opts.max_symlink_hops)?;
         crate::validate_entry_bound(opts.max_entries)?;
@@ -514,7 +655,10 @@ impl OsRoot {
             )?;
         }
 
-        let (target_dir, _, _) = stack.last().expect("root handle stays on stack");
+        let (target_dir, _, target_type) = stack.last().expect("root handle stays on stack");
+        if opts.wants_directory_identity() {
+            target_type.require(Guarantee::Identity)?;
+        }
         let stream_fd = fs::openat(
             target_dir,
             ".",
@@ -522,6 +666,22 @@ impl OsRoot {
             Mode::empty(),
         )
         .map_err(map_errno)?;
+        // The identity of the handle that is enumerated, read before
+        // enumeration and compared with the expectation there.
+        let directory_identity = if opts.wants_directory_identity() {
+            let id = stat_object_id(&fs::fstat(&stream_fd).map_err(map_errno)?);
+            if let Some(expected) = &opts.expected_directory_identity {
+                if *expected != id {
+                    return Err(Error::policy_denied(
+                        PolicyReason::IdentityMismatch,
+                        "listed directory identity did not match expected_directory_identity",
+                    ));
+                }
+            }
+            Some(id)
+        } else {
+            None
+        };
         let mut dir = Dir::new(stream_fd).map_err(map_errno)?;
 
         let mut entries = Vec::new();
@@ -538,34 +698,70 @@ impl OsRoot {
                 )
             })?;
             validate_observed_entry_name(entry_name)?;
-
-            let file_type = match entry.file_type() {
-                FileType::Unknown => {
-                    let st = fs::statat(target_dir, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)
-                        .map_err(map_errno)?;
-                    FileType::from_raw_mode(st.st_mode)
-                }
-                known => known,
-            };
-            let kind = match file_type {
-                FileType::Directory => FileKind::Directory,
-                FileType::RegularFile => FileKind::RegularFile,
-                FileType::Symlink => FileKind::Symlink,
-                _ => FileKind::Other,
-            };
-            entries.push(DirEntry {
-                name: entry_name.to_owned(),
-                kind,
-            });
-            if entries.len() > opts.max_entries {
+            if entries.len() >= opts.max_entries {
                 return Err(Error::new(
                     ErrorKind::BoundExceeded,
                     "directory entry count exceeds max_entries",
                 ));
             }
+
+            let (kind, metadata) = match &directory_identity {
+                Some(dir_id) if opts.metadata => {
+                    // An entry that vanished since it was listed fails the
+                    // listing; it is not a missing requested name.
+                    let (st, _) = observe_entry(
+                        target_dir,
+                        dir_id,
+                        target_type,
+                        entry_name,
+                        required_mnt_id,
+                        None,
+                    )
+                    .map_err(|e| {
+                        if e.kind() == ErrorKind::NotFound {
+                            Error::new(
+                                ErrorKind::Io,
+                                "a listed entry vanished before its metadata was read",
+                            )
+                        } else {
+                            e
+                        }
+                    })?;
+                    let kind = file_kind(FileType::from_raw_mode(st.st_mode));
+                    let metadata = EntryMetadata {
+                        identity: stat_object_id(&st),
+                        mtime: stat_mtime(&st)?,
+                        byte_length: regular_length(kind, &st)?,
+                    };
+                    (kind, Some(metadata))
+                }
+                _ => {
+                    let file_type = match entry.file_type() {
+                        FileType::Unknown => {
+                            let st = fs::statat(
+                                target_dir,
+                                entry.file_name(),
+                                AtFlags::SYMLINK_NOFOLLOW,
+                            )
+                            .map_err(map_errno)?;
+                            FileType::from_raw_mode(st.st_mode)
+                        }
+                        known => known,
+                    };
+                    (file_kind(file_type), None)
+                }
+            };
+            entries.push(DirEntry {
+                name: entry_name.to_owned(),
+                kind,
+                metadata,
+            });
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(entries)
+        Ok(DirListing {
+            entries,
+            directory_identity,
+        })
     }
 
     pub(crate) fn walk(
@@ -1004,11 +1200,19 @@ fn kernel_mechanism(operation: Operation) -> String {
         Operation::OpenRead => format!(
             "{walk}; leaf openat(O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC) + fstat"
         ),
+        Operation::OpenRegular => format!(
+            "{walk}; leaf openat(O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC) + fstat, \
+             clear O_NONBLOCK; no read"
+        ),
+        Operation::Lookup => format!(
+            "{walk}; final fstatat(AT_SYMLINK_NOFOLLOW) from the held parent"
+        ),
         Operation::CreateExclusive => {
             format!("{walk}; leaf openat(O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC) + fstat")
         }
         Operation::ReadDir => format!(
-            "{walk}; list openat('.', O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC) + {DIR_STREAM_READ}"
+            "{walk}; list openat('.', O_RDONLY|O_DIRECTORY|O_NOFOLLOW) + fstat + \
+             {DIR_STREAM_READ}; entry fstatat(AT_SYMLINK_NOFOLLOW)"
         ),
         Operation::Stat => "fstat on the held handle".to_owned(),
         Operation::SameObject => "fstat on both live held handles; (st_dev, st_ino)".to_owned(),
@@ -1333,6 +1537,130 @@ fn classify_open_failure(
         Err(_) => {}
     }
     Err(map_errno(open_err))
+}
+
+/// A regular file opened by [`OsRoot::open_regular_leaf`], in blocking mode.
+struct RegularLeaf {
+    fd: OwnedFd,
+    identity: ObjectId,
+    fstype: FsType,
+    /// Identity of the held directory handle the leaf was opened from.
+    parent_identity: ObjectId,
+}
+
+fn file_kind(file_type: FileType) -> FileKind {
+    match file_type {
+        FileType::Directory => FileKind::Directory,
+        FileType::RegularFile => FileKind::RegularFile,
+        FileType::Symlink => FileKind::Symlink,
+        _ => FileKind::Other,
+    }
+}
+
+/// `st_mtim` as an [`Mtime`], floor-normalized.
+#[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+fn stat_mtime(st: &fs::Stat) -> Result<Mtime> {
+    let nanos = i64::try_from(st.st_mtime_nsec)
+        .map_err(|_| Error::new(ErrorKind::Io, "mtime nanoseconds out of range"))?;
+    Mtime::from_unix(st.st_mtime as i64, nanos)
+        .ok_or_else(|| Error::new(ErrorKind::Io, "mtime out of range"))
+}
+
+/// `st_size` for a regular file, `None` otherwise.
+fn regular_length(kind: FileKind, st: &fs::Stat) -> Result<Option<u64>> {
+    if kind != FileKind::RegularFile {
+        return Ok(None);
+    }
+    u64::try_from(st.st_size)
+        .map(Some)
+        .map_err(|_| Error::new(ErrorKind::Io, "negative file size from fstat"))
+}
+
+/// Observe `name` in the held directory `parent_fd` without following it:
+/// `fstatat(AT_SYMLINK_NOFOLLOW)`, which at a mount point reports the
+/// mounted root, as `stat` of a handle to it would.
+///
+/// Identity must be allowed on the observed entry's filesystem. An entry on
+/// another device than `parent_id` is a mount point (or a file mount); its
+/// filesystem type is read from a no-follow handle to it whose identity must
+/// match the observation, or the observation is refused. Under `no_xdev` a
+/// mount crossing is `cross_device`. With `link_profile`
+/// `Some(Profile::NoLinks)` a symlink is `link_refused`.
+fn observe_entry(
+    parent_fd: &OwnedFd,
+    parent_id: &ObjectId,
+    parent_type: &FsType,
+    name: &str,
+    required_mnt_id: Option<u64>,
+    link_profile: Option<Profile>,
+) -> Result<(fs::Stat, FsType)> {
+    let st = match fs::statat(parent_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => st,
+        Err(Errno::NOENT) => return Err(Error::new(ErrorKind::NotFound, "entry not found")),
+        Err(e) => return Err(map_errno(e)),
+    };
+    if let Some(want_mnt) = required_mnt_id {
+        check_child_mount_id(parent_fd, name, want_mnt)?;
+    }
+    let file_type = FileType::from_raw_mode(st.st_mode);
+    if file_type == FileType::Symlink && link_profile == Some(Profile::NoLinks) {
+        return Err(Error::policy_denied(
+            PolicyReason::LinkRefused,
+            "symbolic link refused under no-links/v0",
+        ));
+    }
+    let id = stat_object_id(&st);
+    let same_device = matches!(
+        (parent_id, &id),
+        (ObjectId::Unix { device: p, .. }, ObjectId::Unix { device: c, .. }) if p == c
+    );
+    let entry_type = if same_device {
+        parent_type.clone()
+    } else {
+        mounted_entry_fstype(parent_fd, parent_id, parent_type, name, file_type, &id)?
+    };
+    entry_type.require(Guarantee::Resolve)?;
+    entry_type.require(Guarantee::Identity)?;
+    Ok((st, entry_type))
+}
+
+/// The filesystem type of an entry on another device than its parent, read
+/// from a no-follow handle opened only to classify it (directory-only for a
+/// directory; `O_PATH` for anything else on Linux). Elsewhere a
+/// non-directory on another device cannot be classified without a data
+/// open, so it is refused.
+fn mounted_entry_fstype(
+    parent_fd: &OwnedFd,
+    parent_id: &ObjectId,
+    parent_type: &FsType,
+    name: &str,
+    file_type: FileType,
+    observed: &ObjectId,
+) -> Result<FsType> {
+    let flags = if file_type == FileType::Directory {
+        traverse_dir_flags()
+    } else {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "the filesystem type of a non-directory on another device cannot be read",
+            ));
+        }
+    };
+    let fd = fs::openat(parent_fd, name, flags, Mode::empty()).map_err(map_errno)?;
+    let st = fs::fstat(&fd).map_err(map_errno)?;
+    if stat_object_id(&st) != *observed {
+        return Err(Error::new(
+            ErrorKind::Io,
+            "an observed entry changed while its filesystem type was read",
+        ));
+    }
+    Ok(fstype_below(parent_id, parent_type, observed, fd.as_fd()))
 }
 
 #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]

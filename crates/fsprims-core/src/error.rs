@@ -105,6 +105,10 @@ pub enum PolicyReason {
     CrossDevice,
     /// The symlink expansion hop budget was exhausted (`"hop_limit"`).
     HopLimit,
+    /// A held directory handle's identity did not match the caller's expected
+    /// identity (`"identity_mismatch"`): `open_root` with `expected_identity`,
+    /// or `read_dir` with `expected_directory_identity`.
+    IdentityMismatch,
 }
 
 impl PolicyReason {
@@ -117,6 +121,7 @@ impl PolicyReason {
             PolicyReason::SpecialFile => "special_file",
             PolicyReason::CrossDevice => "cross_device",
             PolicyReason::HopLimit => "hop_limit",
+            PolicyReason::IdentityMismatch => "identity_mismatch",
         }
     }
 
@@ -129,6 +134,7 @@ impl PolicyReason {
             "special_file" => Some(PolicyReason::SpecialFile),
             "cross_device" => Some(PolicyReason::CrossDevice),
             "hop_limit" => Some(PolicyReason::HopLimit),
+            "identity_mismatch" => Some(PolicyReason::IdentityMismatch),
             _ => None,
         }
     }
