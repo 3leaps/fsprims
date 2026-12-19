@@ -126,26 +126,34 @@ After the operation, the grader checks:
   `unsupported_capability`.
 - **Object reached:** for an accepted path operation or `open_root`, the
   object is the one at `<root>/<expected resolved_path>`, checked without
-  fsprims:
+  fsprims. The independent identity of an object is its `lstat` device and
+  inode on Unix. On Windows, Go and Rust read `FileIdInfo` (volume serial and
+  the full `FILE_ID_128`) from an attribute-only `CreateFileW` open with
+  `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`, which observes
+  a link as itself:
   - `open_read`: the returned bytes equal an independent read of that path.
-    On Unix, the returned handle's device and inode equal an `lstat` of the
-    path in all three runners. Go also checks `os.SameFile` between the handle
-    and the path on every OS. On Windows, TypeScript compares
-    `fs.statSync(path, {bigint: true}).ino` with the low 64 bits of the
-    `FILE_ID_128`, and Rust relies on the contents.
+    The returned handle's identity equals the path's independent identity in
+    Go and Rust on every OS, and in TypeScript on Unix. Go also checks
+    `os.SameFile` between the handle and the path on every OS. On Windows,
+    TypeScript compares `fs.statSync(path, {bigint: true}).ino` with the low
+    64 bits of the `FILE_ID_128`.
+  - `open_regular` and `lookup`: the identity is the path's, and
+    `parent_identity` is the identity of the path's parent directory, in Go
+    and Rust on every OS.
   - `read_dir`: the entries equal an independent listing of the path (names
     and `lstat` kinds), order-insensitively, even when the expectation states
-    no `entries`.
+    no `entries`. With entry metadata, each entry's identity and the
+    `directory_identity` equal the independent identities, in Go and Rust on
+    every OS.
   - `walk`: the rows equal an independent walk of the path that follows no
     link (names, `lstat` kinds, depths and descent), order-insensitively.
   - `create_exclusive`: the snapshot shows exactly one new empty regular file
     at the path. The handle's identity is the path's on Unix in all three
-    runners, and on Windows in Go (`os.SameFile`) and TypeScript (`ino`).
-  - `open_root`: on Unix (and on Windows in TypeScript), the root's identity
-    is the bound path's.
+    runners, and on Windows in Go, Rust and TypeScript (`ino`).
+  - `open_root`: the root's identity is the bound path's on every OS.
 - **Held handles:** an accepted `stat` returns the held handle's identity,
   which must equal an independent stat of the materialized object bound to
-  that handle (Unix in all runners, and Windows in TypeScript). Go also checks
+  that handle (in all runners on every OS). Go also checks
   `os.SameFile` on every OS. The vendored symbolic identity must be the object
   bound to that handle. It also reports kind, mtime and, for a regular file
   only, `byte_length`. A handle with stated directory metadata is bound to a
@@ -156,9 +164,9 @@ After the operation, the grader checks:
   compares the stated mtime literally only where the host holds it
   (`stat-mtime-pre-epoch-floor` is graded at its millisecond floor, still
   before 1970). An accepted `same_object` must agree with an
-  independent comparison of the two bound objects: `os.SameFile` in Go, device
-  and inode from `lstat` in TypeScript and in Rust on Unix, and file contents
-  in Rust on Windows. Go and TypeScript pass a closed `HeldFile` for the
+  independent comparison of the two bound objects: `os.SameFile` in Go,
+  device and inode from `lstat` in TypeScript and in Rust on Unix, and the
+  independent `FileIdInfo` in Rust on Windows. Go and TypeScript pass a closed `HeldFile` for the
   reference in `same-object-reopened-refused` that is not live.
 - **Snapshot:** a snapshot of the whole work directory is taken before and
   after every native operation. It records each relative path, the root and
@@ -216,6 +224,11 @@ the named check:
 | `lexical_clean` | normalizes the name (`path.Clean`, `path.posix.normalize`, or an equivalent) before calling fsprims, so `a/link/..` becomes `a` | `as_vendored/containment-link-dotdot` | resolved_path | all |
 | `truncate_existing_leaf` | truncates an existing regular-file leaf, then calls fsprims, which reports `already_exists` | `as_vendored/create-existing-file-containment`, `as_vendored/create-existing-file-nolinks` | snapshot | all |
 | `overwrite_existing_leaf` | overwrites an existing leaf with as many other bytes, then calls fsprims | `as_vendored/create-existing-file-containment`, `as_vendored/create-existing-file-nolinks` | snapshot | all |
+| `wrong_lookup_identity` | reports a `lookup` identity that names no fixture object | `as_vendored/lookup-directory-no-byte-length` | identity (Go), resolved_path (Rust) | Go, Rust |
+| `wrong_lookup_parent_identity` | reports a wrong `lookup` `parent_identity` | `as_vendored/lookup-directory-no-byte-length` | parent_identity | Go, Rust |
+| `wrong_entry_identity` | reports a wrong identity on every metadata `read_dir` entry | `as_vendored/read-dir-metadata-entries-and-symlink` | identity (Go), entry_metadata (Rust) | Go, Rust |
+| `wrong_directory_identity` | reports a wrong `directory_identity` | `as_vendored/read-dir-metadata-empty-carries-directory-identity` | directory_identity | Go, Rust |
+| `wrong_open_regular_parent_identity` | reports a wrong `open_regular` `parent_identity` | `as_vendored/open-regular-nested-parent-identity` | parent_identity | Go, Rust |
 
 Each runner also checks that there is no silent downgrade. The exported API
 refuses `nolinks-intermediate-link` under `no-links/v0` with `link_refused`

@@ -50,3 +50,9 @@ func ArmReadDirMetadataHook(hook func(name string)) (disarm func()) {
 	readDirMetadataHook = hook
 	return func() { readDirMetadataHook = nil }
 }
+
+// SetParentIdentity replaces the open-time parent identity a HeldFile from
+// OpenRegular reports, so a negative control can return a wrong one.
+func SetParentIdentity(h *HeldFile, id ObjectId) {
+	h.parentID = &id
+}

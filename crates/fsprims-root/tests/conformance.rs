@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -13,10 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fsprims_root::{
     admitted_components, same_object_with, validate_observed_entry_name, AdversaryLevel,
-    CapabilityCell, CreateOptions, Error, ErrorKind, HeldFile, LookupOptions, Mtime, ObjectId,
-    OpenRegularOptions, Operation, PolicyReason, Profile, ReadDirOptions, ReadOptions,
-    RequestCapabilities, Root, RootOptions, Stat, Walk, WalkEntry, WalkOptions,
-    DEFAULT_MAX_SYMLINK_HOPS, MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
+    CapabilityCell, CreateOptions, DirListing, Error, ErrorKind, HeldFile, Lookup, LookupOptions,
+    Mtime, ObjectId, OpenRegularOptions, OpenedRegular, Operation, PolicyReason, Profile,
+    ReadDirOptions, ReadOptions, RequestCapabilities, Root, RootOptions, Stat, Walk, WalkEntry,
+    WalkOptions, DEFAULT_MAX_SYMLINK_HOPS, MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2737,9 +2737,10 @@ fn compare_snapshots(g: &mut Grade, before: &Snapshot, after: &Snapshot, added: 
     );
 }
 
-/// Identity of the object at `p` from an lstat that does not go through
-/// fsprims (Unix device and inode). `None` on Windows, where the grader relies
-/// on file contents instead.
+/// Identity of the object at `p` observed without going through fsprims and
+/// without following a link: lstat device and inode on Unix; on Windows the
+/// `FileIdInfo` of an attribute-only open with `FILE_FLAG_OPEN_REPARSE_POINT`
+/// and `FILE_FLAG_BACKUP_SEMANTICS` (see [`win_identity`]).
 #[cfg(unix)]
 fn independent_identity(p: &Path) -> Option<std::io::Result<ObjectId>> {
     use std::os::unix::fs::MetadataExt;
@@ -2750,8 +2751,63 @@ fn independent_identity(p: &Path) -> Option<std::io::Result<ObjectId>> {
 }
 
 #[cfg(windows)]
-fn independent_identity(_: &Path) -> Option<std::io::Result<ObjectId>> {
-    None
+fn independent_identity(p: &Path) -> Option<std::io::Result<ObjectId>> {
+    Some(win_identity::of(p))
+}
+
+/// An independent Windows identity observation: `CreateFileW` (through std's
+/// `OpenOptions`) with `FILE_READ_ATTRIBUTES` only, `FILE_FLAG_OPEN_REPARSE_POINT`
+/// (a link or other reparse point is observed as itself) and
+/// `FILE_FLAG_BACKUP_SEMANTICS` (so a directory opens), then
+/// `GetFileInformationByHandleEx(FileIdInfo)`: the volume serial and the full
+/// 128-bit file id.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win_identity {
+    use std::ffi::c_void;
+    use std::fs::OpenOptions;
+    use std::mem::size_of;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    use fsprims_root::ObjectId;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_128, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    pub(super) fn of(p: &Path) -> std::io::Result<ObjectId> {
+        let f = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(p)?;
+        let mut info = FILE_ID_INFO {
+            VolumeSerialNumber: 0,
+            FileId: FILE_ID_128 {
+                Identifier: [0; 16],
+            },
+        };
+        // SAFETY: `f` is an open handle for the call and `info` is a writable
+        // `FILE_ID_INFO` of the stated size.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                f.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast::<c_void>(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(ObjectId::Windows {
+            volume_serial: info.VolumeSerialNumber,
+            file_id_128: info.FileId.Identifier,
+        })
+    }
 }
 
 fn check_identity_at(g: &mut Grade, check: &'static str, p: &Path, id: Option<ObjectId>) {
@@ -2986,6 +3042,36 @@ trait PathAdapter {
                 .map(|e| (e.name, e.kind.id().to_owned()))
                 .collect()
         })
+    }
+
+    fn open_regular(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &OpenRegularOptions,
+    ) -> fsprims_root::Result<OpenedRegular> {
+        root.open_regular_with(prof, name, opts)
+    }
+
+    fn lookup(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &LookupOptions,
+    ) -> fsprims_root::Result<Lookup> {
+        root.lookup_with(prof, name, opts)
+    }
+
+    fn read_dir_listing(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &ReadDirOptions,
+    ) -> fsprims_root::Result<DirListing> {
+        root.read_dir_listing(prof, name, opts)
     }
 
     /// (resolved start path, entries as field maps, depth_pruned).
@@ -3404,8 +3490,9 @@ fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
             caps,
         ) {
             Ok(same) => {
-                // Independently: equal device and inode on Unix; equal
-                // contents elsewhere (every fixture's contents are distinct).
+                // Independently: equal device and inode on Unix, equal
+                // FileIdInfo on Windows; equal contents if either cannot be
+                // read (every fixture's contents are distinct).
                 let want = match (
                     independent_identity(&left.host_path),
                     independent_identity(&right.host_path),
@@ -3547,7 +3634,7 @@ fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathA
                 max_symlink_hops: max_hops,
                 capabilities: caps,
             };
-            match root.open_regular_with(prof, name, &opts) {
+            match adapter.open_regular(&root, prof, name, &opts) {
                 Ok(opened) => {
                     grade_opened_regular(g, &opened);
                     let mtime = native_mtime(opened.stat.mtime);
@@ -3575,7 +3662,7 @@ fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathA
                 max_symlink_hops: max_hops,
                 capabilities: caps,
             };
-            match root.lookup_with(prof, name, &opts) {
+            match adapter.lookup(&root, prof, name, &opts) {
                 Ok(seen) => {
                     let mtime = native_mtime(seen.mtime);
                     if let Some(p) = expected_host_path(g, &root_dir, exp) {
@@ -3618,7 +3705,7 @@ fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathA
             if case.get("metadata").and_then(JsonVal::as_bool) == Some(true)
                 || case.get("expected_directory_identity").is_some() =>
         {
-            grade_read_dir_listing(g, case, exp, &root, &root_dir, max_hops, caps)
+            grade_read_dir_listing(g, case, exp, &root, &root_dir, max_hops, caps, adapter)
         }
         "read_dir" => {
             let max_entries = case
@@ -3735,7 +3822,7 @@ fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathA
 /// What every accepted `open_regular` must show on the returned handle: no
 /// byte read, its stat is the handle's live stat, and the parent identity is
 /// recorded on the handle.
-fn grade_opened_regular(g: &mut Grade, opened: &fsprims_root::OpenedRegular) {
+fn grade_opened_regular(g: &mut Grade, opened: &OpenedRegular) {
     use std::io::Seek;
     match opened.file.as_file().stream_position() {
         Ok(0) => {}
@@ -3779,6 +3866,7 @@ fn grade_read_dir_listing(
     root_dir: &Path,
     max_hops: u8,
     caps: RequestCapabilities,
+    adapter: &dyn PathAdapter,
 ) -> EvalOutcome {
     let name = str_field(case, "name");
     let prof = parse_profile(str_field(case, "profile"));
@@ -3803,7 +3891,7 @@ fn grade_read_dir_listing(
         expected_directory_identity,
         ..ReadDirOptions::new(max_entries)
     };
-    match root.read_dir_listing(prof, name, &opts) {
+    match adapter.read_dir_listing(root, prof, name, &opts) {
         Ok(listing) => {
             let mut entries = Vec::new();
             let mut entry_meta = BTreeMap::new();
@@ -4341,13 +4429,115 @@ impl PathAdapter for ExtraFieldWalk {
     }
 }
 
+/// Which identity [`WrongIdentity`] falsifies.
+#[derive(Clone, Copy)]
+enum IdentityField {
+    Lookup,
+    LookupParent,
+    Entry,
+    Directory,
+    OpenRegularParent,
+}
+
+/// fsprims with one identity of an accepted result replaced by one that
+/// names no fixture object. The independent identity observation must catch
+/// it on every host.
+struct WrongIdentity(IdentityField);
+impl PathAdapter for WrongIdentity {
+    fn open_regular(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &OpenRegularOptions,
+    ) -> fsprims_root::Result<OpenedRegular> {
+        let mut opened = Fsprims.open_regular(root, prof, name, opts)?;
+        if matches!(self.0, IdentityField::OpenRegularParent) {
+            opened.parent_identity = mismatching_identity(opened.parent_identity);
+        }
+        Ok(opened)
+    }
+
+    fn lookup(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &LookupOptions,
+    ) -> fsprims_root::Result<Lookup> {
+        let mut seen = Fsprims.lookup(root, prof, name, opts)?;
+        match self.0 {
+            IdentityField::Lookup => seen.identity = mismatching_identity(seen.identity),
+            IdentityField::LookupParent => {
+                seen.parent_identity = mismatching_identity(seen.parent_identity);
+            }
+            _ => {}
+        }
+        Ok(seen)
+    }
+
+    fn read_dir_listing(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &ReadDirOptions,
+    ) -> fsprims_root::Result<DirListing> {
+        let mut listing = Fsprims.read_dir_listing(root, prof, name, opts)?;
+        match self.0 {
+            IdentityField::Entry => {
+                for e in &mut listing.entries {
+                    if let Some(m) = &mut e.metadata {
+                        m.identity = mismatching_identity(m.identity);
+                    }
+                }
+            }
+            IdentityField::Directory => {
+                listing.directory_identity = listing.directory_identity.map(mismatching_identity);
+            }
+            _ => {}
+        }
+        Ok(listing)
+    }
+}
+
 /// Each broken adapter goes through the same grader as fsprims on a job it
 /// gets wrong; the grader must fail it at the named check while fsprims passes.
 #[test]
 fn negative_control_broken_adapters() {
     require_identity_temp_dir();
     let all_jobs: BTreeMap<String, JsonVal> = claimed_vendored_jobs().into_iter().collect();
-    let controls: [(&str, &str, &dyn PathAdapter, &str); 12] = [
+    let controls: [(&str, &str, &dyn PathAdapter, &str); 17] = [
+        (
+            "wrong_lookup_identity",
+            "as_vendored/lookup-directory-no-byte-length",
+            &WrongIdentity(IdentityField::Lookup),
+            "resolved_path",
+        ),
+        (
+            "wrong_lookup_parent_identity",
+            "as_vendored/lookup-directory-no-byte-length",
+            &WrongIdentity(IdentityField::LookupParent),
+            "parent_identity",
+        ),
+        (
+            "wrong_entry_identity",
+            "as_vendored/read-dir-metadata-entries-and-symlink",
+            &WrongIdentity(IdentityField::Entry),
+            "entry_metadata",
+        ),
+        (
+            "wrong_directory_identity",
+            "as_vendored/read-dir-metadata-empty-carries-directory-identity",
+            &WrongIdentity(IdentityField::Directory),
+            "directory_identity",
+        ),
+        (
+            "wrong_open_regular_parent_identity",
+            "as_vendored/open-regular-nested-parent-identity",
+            &WrongIdentity(IdentityField::OpenRegularParent),
+            "parent_identity",
+        ),
         (
             "follow_links_walk",
             "as_vendored/walk-observes-link-loop",

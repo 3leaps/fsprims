@@ -2226,8 +2226,9 @@ func objectIDMap(id root.ObjectId) map[string]interface{} {
 	return out
 }
 
-// checkIdentityAt compares id with an independent lstat of hostPath where the
-// host exposes one (Unix device and inode); see independentIdentity.
+// checkIdentityAt compares id with an independent no-follow observation of
+// hostPath (Unix lstat device and inode; Windows FileIdInfo of an
+// attribute-only reparse-point open); see independentIdentity.
 func checkIdentityAt(g *grade, check, hostPath string, id root.ObjectId) {
 	want, ok, err := independentIdentity(hostPath)
 	if !ok {
@@ -3793,6 +3794,74 @@ func (a readingOpenRegularAdapter) OpenRegular(prof root.Profile, name string, o
 	return hf, st, err
 }
 
+// wrongIdentity is an identity that names no object of the fixture: id with
+// its inode or file id changed.
+func wrongIdentity(id root.ObjectId) root.ObjectId {
+	if id.FileID128 != "" {
+		b := []byte(id.FileID128)
+		if b[0] == 'F' {
+			b[0] = '0'
+		} else {
+			b[0] = 'F'
+		}
+		id.FileID128 = string(b)
+	}
+	id.Inode += "9"
+	return id
+}
+
+// wrongIdentityAdapter reports a wrong identity in one field of an accepted
+// result: "lookup", "lookup_parent", "entry", "directory" or
+// "open_regular_parent".
+type wrongIdentityAdapter struct {
+	pathAdapter
+	field string
+}
+
+func (a wrongIdentityAdapter) Lookup(prof root.Profile, name string, opts root.LookupOptions) (root.LookupResult, *root.Error) {
+	res, err := a.pathAdapter.Lookup(prof, name, opts)
+	if err == nil {
+		switch a.field {
+		case "lookup":
+			res.Identity = wrongIdentity(res.Identity)
+		case "lookup_parent":
+			res.ParentIdentity = wrongIdentity(res.ParentIdentity)
+		}
+	}
+	return res, err
+}
+
+func (a wrongIdentityAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) (root.DirListing, *root.Error) {
+	l, err := a.pathAdapter.ReadDir(prof, name, opts)
+	if err == nil {
+		switch a.field {
+		case "entry":
+			for i := range l.Entries {
+				if l.Entries[i].Identity != nil {
+					w := wrongIdentity(*l.Entries[i].Identity)
+					l.Entries[i].Identity = &w
+				}
+			}
+		case "directory":
+			if l.DirectoryIdentity != nil {
+				w := wrongIdentity(*l.DirectoryIdentity)
+				l.DirectoryIdentity = &w
+			}
+		}
+	}
+	return l, err
+}
+
+func (a wrongIdentityAdapter) OpenRegular(prof root.Profile, name string, opts root.OpenRegularOptions) (*root.HeldFile, root.Stat, *root.Error) {
+	hf, st, err := a.pathAdapter.OpenRegular(prof, name, opts)
+	if err == nil && a.field == "open_regular_parent" {
+		if pid, ok := hf.ParentIdentity(); ok {
+			root.SetParentIdentity(hf, wrongIdentity(pid))
+		}
+	}
+	return hf, st, err
+}
+
 // ignoreExpectedDirectoryAdapter drops expected_directory_identity.
 type ignoreExpectedDirectoryAdapter struct{ pathAdapter }
 
@@ -3822,6 +3891,9 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 	followFinal := func(in pathAdapter, _ string) pathAdapter { return followFinalLookupAdapter{in} }
 	readsAtOpen := func(in pathAdapter, _ string) pathAdapter { return readingOpenRegularAdapter{in} }
 	ignoreExpected := func(in pathAdapter, _ string) pathAdapter { return ignoreExpectedDirectoryAdapter{in} }
+	wrongID := func(field string) func(pathAdapter, string) pathAdapter {
+		return func(in pathAdapter, _ string) pathAdapter { return wrongIdentityAdapter{in, field} }
+	}
 	leak := func(kind, field string) func(pathAdapter, string) pathAdapter {
 		return func(in pathAdapter, _ string) pathAdapter { return leakWalkAdapter{in, kind, field} }
 	}
@@ -3852,6 +3924,13 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		{"follow_final_lookup", "as_vendored/lookup-final-symlink-observed-not-followed", exported, followFinal, "kind"},
 		{"open_regular_reads", "as_vendored/open-regular-nested-parent-identity", exported, readsAtOpen, "byte_length"},
 		{"ignore_expected_directory_identity", "as_vendored/read-dir-expected-identity-mismatch-empty", exported, ignoreExpected, "outcome"},
+		// A wrong identity is caught by the independent observation on every
+		// host, Windows included.
+		{"wrong_lookup_identity", "as_vendored/lookup-directory-no-byte-length", exported, wrongID("lookup"), "identity"},
+		{"wrong_lookup_parent_identity", "as_vendored/lookup-directory-no-byte-length", exported, wrongID("lookup_parent"), "parent_identity"},
+		{"wrong_entry_identity", "as_vendored/read-dir-metadata-entries-and-symlink", exported, wrongID("entry"), "identity"},
+		{"wrong_directory_identity", "as_vendored/read-dir-metadata-empty-carries-directory-identity", exported, wrongID("directory"), "directory_identity"},
+		{"wrong_open_regular_parent_identity", "as_vendored/open-regular-nested-parent-identity", exported, wrongID("open_regular_parent"), "parent_identity"},
 	}
 	for _, ctl := range controls {
 		ctl := ctl
