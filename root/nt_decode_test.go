@@ -426,6 +426,24 @@ func TestWindowsFilesystemTable(t *testing.T) {
 	}
 }
 
+func TestEnumeratedIDConsistent(t *testing.T) {
+	var id [16]byte
+	binary.LittleEndian.PutUint64(id[:8], 0x2a)
+	if !enumeratedIDConsistent(0x2a, id) {
+		t.Fatal("equal ids are inconsistent")
+	}
+	if enumeratedIDConsistent(0x2b, id) {
+		t.Fatal("a listing id naming another object is consistent")
+	}
+	if !enumeratedIDConsistent(0, id) {
+		t.Fatal("a listing that reports no id is compared")
+	}
+	id[15] = 1
+	if !enumeratedIDConsistent(0x2b, id) {
+		t.Fatal("a 128-bit id with no 64-bit form is compared")
+	}
+}
+
 func TestShortFileIDNeedsAZeroExtendedNonzeroID(t *testing.T) {
 	var id [16]byte
 	if _, ok := shortFileID(id); ok {

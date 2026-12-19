@@ -563,7 +563,7 @@ impl OsRoot {
         }
         let parent = stack.last().expect("root handle stays on stack");
         let parent_identity = ffi::file_id(parent)?;
-        let h = classify_open(parent, leaf)?;
+        let h = classify_open_exact(parent, leaf)?;
         let meta = observe_metadata(&h)?;
         if profile == Profile::NoLinks
             && matches!(meta.kind, FileKind::Symlink | FileKind::ReparsePoint)
@@ -704,7 +704,7 @@ impl OsRoot {
         };
 
         let mut entries = Vec::new();
-        for_each_dir_entry(&scan_handle, |name, kind, _| {
+        for_each_dir_entry(&scan_handle, |name, kind, listed_id| {
             if entries.len() >= opts.max_entries {
                 return Err(Error::new(
                     ErrorKind::BoundExceeded,
@@ -715,7 +715,7 @@ impl OsRoot {
             // opened attribute-only with FILE_OPEN_REPARSE_POINT relative to
             // the held directory and queried as `stat` would query it.
             let (kind, metadata) = if opts.metadata {
-                let h = classify_open(target_dir, &name).map_err(|e| {
+                let h = classify_open_exact(target_dir, &name).map_err(|e| {
                     if e.kind() == ErrorKind::NotFound {
                         Error::new(
                             ErrorKind::Io,
@@ -726,6 +726,14 @@ impl OsRoot {
                     }
                 })?;
                 let meta = observe_metadata(&h)?;
+                // The listing's file id is a consistency check, never the
+                // identity reported.
+                if !enumerated_id_consistent(listed_id, &meta.identity) {
+                    return Err(Error::new(
+                        ErrorKind::Io,
+                        "a listed entry changed before its metadata was read",
+                    ));
+                }
                 (
                     meta.kind,
                     Some(EntryMetadata {
@@ -1126,6 +1134,19 @@ fn classify_open(parent: &OwnedHandle, name: &str) -> Result<OwnedHandle> {
     .map_err(map_ntstatus)
 }
 
+/// [`classify_open`] of the exact name, without `OBJ_CASE_INSENSITIVE`: the
+/// observation open of `lookup` and metadata `read_dir`.
+fn classify_open_exact(parent: &OwnedHandle, name: &str) -> Result<OwnedHandle> {
+    ffi::nt_open_exact(
+        parent,
+        name,
+        ffi::READ_ATTRIBUTES,
+        ffi::DISP_OPEN,
+        ffi::OPT_OPEN_REPARSE_POINT,
+    )
+    .map_err(map_ntstatus)
+}
+
 /// Refusal for an identity the type allows but that was not read; unreachable
 /// while the type is fixed for the handle's life.
 const IDENTITY_NOT_READ: Error = Error::new(ErrorKind::Io, "object identity was not read");
@@ -1451,6 +1472,13 @@ fn leaf_names_child(parent: &OwnedHandle, child: &OwnedHandle, name: &str) -> Op
         Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => Some(false),
         Err(_) => None,
     }
+}
+
+/// Whether the 64-bit file id a directory listing reported for an entry
+/// agrees with the identity read from a handle opened on it. A listing id of
+/// zero, or an identity with no 64-bit form, is not compared.
+fn enumerated_id_consistent(listed: u64, id: &ObjectId) -> bool {
+    short_file_id(id).is_none_or(|short| listed == 0 || listed == short)
 }
 
 /// The 64-bit file id a directory listing reports for `id`: its low eight
@@ -1933,6 +1961,25 @@ mod ffi {
         disposition: u32,
         options: u32,
     ) -> std::result::Result<OwnedHandle, NTSTATUS> {
+        nt_create_attributes(
+            root,
+            name,
+            access,
+            disposition,
+            options,
+            OBJ_CASE_INSENSITIVE,
+        )
+    }
+
+    /// [`nt_create`] with the given `OBJECT_ATTRIBUTES` flags.
+    fn nt_create_attributes(
+        root: Option<&OwnedHandle>,
+        name: &[u16],
+        access: u32,
+        disposition: u32,
+        options: u32,
+        attributes: u32,
+    ) -> std::result::Result<OwnedHandle, NTSTATUS> {
         let bytes = name
             .len()
             .checked_mul(2)
@@ -1957,7 +2004,7 @@ mod ffi {
             Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
             RootDirectory: root.map_or(null_mut(), raw),
             ObjectName: &us,
-            Attributes: OBJ_CASE_INSENSITIVE,
+            Attributes: attributes,
             SecurityDescriptor: null(),
             SecurityQualityOfService: &sqos,
         };
@@ -2002,6 +2049,21 @@ mod ffi {
     ) -> std::result::Result<OwnedHandle, NTSTATUS> {
         let wide: Vec<u16> = name.encode_utf16().collect();
         nt_create(Some(parent), &wide, access, disposition, options)
+    }
+
+    /// [`nt_open`] without `OBJ_CASE_INSENSITIVE`, for observation opens of
+    /// an enumerated or requested name: the name is not matched
+    /// case-insensitively by request (the volume or directory may still fold
+    /// case).
+    pub(super) fn nt_open_exact(
+        parent: &OwnedHandle,
+        name: &str,
+        access: u32,
+        disposition: u32,
+        options: u32,
+    ) -> std::result::Result<OwnedHandle, NTSTATUS> {
+        let wide: Vec<u16> = name.encode_utf16().collect();
+        nt_create_attributes(Some(parent), &wide, access, disposition, options, 0)
     }
 
     /// `GetFullPathNameW` of a NUL-terminated spelling, without the trailing NUL.
@@ -2641,6 +2703,22 @@ mod tests {
         wide[15] = 1;
         assert_eq!(short_file_id(&id(wide)), None);
         assert_eq!(short_file_id(&id([0; 16])), None);
+    }
+
+    #[test]
+    fn enumerated_id_is_a_consistency_check() {
+        let id = |bytes: [u8; 16]| ObjectId::Windows {
+            volume_serial: 7,
+            file_id_128: bytes,
+        };
+        let mut ntfs = [0u8; 16];
+        ntfs[..8].copy_from_slice(&0x2a_u64.to_le_bytes());
+        assert!(enumerated_id_consistent(0x2a, &id(ntfs)));
+        assert!(!enumerated_id_consistent(0x2b, &id(ntfs)));
+        assert!(enumerated_id_consistent(0, &id(ntfs)));
+        let mut wide = ntfs;
+        wide[15] = 1;
+        assert!(enumerated_id_consistent(0x2b, &id(wide)));
     }
 
     #[test]

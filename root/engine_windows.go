@@ -588,7 +588,7 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, req 
 	defer closeHandle(scan)
 
 	entries := make([]DirEntry, 0)
-	err := forEachDirEntry(scan, func(name string, kind FileKind, _ uint64) *Error {
+	err := forEachDirEntry(scan, func(name string, kind FileKind, listedID uint64) *Error {
 		if req.metadata {
 			if len(entries) >= req.maxEntries {
 				return newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
@@ -596,7 +596,7 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, req 
 			if readDirMetadataHook != nil {
 				readDirMetadataHook(name)
 			}
-			info, err := observeEntryHandle(target, name, kind == KindRegularFile)
+			info, err := observeEntryHandle(target, name, listedID, kind == KindRegularFile)
 			if err != nil {
 				// The listing is refused whole: not_found would suggest the
 				// listed directory is missing.
@@ -626,15 +626,27 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, req 
 
 // observeEntryHandle reads an entry's identity and metadata from its own
 // handle, as stat would: an attribute-only FILE_OPEN_REPARSE_POINT open
-// relative to the held directory (a reparse point is opened as itself, never
-// followed), queried and closed. The identity is FileIdInfo of that handle;
-// the listing's file id is never used. An entry gone by then is not_found.
-func observeEntryHandle(dir windows.Handle, name string, withSize bool) (statInfo, *Error) {
-	h, st := ntOpen(dir, name, readAttributesAccess, dispOpen, optOpenReparsePoint)
+// relative to the held directory of the exact enumerated name (without
+// OBJ_CASE_INSENSITIVE; a reparse point is opened as itself, never followed),
+// queried and closed. The identity is FileIdInfo of that handle; the
+// listing's file id is only compared with it (enumeratedIDConsistent), and a
+// mismatch is io_error. An entry gone by then is not_found.
+func observeEntryHandle(dir windows.Handle, name string, listedID uint64, withSize bool) (statInfo, *Error) {
+	h, st := ntOpenExact(dir, name, readAttributesAccess, dispOpen, optOpenReparsePoint)
 	if st != 0 {
 		return statInfo{}, mapNtstatus(st)
 	}
 	defer closeHandle(h)
+	// The listing's file id is a consistency check, never the identity
+	// reported: an opened object that is not the one listed refuses the
+	// listing.
+	idInfo, err := fileIDInfoOf(h)
+	if err != nil {
+		return statInfo{}, err
+	}
+	if !enumeratedIDConsistent(listedID, idInfo.FileID) {
+		return statInfo{}, newError(ErrIo, "a listed entry changed before its metadata was read")
+	}
 	return handleInfo(h, withSize)
 }
 
@@ -667,7 +679,7 @@ func (s rootSys) lookup(profile Profile, components []string, maxHops int) (Look
 	if err != nil {
 		return LookupResult{}, err
 	}
-	h, st := ntOpen(parent, components[len(components)-1], readAttributesAccess, dispOpen, optOpenReparsePoint)
+	h, st := ntOpenExact(parent, components[len(components)-1], readAttributesAccess, dispOpen, optOpenReparsePoint)
 	if st != 0 {
 		return LookupResult{}, mapNtstatus(st)
 	}

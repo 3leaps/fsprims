@@ -47,6 +47,11 @@ const dirBufferWords = 2048
 // mistake cannot impersonate the caller. A non-negative status other than
 // STATUS_SUCCESS still returned a handle and is success.
 func ntCreate(parent windows.Handle, name []uint16, access, disposition, options uint32) (windows.Handle, uint32) {
+	return ntCreateAttributes(parent, name, access, disposition, options, windows.OBJ_CASE_INSENSITIVE)
+}
+
+// ntCreateAttributes is ntCreate with the given OBJECT_ATTRIBUTES flags.
+func ntCreateAttributes(parent windows.Handle, name []uint16, access, disposition, options, attributes uint32) (windows.Handle, uint32) {
 	if len(name) > 0x7FFF {
 		return 0, statusObjectNameInvalid
 	}
@@ -67,7 +72,7 @@ func ntCreate(parent windows.Handle, name []uint16, access, disposition, options
 	oa := windows.OBJECT_ATTRIBUTES{
 		RootDirectory: parent,
 		ObjectName:    &us,
-		Attributes:    windows.OBJ_CASE_INSENSITIVE,
+		Attributes:    attributes,
 		SecurityQoS:   &sqos,
 	}
 	oa.Length = uint32(unsafe.Sizeof(oa))
@@ -91,6 +96,14 @@ func ntCreate(parent windows.Handle, name []uint16, access, disposition, options
 // name reopens parent itself.
 func ntOpen(parent windows.Handle, name string, access, disposition, options uint32) (windows.Handle, uint32) {
 	return ntCreate(parent, utf16.Encode([]rune(name)), access, disposition, options)
+}
+
+// ntOpenExact is ntOpen without OBJ_CASE_INSENSITIVE, for observation opens
+// of an enumerated or requested name: the name is not matched
+// case-insensitively by request (the volume or directory may still fold
+// case).
+func ntOpenExact(parent windows.Handle, name string, access, disposition, options uint32) (windows.Handle, uint32) {
+	return ntCreateAttributes(parent, utf16.Encode([]rune(name)), access, disposition, options, 0)
 }
 
 func closeHandle(h windows.Handle) { _ = windows.CloseHandle(h) }
