@@ -15,8 +15,9 @@ pub const DEFAULT_MAX_SYMLINK_HOPS: u8 = 40;
 /// Maximum configurable symlink hop budget (`1..=40`).
 pub const MAX_SYMLINK_HOPS: u8 = 40;
 
-/// Maximum configurable `read_dir` entry bound (`0..=65536`).
-pub const MAX_READ_DIR_ENTRIES: usize = 65_536;
+/// Maximum configurable `read_dir` entry bound (`0..=131072`), plain and
+/// metadata mode alike (the `walk` ceiling).
+pub const MAX_READ_DIR_ENTRIES: usize = 131_072;
 
 /// Maximum configurable `walk` entry bound (`0..=131072`).
 pub const MAX_WALK_ENTRIES: usize = 131_072;
