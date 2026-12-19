@@ -158,6 +158,40 @@ func TestOpenRegularIdentityFollowsAFinalLink(t *testing.T) {
 	}
 }
 
+// TestOpenRegularRechecksTheParentAfterALinkIsSwapped: a final link in an
+// identity-refused parent is replaced by a regular file after it was seen as
+// a link and before the leaf open. The opened leaf is a regular file directly
+// in the refused parent, so the result is refused.
+func TestOpenRegularRechecksTheParentAfterALinkIsSwapped(t *testing.T) {
+	r, dir, unmark := identitySplitFixture(t)
+	defer unmark()
+	swapped := false
+	defer root.ArmLeafOpenHook(func(name string) {
+		if name != "ln" || swapped {
+			return
+		}
+		swapped = true
+		link := filepath.Join(dir, "o", "ln")
+		if err := os.Remove(link); err != nil {
+			t.Errorf("remove link: %v", err)
+			return
+		}
+		if err := os.WriteFile(link, []byte("swapped"), 0o644); err != nil {
+			t.Errorf("write file: %v", err)
+		}
+	})()
+	held, _, err := r.OpenRegular(root.ProfileContainment, "o/ln")
+	if held != nil {
+		_ = held.Close()
+	}
+	if !swapped {
+		t.Fatal("the leaf-open hook never ran")
+	}
+	if err == nil || err.Kind != root.ErrUnsupportedCapability || err.Filesystem() != "overlayfs" {
+		t.Fatalf("swapped leaf in a refused parent: %v, want unsupported_capability naming overlayfs", err)
+	}
+}
+
 // TestLookupRefusesAnIdentityRefusedParentOverACapableMount: o/m is marked
 // identity-capable, as a mount point would be, but its parent o is not, so
 // the lookup is refused on the parent.

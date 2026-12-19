@@ -99,6 +99,13 @@ func MarkFilesystemType(id ObjectId, name string) (unmark func()) {
 	return func() { fsTypeHook = prev }
 }
 
+// ArmLeafOpenHook runs hook before each open_regular leaf open with the leaf
+// name, and returns the function that disarms it.
+func ArmLeafOpenHook(hook func(name string)) (disarm func()) {
+	leafOpenHook = func(_ int, name string) { hook(name) }
+	return func() { leafOpenHook = nil }
+}
+
 // ArmPostCreateFault arms a one-shot fault for the next create_exclusive: the
 // create succeeds, then the post-create fstat fails. ok is true where the
 // engine has the seam.

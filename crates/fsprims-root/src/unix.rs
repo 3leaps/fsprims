@@ -409,6 +409,8 @@ impl OsRoot {
                 | OFlags::NONBLOCK
                 | OFlags::NOCTTY
                 | OFlags::CLOEXEC;
+            #[cfg(test)]
+            leaf_fault::before_open(component.as_str());
             match fs::openat(current_fd, &component, leaf_flags, Mode::empty()) {
                 Ok(fd) => {
                     if let Some(want_mnt) = required_mnt_id {
@@ -1162,6 +1164,34 @@ pub(crate) mod fstype_fault {
                 .find(|(marked, _)| marked == id)
                 .map(|(_, t)| t.clone())
         })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod leaf_fault {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut(&str)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `hook` before each `open_regular` leaf open on this thread.
+    pub(crate) fn arm(hook: impl FnMut(&str) + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(crate) fn disarm() {
+        HOOK.with(|h| *h.borrow_mut() = None);
+    }
+
+    pub(super) fn before_open(name: &str) {
+        HOOK.with(|h| {
+            if let Some(hook) = h.borrow_mut().as_mut() {
+                hook(name);
+            }
+        });
     }
 }
 
@@ -2177,6 +2207,33 @@ mod tests {
         // Lookup never follows the final link: its parent is refused.
         let err = root.lookup(Profile::Containment, "o/ln").unwrap_err();
         assert_eq!(err.kind(), ErrorKind::UnsupportedCapability, "{err}");
+    }
+
+    #[test]
+    fn open_regular_rechecks_the_parent_after_a_link_is_swapped_for_a_file() {
+        use super::leaf_fault;
+        let s = Scratch::new();
+        let (root, _unmark) = identity_split_fixture(&s);
+        let link = s.0.join("root/o/ln");
+        let swapped = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = swapped.clone();
+        // The final link is replaced by a regular file after it was seen as a
+        // link and before the leaf open: the opened leaf sits directly in the
+        // identity-refused parent.
+        leaf_fault::arm(move |name| {
+            if name == "ln" && !flag.replace(true) {
+                std::fs::remove_file(&link).unwrap();
+                std::fs::write(&link, b"swapped").unwrap();
+            }
+        });
+        let got = root.open_regular(Profile::Containment, "o/ln");
+        leaf_fault::disarm();
+        assert!(swapped.get(), "the leaf-open hook never ran");
+        let Err(err) = got else {
+            panic!("swapped leaf in a refused parent was opened");
+        };
+        assert_eq!(err.kind(), ErrorKind::UnsupportedCapability, "{err}");
+        assert_eq!(err.filesystem(), Some("overlayfs"), "{err}");
     }
 
     #[test]

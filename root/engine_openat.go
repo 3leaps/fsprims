@@ -307,6 +307,9 @@ func (s rootSys) openLeaf(profile Profile, components []string, maxHops int, ide
 				return fail(parent.fstype.require(guaranteeIdentity))
 			}
 		}
+		if leafOpenHook != nil {
+			leafOpenHook(parent.fd, component)
+		}
 		fd, err := openat(parent.fd, component, leafReadFlags, 0)
 		if err == nil {
 			st, leafType, aerr := admitOpenedLeaf(fd, identity)
@@ -856,6 +859,10 @@ func fileTypeOf(st *unix.Stat_t) fileType {
 func (t fileType) isSpecial() bool {
 	return t == typeFifo || t == typeSocket || t == typeCharDevice || t == typeBlockDevice
 }
+
+// leafOpenHook, when set by a test, runs before the open_regular leaf open
+// with the held parent and the leaf name. Nil outside tests.
+var leafOpenHook func(parentFd int, name string)
 
 // fsTypeHook, when set by a test, classifies the object with a given identity
 // as a given filesystem type, as a mount of that type would be. Nil outside
