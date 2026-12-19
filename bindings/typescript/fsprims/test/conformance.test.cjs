@@ -112,6 +112,17 @@ function effectiveFsRefusedOps(c, p, mountPolicy) {
   return rootFsRefusedOps(c);
 }
 
+/** A live handle's stated metadata, or the interpreter's default. */
+function heldMetadata(h) {
+  const meta = (h && h.metadata) || {};
+  const kind = meta.kind ?? "regular_file";
+  return {
+    kind,
+    byte_length: kind === "regular_file" ? (meta.byte_length ?? 0) : undefined,
+    mtime: meta.mtime ?? { seconds: "0", nanoseconds: 0 },
+  };
+}
+
 function evaluateLogicalCase(c, tree) {
   const op = c.operation;
   const prof = c.profile;
@@ -139,7 +150,12 @@ function evaluateLogicalCase(c, tree) {
         if (rootFsRefusedOps(c).has(op)) {
           throw new FsprimsError("unsupported_capability", undefined, "refused on filesystem type");
         }
-        return { outcome: "accepted", identity: left };
+        // A handle without stated metadata is a regular file of length 0
+        // with mtime 0 (the interpreter's default).
+        const meta = heldMetadata(table.get(req.handle));
+        const out = { outcome: "accepted", identity: left, kind: meta.kind, mtime: meta.mtime };
+        if (meta.kind === "regular_file") out.byte_length = meta.byte_length;
+        return out;
       }
       const left = lookup(req.left_handle, req.left_generation);
       const right = lookup(req.right_handle, req.right_generation);
@@ -194,11 +210,15 @@ function evaluateLogicalCase(c, tree) {
       if (!isDirKind(node.kind)) {
         throw new FsprimsError("wrong_type", undefined, "not a directory");
       }
-      if (
-        req.expected_identity !== undefined &&
-        !deepEqual(binding.identity, req.expected_identity)
-      ) {
-        throw new FsprimsError("io_error", undefined, "identity mismatch");
+      // An expected identity is checked against the opened root's observed
+      // identity: none observed fails closed, a different one is a mismatch.
+      if (req.expected_identity !== undefined) {
+        if (binding.identity === undefined) {
+          throw new FsprimsError("unsupported_capability", undefined, "identity unavailable");
+        }
+        if (!deepEqual(binding.identity, req.expected_identity)) {
+          throw new FsprimsError("policy_denied", "identity_mismatch", "identity mismatch");
+        }
       }
       return { outcome: "accepted", resolved_path: binding.path };
     } catch (e) {
@@ -295,6 +315,10 @@ function evaluateLogicalCase(c, tree) {
       return { outcome: "accepted", resolved_path: target, mutation: "created" };
     }
 
+    // Walk entry identity is selected before the start is resolved.
+    if (op === "walk" && c.include_identity === true && !(c.runtime && c.runtime.walk_entry_identity_supported)) {
+      throw new FsprimsError("unsupported_capability", undefined, "walk entry identity unsupported");
+    }
     const resolved = walk(components);
     if (fsRefused(resolved).has(op)) {
       throw new FsprimsError("unsupported_capability", undefined, "refused on filesystem type");
@@ -307,7 +331,7 @@ function evaluateLogicalCase(c, tree) {
       if (!isDirKind(node.kind)) {
         throw new FsprimsError("wrong_type", undefined, "not a directory");
       }
-      const maxEntries = c.max_entries ?? 65536;
+      const maxEntries = c.max_entries ?? 131072;
       const keys = [...tree.keys()].sort();
       const entries = [];
       for (const k of keys) {
@@ -406,6 +430,11 @@ function evaluateLogicalWalk(c, tree, resolved, noXdev, mountPolicy) {
         continue;
       }
       if (depth >= c.max_depth) {
+        // Entry identity of a pruned mount point is the mounted root's, so
+        // asking for it crosses the mount.
+        if (includeIdentity && noXdev && v.kind === "mount_boundary") {
+          throw refuse("policy_denied", "cross_device", split(k));
+        }
         depthPruned = true;
         admit(k, v, "directory", depth, "not_descended_depth_limit");
         continue;
@@ -471,8 +500,8 @@ function canonicalJson(v) {
 /**
  * Every failed check for one job. A check names the grader stage that caught
  * the failure (outcome, category, reason, observed_path, byte_length,
- * mutation, entries, depth_pruned, fields, identity, same_object,
- * resolved_path, preserves_nodes, snapshot), so a
+ * mutation, entries, depth_pruned, fields, identity, same_object, kind,
+ * mtime, resolved_path, preserves_nodes, snapshot), so a
  * negative control can assert which check caught it.
  */
 class Grade {
@@ -579,6 +608,20 @@ function compareOutcome(g, exp, actual, logical) {
   if (exp.same_object !== undefined && actual.same_object !== exp.same_object) {
     g.fail("same_object", `${actual.same_object}, want ${exp.same_object}`);
   }
+  // stat reports kind and mtime, and byte_length for, and only for, a
+  // regular file. The native grader checks mtime against the host instead.
+  if (exp.kind !== undefined && actual.kind !== exp.kind) {
+    g.fail("kind", `${actual.kind}, want ${exp.kind}`);
+  }
+  if (exp.outcome === "accepted" && exp.kind !== undefined) {
+    if (exp.byte_length === undefined && actual.byte_length !== undefined) {
+      g.fail("byte_length", `a ${exp.kind} result carries byte_length ${actual.byte_length}`);
+    }
+    if (exp.mtime === undefined) g.fail("mtime", `an accepted ${exp.kind} expectation states no mtime`);
+  }
+  if (logical && exp.mtime !== undefined && !deepEqual(actual.mtime, exp.mtime)) {
+    g.fail("mtime", `${JSON.stringify(actual.mtime)}, want ${JSON.stringify(exp.mtime)}`);
+  }
 }
 
 // Reasons a job is not executed natively. These are the only native skips.
@@ -594,6 +637,8 @@ const SKIP_FS_TYPE_INJECTION =
   "a filesystem-type refusal needs a filesystem of that type; the fsprims-root fstype_policy tests and the filesystem-type fault-seam unit tests cover it natively";
 const SKIP_NO_WALK_IDENTITY =
   "the API offers no walk entry identity, so no native request can ask for it";
+const SKIP_ID_UNAVAILABLE =
+  "a local directory always exposes its handle identity, so an absent observed identity is a logical-evaluator control";
 
 function rootBinding(c) {
   const rootRef = c.access_request && c.access_request.root_ref;
@@ -613,7 +658,17 @@ function nativeSkipReason(c) {
   if (c.operation === "walk" && c.include_identity === true) return SKIP_NO_WALK_IDENTITY;
   if (c.runtime && c.runtime.fault_after_create) return SKIP_FAULT_INJECTION;
   if (c.runtime && c.runtime.replace_on_descent) return SKIP_WALK_REPLACE;
-  if (c.operation === "open_root" && !rootBinding(c)) return SKIP_UNMAPPED_REF;
+  if (c.operation === "open_root") {
+    const binding = rootBinding(c);
+    if (!binding) return SKIP_UNMAPPED_REF;
+    if (
+      c.access_request.expected_identity !== undefined &&
+      binding.identity === undefined &&
+      buildRecipeTree(c.recipe).has(binding.path)
+    ) {
+      return SKIP_ID_UNAVAILABLE;
+    }
+  }
   for (const n of c.recipe) {
     if (n.kind === "fifo" && process.platform === "win32") return SKIP_FIFO_WINDOWS;
     if (n.kind === "symlink" && n.target.includes("\0")) return SKIP_NUL_LINK_TARGET;
@@ -639,6 +694,11 @@ const CLAIM_SKIPS_UNIX = {
   "as_vendored/walk-identity-unsupported-refuses-whole-walk": SKIP_NO_WALK_IDENTITY,
   "refused/walk-identity-opt-in-nested": SKIP_NO_WALK_IDENTITY,
   "refused/walk-identity-cross-mount-reports-mounted-root": SKIP_NO_WALK_IDENTITY,
+  "as_vendored/walk-identity-unsupported-on-identity-complete-tree": SKIP_NO_WALK_IDENTITY,
+  "refused/walk-identity-supported-on-identity-complete-tree": SKIP_NO_WALK_IDENTITY,
+  "as_vendored/walk-identity-unsupported-precedes-missing-start": SKIP_NO_WALK_IDENTITY,
+  "refused/walk-identity-pruned-mount-no-xdev-refused": SKIP_NO_WALK_IDENTITY,
+  "as_vendored/root-expected-identity-observation-unavailable": SKIP_ID_UNAVAILABLE,
 };
 
 /** Exact per-OS sets of claimed vendored jobs not executed natively, with reasons. */
@@ -646,28 +706,12 @@ const EXPECTED_CLAIM_SKIPS = {
   darwin: CLAIM_SKIPS_UNIX,
   linux: CLAIM_SKIPS_UNIX,
   win32: {
-    "as_vendored/malformed-link-target": SKIP_NUL_LINK_TARGET,
-    "as_vendored/create-unknown-mutation": SKIP_FAULT_INJECTION,
-    "as_vendored/root-unmapped-reference": SKIP_UNMAPPED_REF,
-    "as_vendored/root-unmapped-no-xdev": SKIP_UNMAPPED_REF,
-    "as_vendored/root-unmapped-concurrent": SKIP_UNMAPPED_REF,
+    ...CLAIM_SKIPS_UNIX,
     "as_vendored/fifo-root": SKIP_FIFO_WINDOWS,
     "as_vendored/fifo-leaf-containment": SKIP_FIFO_WINDOWS,
     "as_vendored/fifo-component": SKIP_FIFO_WINDOWS,
     "as_vendored/read-dir-observes-fifo": SKIP_FIFO_WINDOWS,
-    "as_vendored/walk-dir-replaced-by-link": SKIP_WALK_REPLACE,
     "as_vendored/walk-observes-fifo": SKIP_FIFO_WINDOWS,
-    "as_vendored/fs-type-root-unrecognized-refuses-open-read": SKIP_FS_TYPE_INJECTION,
-    "as_vendored/fs-type-identity-refused-stat": SKIP_FS_TYPE_INJECTION,
-    "as_vendored/fs-type-create-refused-preserves-tree": SKIP_FS_TYPE_INJECTION,
-    "as_vendored/fs-type-walk-traversed-mount-refuses-whole-walk": SKIP_FS_TYPE_INJECTION,
-    "as_vendored/fs-type-plain-walk-across-identity-refused-mount": SKIP_FS_TYPE_INJECTION,
-    "as_vendored/fs-type-expected-identity-open-root-refused": SKIP_FS_TYPE_INJECTION,
-    "as_vendored/fs-type-create-in-refused-mount-preserves-tree": SKIP_FS_TYPE_INJECTION,
-    "as_vendored/walk-identity-traversed-mount-refuses-whole-walk": SKIP_FS_TYPE_INJECTION,
-    "as_vendored/walk-identity-unsupported-refuses-whole-walk": SKIP_NO_WALK_IDENTITY,
-    "refused/walk-identity-opt-in-nested": SKIP_NO_WALK_IDENTITY,
-    "refused/walk-identity-cross-mount-reports-mounted-root": SKIP_NO_WALK_IDENTITY,
   },
 };
 
@@ -878,6 +922,81 @@ function hostStat(p, follow) {
   return { dev: st.dev, ino: st.ino };
 }
 
+// Bun and Deno neither set nor report a pre-1970 time as Node does, so
+// there recipe mtimes are set, and host mtimes read, by Node.
+const MTIME_VIA_NODE = typeof Deno !== "undefined" || process.versions.bun !== undefined;
+const SET_MTIME_SCRIPT =
+  "const t=new Date(Number(process.argv[2]));require('node:fs').utimesSync(process.argv[1],t,t);";
+const HOST_MTIME_SCRIPT =
+  "process.stdout.write(String(require('node:fs').lstatSync(process.argv[1],{bigint:true}).mtimeNs));";
+
+/** The mtime of p in nanoseconds, exact, from an lstat that does not go through fsprims. */
+function hostMtimeNs(p) {
+  if (MTIME_VIA_NODE) {
+    return BigInt(execFileSync("node", ["-e", HOST_MTIME_SCRIPT, p], { encoding: "utf8" }).trim());
+  }
+  return fs.lstatSync(p, { bigint: true }).mtimeNs;
+}
+
+/**
+ * Set the modification time of the object at p, a recipe node that is not a
+ * link, to a wire mtime floored to the millisecond (toward the past, so a
+ * pre-1970 time stays pre-1970), and check that the host holds exactly that.
+ * Returns whether the host holds the stated value itself.
+ */
+function setRecipeMtime(p, m) {
+  const ms = BigInt(m.seconds) * 1000n + BigInt(Math.floor(m.nanoseconds / 1e6));
+  if (MTIME_VIA_NODE) {
+    execFileSync("node", ["-e", SET_MTIME_SCRIPT, p, String(ms)]);
+  } else {
+    const t = new Date(Number(ms));
+    fs.utimesSync(p, t, t);
+  }
+  const held = hostMtimeNs(p);
+  assert.strictEqual(held, ms * 1000000n, `recipe mtime of ${p}`);
+  return held === BigInt(m.seconds) * 1000000000n + BigInt(m.nanoseconds);
+}
+
+/** The fields of a stat result: byteLength for, and only for, a regular file. */
+function statFields(kind) {
+  return kind === "regular_file"
+    ? ["byteLength", "identity", "kind", "mtime"]
+    : ["identity", "kind", "mtime"];
+}
+
+/**
+ * Check an accepted stat's kind, byte_length and mtime against an
+ * independent lstat of the bound object. The host reports mtime exactly in
+ * nanoseconds; the wire seconds are floored, so nanoseconds stay 0..999999999.
+ */
+function checkStatAt(g, p, actual) {
+  let st;
+  try {
+    st = fs.lstatSync(p, { bigint: true });
+  } catch (e) {
+    g.fail("kind", `independent lstat of ${p}: ${e.message}`);
+    return;
+  }
+  const kind = entryKind(st);
+  if (actual.kind !== kind) g.fail("kind", `stat kind ${actual.kind}, but the bound object is ${kind}`);
+  if (kind !== "regular_file") {
+    if (actual.byte_length !== undefined) {
+      g.fail("byte_length", `a ${kind} carries byte_length ${actual.byte_length}`);
+    }
+  } else if (actual.byte_length === undefined || BigInt(actual.byte_length) !== st.size) {
+    g.fail("byte_length", `byte_length ${actual.byte_length} is not the length ${st.size} of ${p}`);
+  }
+  const ns = hostMtimeNs(p);
+  let seconds = ns / 1000000000n;
+  if (ns < 0n && seconds * 1000000000n !== ns) seconds -= 1n;
+  const want = { seconds: String(seconds), nanoseconds: Number(ns - seconds * 1000000000n) };
+  if (!deepEqual(actual.mtime, want)) {
+    g.fail("mtime", `mtime ${JSON.stringify(actual.mtime)} is not the mtime ${JSON.stringify(want)} of ${p}`);
+  } else {
+    checkFields(g, "stat mtime", actual.mtime, ["nanoseconds", "seconds"]);
+  }
+}
+
 function entryKind(st) {
   if (st.isSymbolicLink()) return "symlink";
   if (st.isDirectory()) return "directory";
@@ -1016,7 +1135,9 @@ function gradeOpenRoot(g, c, work) {
         expectedIdentity = { ...actualId, file_id_128: `${first}${actualId.file_id_128.slice(2)}` };
       }
     } catch {
-      // The graded open reports the refusal.
+      // The graded open reports the refusal, with the request's identity:
+      // a refusal of the open precedes the identity check.
+      expectedIdentity = req.expected_identity;
     }
   }
   const before = snapshotTree(work);
@@ -1048,12 +1169,27 @@ function gradeHeldHandle(g, c, work) {
     const handles = (c.runtime && c.runtime.live_handles) || [];
     handles.forEach((h, i) => {
       const name = i > 0 && !deepEqual(h.object, handles[0].object) ? "__alt_object__" : c.name;
+      const hostPath = path.join(rootDir, ...name.split("/"));
+      const meta = h.metadata || {};
+      // The stated mtime is compared literally where the host holds it.
+      const literalMtime =
+        meta.mtime !== undefined && setRecipeMtime(hostPath, meta.mtime) ? meta.mtime : undefined;
+      let hf;
+      if (meta.kind === "directory") {
+        // A held directory is a Root, bound through the API's other stat.
+        assert.strictEqual(c.operation, "stat", `${c.id}: a directory handle is bound only for stat`);
+        hf = Root.open(hostPath);
+        opened.push(hf);
+      } else {
+        hf = acquire(name);
+      }
       bound.set(h.handle, {
-        hf: acquire(name),
+        hf,
         recipeGen: h.generation,
         live: true,
-        hostPath: path.join(rootDir, ...name.split("/")),
+        hostPath,
         object: h.object,
+        literalMtime,
       });
     });
     // A reference with no live handle is a handle that has been closed; it is
@@ -1083,9 +1219,26 @@ function gradeHeldHandle(g, c, work) {
           lifetimeGeneration: gen(b, req.lifetime_generation),
           capabilities: caps,
         });
-        return { outcome: "accepted", nativeIdentity: st.identity };
+        const out = {
+          outcome: "accepted",
+          nativeIdentity: st.identity,
+          kind: st.kind,
+          mtime: st.mtime,
+        };
+        if ("byteLength" in st) out.byte_length = st.byteLength;
+        checkFields(g, "stat result", st, statFields(st.kind));
+        return out;
       });
       if (actual.outcome === "accepted") {
+        checkStatAt(g, b.hostPath, actual);
+        // The expected mtime is the one stated for the bound handle.
+        if (c.expected.mtime !== undefined) {
+          const stated = (handles.find((h) => h.handle === req.handle) || {}).metadata;
+          assert.deepStrictEqual(c.expected.mtime, stated && stated.mtime, `${c.id}: expected mtime`);
+          if (b.literalMtime !== undefined && !deepEqual(actual.mtime, b.literalMtime)) {
+            g.fail("mtime", `${JSON.stringify(actual.mtime)}, want ${JSON.stringify(b.literalMtime)}`);
+          }
+        }
         // The expected identity is the symbolic object bound to the handle;
         // natively it is the materialized object's identity.
         if (c.expected.identity !== undefined) {
@@ -1155,7 +1308,9 @@ function fieldProblems(obj, want) {
   if (!deepEqual(names, want)) {
     problems.push(`fields ${JSON.stringify(names)}, want ${JSON.stringify(want)}`);
   }
-  if ("identity" in obj) problems.push("an identity (own or inherited)");
+  if (!want.includes("identity") && "identity" in obj) {
+    problems.push("an identity (own or inherited)");
+  }
   return problems;
 }
 
@@ -1303,40 +1458,84 @@ function gradePathOp(g, c, work, adapter) {
   compareOutcome(g, exp, actual, false);
 }
 
+/** The tree name of this runner's per-entry grades in conformance/claims.json. */
+const TREE = "typescript";
+
+/** Request features a tree can decline (claims.json trees.<tree>.features), and the cases that use them. */
+const FEATURES = {
+  read_dir_entry_metadata: (c) => c.operation === "read_dir" && c.metadata === true,
+  read_dir_expected_directory_identity: (c) =>
+    c.operation === "read_dir" && c.expected_directory_identity !== undefined,
+};
+
+/**
+ * What this tree claims: the profiles it enforces, and whether it declines a
+ * case, because the case's operation is not offered (claims.json operations,
+ * or this tree's operations) or the case uses a request feature this tree
+ * does not offer. A declined case is graded not_claimed and neither modelled
+ * nor run.
+ */
+function treeClaim(claims) {
+  const trees = claims.trees || {};
+  const spec = trees[TREE] || {};
+  for (const key of Object.keys(spec)) {
+    assert.ok(["profiles", "operations", "features"].includes(key), `trees.${TREE}.${key} is not a tree field`);
+  }
+  const notClaimed = (table) =>
+    Object.entries(table || {})
+      .filter(([, status]) => status === "not_claimed")
+      .map(([name]) => name);
+  for (const [name, status] of Object.entries({ ...spec.operations, ...spec.features })) {
+    assert.strictEqual(status, "not_claimed", `trees.${TREE}: ${name} is ${status}`);
+  }
+  const ops = new Set([...notClaimed(claims.operations), ...notClaimed(spec.operations)]);
+  const features = notClaimed(spec.features);
+  for (const f of features) assert.ok(FEATURES[f], `trees.${TREE}: unknown feature ${f}`);
+  return {
+    trees: Object.keys(trees),
+    profiles: spec.profiles || claims.profiles,
+    declines: (c) => ops.has(c.operation) || features.some((f) => FEATURES[f](c)),
+  };
+}
+
+/**
+ * This tree's grade for every vendored case, by id: a per-entry grade keyed
+ * by the tree name replaces `grade`. not_claimed is the grade for, and only
+ * for, a case the tree declines.
+ */
+function treeGrades(corpus, claims, tree) {
+  const grades = new Map();
+  for (const e of claims.vendored) {
+    assert.ok(!grades.has(e.id), `${e.id}: graded more than once`);
+    for (const key of Object.keys(e)) {
+      assert.ok(["id", "grade", ...tree.trees].includes(key), `${e.id}: ${key} is not a claim field`);
+    }
+    grades.set(e.id, e[TREE] ?? e.grade);
+  }
+  assert.strictEqual(grades.size, corpus.cases.length, "claims grade every vendored case once");
+  for (const c of corpus.cases) {
+    const grade = grades.get(c.id);
+    assert.ok(grade, `${c.id}: vendored case has no claim grade`);
+    assert.ok(["as_vendored", "refused", "not_claimed"].includes(grade), `${c.id}: unknown claim grade ${grade}`);
+    assert.strictEqual(
+      grade === "not_claimed",
+      tree.declines(c),
+      `${c.id}: not_claimed is for, and only for, an operation or feature ${TREE} does not offer`,
+    );
+  }
+  return grades;
+}
+
 /**
  * The graded jobs for the vendored corpus under conformance/claims.json:
  * [`<grade>/<case id>`, case with the expectation fsprims claims].
  */
-/**
- * Operations this release does not offer (claims.json operations): their
- * vendored cases are graded not_claimed and neither modelled nor run.
- */
-const UNCLAIMED_OPS = new Set(["write_atomic_exclusive"]);
-
-function claimedVendoredJobs(corpus, claims) {
-  const grades = new Map();
-  for (const e of claims.vendored) {
-    assert.ok(!grades.has(e.id), `${e.id}: graded more than once`);
-    grades.set(e.id, e);
-  }
-  assert.strictEqual(grades.size, corpus.cases.length, "claims grade every vendored case once");
+function claimedVendoredJobs(corpus, claims, grades) {
   const jobs = [];
   for (const c of corpus.cases) {
-    const entry = grades.get(c.id);
-    assert.ok(entry, `${c.id}: vendored case has no claim grade`);
-    if (entry.grade === "as_vendored") {
-      jobs.push([`as_vendored/${c.id}`, c]);
-    } else if (entry.grade === "refused") {
-      assert.ok(entry.also_under === undefined, `${c.id}: also_under is not a claim field`);
-      jobs.push([`refused/${c.id}`, { ...c, expected: claims.refusal }]);
-    } else if (entry.grade === "not_claimed") {
-      assert.ok(
-        UNCLAIMED_OPS.has(c.operation) && entry.also_under === undefined,
-        `${c.id}: not_claimed is only for an unclaimed operation`,
-      );
-    } else {
-      assert.fail(`${c.id}: unknown claim grade ${entry.grade}`);
-    }
+    const grade = grades.get(c.id);
+    if (grade === "as_vendored") jobs.push([`as_vendored/${c.id}`, c]);
+    else if (grade === "refused") jobs.push([`refused/${c.id}`, { ...c, expected: claims.refusal }]);
   }
   return jobs;
 }
@@ -1604,9 +1803,11 @@ function main() {
   const corpus = loadJson(CORPUS_PATH);
   const claims = loadJson(CLAIMS_PATH);
   const vectors = loadJson(VECTORS_PATH);
+  const tree = treeClaim(claims);
+  const grades = treeGrades(corpus, claims, tree);
 
   // The addon reports exactly the profiles the claim marks supported.
-  const claimed = Object.entries(claims.profiles)
+  const claimed = Object.entries(tree.profiles)
     .filter(([, status]) => status === "supported")
     .map(([id]) => id);
   assert.deepStrictEqual(
@@ -1725,7 +1926,7 @@ function main() {
   // Logical model: the vendored corpus as written (contract semantics, both profiles).
   let logicalCount = 0;
   for (const c of corpus.cases) {
-    if (UNCLAIMED_OPS.has(c.operation)) continue;
+    if (grades.get(c.id) === "not_claimed") continue;
     const state = buildRecipeTree(c.recipe);
     const before = cloneTree(state);
     const actual = evaluateLogicalCase(c, state);
@@ -1983,9 +2184,12 @@ function main() {
 
   // Native addon: the vendored corpus graded through the claim, and the
   // fsprims vectors, which execute natively on every graded host.
-  const claimJobs = claimedVendoredJobs(corpus, claims);
+  const claimJobs = claimedVendoredJobs(corpus, claims, grades);
   const nativeClaims = runJobs(claimJobs, expectedSkips(EXPECTED_CLAIM_SKIPS));
   assert.ok(vectors.cases.length > 0, "vectors.json must not be empty");
+  for (const c of vectors.cases) {
+    assert.ok(!tree.declines(c), `${c.id}: a vector cannot exercise an operation or feature ${TREE} does not claim`);
+  }
   const vectorJobs = vectors.cases.map((c) => [`vector/${c.id}`, c]);
   const nativeVectors = runJobs(vectorJobs, {});
 

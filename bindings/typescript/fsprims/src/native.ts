@@ -119,11 +119,17 @@ export interface ReadDirOutcomeDto {
   error?: NativeErrorDto;
 }
 
+export interface NativeMtimeDto {
+  seconds: string;
+  nanoseconds: number;
+}
+
 export interface StatOutcomeDto {
   ok: boolean;
   kind?: string;
   identity?: NativeObjectIdDto;
   size?: number;
+  mtime?: NativeMtimeDto;
   error?: NativeErrorDto;
 }
 
