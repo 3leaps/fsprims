@@ -308,7 +308,7 @@
         },
         "entries": {
           "type": "array",
-          "maxItems": 65536,
+          "maxItems": 131072,
           "anyOf": [
             {
               "items": {

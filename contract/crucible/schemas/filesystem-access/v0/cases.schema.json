@@ -879,7 +879,7 @@
           "then": {
             "properties": {
               "max_entries": {
-                "maximum": 65536
+                "maximum": 131072
               },
               "expected": {
                 "properties": {

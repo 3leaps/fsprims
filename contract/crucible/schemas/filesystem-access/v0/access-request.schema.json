@@ -86,7 +86,7 @@
           "then": {
             "required": ["max_entries"],
             "properties": {
-              "max_entries": { "maximum": 65536 }
+              "max_entries": { "maximum": 131072 }
             },
             "not": { "anyOf": [{ "required": ["max_bytes"] }, { "required": ["max_depth"] }] }
           },

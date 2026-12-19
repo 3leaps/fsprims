@@ -402,7 +402,7 @@ native I/O faults as `io_error`, and never admitting the listing or reporting
 `identity_mismatch`), whereas a mismatch between the obtained handle identity
 and `expected_directory_identity` closes the handle and refuses the listing
 with `policy_denied` / `identity_mismatch` and no entries, even when the
-directory is empty. The `max_entries` (`0..65536`) bound and `bound_exceeded` overflow rule
+directory is empty. The `max_entries` (`0..131072`) bound and `bound_exceeded` overflow rule
 are unchanged in metadata mode. On the same additional entry, the order of the
 `max_entries` entry-limit check and required per-entry encoding, metadata,
 filesystem-type, or `no_xdev` checks is unspecified: implementations preserve
@@ -425,8 +425,8 @@ relative to its currently held parent handle using the F2/F3 open sequences
 Windows). Implementations MUST NOT join observed names into a path string and
 re-resolve from the root.
 
-Both `max_entries` (`0..131072`; `read_dir` retains its separate `65536`
-ceiling) and `max_depth` (`1..256`) are mandatory on every `walk` request.
+Both `max_entries` (`0..131072`, shared with `read_dir`) and `max_depth`
+(`1..256`) are mandatory on every `walk` request.
 Immediate children of the opened start directory have `depth: 1`; children of a
 descended depth-`d` directory have `depth: d + 1`. Every returned entry carries
 an `observed_path` (an ordered array of raw representable `observed-name`

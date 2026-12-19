@@ -845,6 +845,11 @@ def resolve(case, state=None):
         return res
 
     if operation == "read_dir":
+        rd_max_entries = case.get("max_entries", 131072)
+        require(
+            type(rd_max_entries) is int and 0 <= rd_max_entries <= 131072,
+            "invalid read_dir max_entries",
+        )
         metadata_mode = case.get("metadata", False)
         require(type(metadata_mode) is bool, "invalid read_dir metadata flag")
         expected_dir_id = case.get("expected_directory_identity")
@@ -912,7 +917,7 @@ def resolve(case, state=None):
                 if obs_kind == "regular_file":
                     entry["byte_length"] = child.get("byte_length", 0)
             entries.append(entry)
-            if len(entries) > case.get("max_entries", 65536):
+            if len(entries) > rd_max_entries:
                 raise Refusal("bound_exceeded")
         res = {"outcome": "accepted", "resolved_path": path, "entries": entries}
         if metadata_mode or expected_dir_id is not None:
@@ -1517,7 +1522,7 @@ def controls():
     def walk_partial_on_overflow(value, state):
         changed = copy.deepcopy(value)
         limit = changed["max_entries"]
-        changed["max_entries"] = 65536
+        changed["max_entries"] = 131072
         full = resolve(changed, state)
         full["entries"] = full["entries"][:limit]
         return full
@@ -1898,6 +1903,97 @@ def controls():
         )
     else:
         raise AssertionError("131073 walk overflow accepted")
+
+    # 100,000 exact-fit vs 100,001 overflow and 131,072 ceiling controls for metadata read_dir.
+    rd_100k_tree = {
+        "": {"path": "", "kind": "directory"},
+        "a": {
+            "path": "a",
+            "kind": "directory",
+            "identity": {"kind": "unix", "device": "1", "inode": "500"},
+            "mtime": DEFAULT_MTIME,
+        },
+    }
+    for idx in range(100000):
+        p = f"a/f{idx}"
+        rd_100k_tree[p] = {
+            "path": p,
+            "kind": "regular_file",
+            "byte_length": 1,
+            "identity": {"kind": "unix", "device": "1", "inode": str(1000 + idx)},
+            "mtime": DEFAULT_MTIME,
+        }
+    rd_100k_case = {
+        "id": "read-dir-metadata-100000-boundary",
+        "operation": "read_dir",
+        "profile": "no-links/v0",
+        "name": "a",
+        "max_entries": 100000,
+        "metadata": True,
+        "runtime": {"read_dir_entry_metadata_supported": True},
+        "recipe": [],
+        "expected": {"outcome": "accepted"},
+    }
+    rd_100k_ok = resolve(rd_100k_case, rd_100k_tree)
+    require(
+        rd_100k_ok["outcome"] == "accepted"
+        and len(rd_100k_ok["entries"]) == 100000
+        and rd_100k_ok["directory_identity"]
+        == {"kind": "unix", "device": "1", "inode": "500"},
+        "metadata read_dir 100000 exact-fit failed",
+    )
+    witnesses += 1
+    rd_100k_tree["a/f100000"] = {
+        "path": "a/f100000",
+        "kind": "regular_file",
+        "byte_length": 1,
+        "identity": {"kind": "unix", "device": "1", "inode": "101000"},
+        "mtime": DEFAULT_MTIME,
+    }
+    try:
+        resolve(rd_100k_case, rd_100k_tree)
+    except Refusal as refusal:
+        require(
+            refusal.category == "bound_exceeded" and refusal.reason is None,
+            "metadata read_dir 100001 overflow must refuse whole-result bound_exceeded",
+        )
+        witnesses += 1
+    else:
+        raise AssertionError("metadata read_dir 100001 overflow accepted")
+    for idx in range(100001, 131072):
+        p = f"a/f{idx}"
+        rd_100k_tree[p] = {
+            "path": p,
+            "kind": "regular_file",
+            "byte_length": 1,
+            "identity": {"kind": "unix", "device": "1", "inode": str(1000 + idx)},
+            "mtime": DEFAULT_MTIME,
+        }
+    rd_ceiling_case = {**rd_100k_case, "max_entries": 131072}
+    rd_ceiling_ok = resolve(rd_ceiling_case, rd_100k_tree)
+    require(
+        rd_ceiling_ok["outcome"] == "accepted"
+        and len(rd_ceiling_ok["entries"]) == 131072,
+        "metadata read_dir 131072 ceiling exact-fit failed",
+    )
+    witnesses += 1
+    rd_100k_tree["a/f131072"] = {
+        "path": "a/f131072",
+        "kind": "regular_file",
+        "byte_length": 1,
+        "identity": {"kind": "unix", "device": "1", "inode": "132072"},
+        "mtime": DEFAULT_MTIME,
+    }
+    try:
+        resolve(rd_ceiling_case, rd_100k_tree)
+    except Refusal as refusal:
+        require(
+            refusal.category == "bound_exceeded",
+            "metadata read_dir 131073 overflow must refuse bound_exceeded",
+        )
+        witnesses += 1
+    else:
+        raise AssertionError("metadata read_dir 131073 overflow accepted")
 
     # Reserved/aliasing observed_path entries must never be promoted to admitted inputs.
     obs_reserved = check_case(indexed["walk-observes-reserved-file"])

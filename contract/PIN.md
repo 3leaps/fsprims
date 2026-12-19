@@ -6,8 +6,8 @@ immutable identity, never by branch.
 | Field | Value |
 | --- | --- |
 | Repository | `3leaps/crucible` (public) |
-| Commit | `704f335a38a844921659cf24badfa02cd656a36d` (tag `unreleased`) |
-| Family tree `schemas/filesystem-access/v0` | `eeebc4e9af719daa029a940f51a66dfb143b0d9b` |
+| Commit | `25e7ac4f2573db170821634521d848e0eaa3286d` (tag `unreleased`) |
+| Family tree `schemas/filesystem-access/v0` | `ea47d6f20f4dbb078c68ca367bc5e371a2eded45` |
 | Status | proposed / experimental (crucible ADR-0020) |
 
 ## Vendored set
@@ -17,18 +17,18 @@ crucible's own relative layout, so the reference interpreter runs unmodified:
 
 | Path | Git blob or tree |
 | --- | --- |
-| `schemas/filesystem-access/v0/` | tree `eeebc4e9af719daa029a940f51a66dfb143b0d9b` |
-| `docs/standards/filesystem-access.md` | `2a4461db02100056409d6c1ee44833e1e15e8cd8` |
+| `schemas/filesystem-access/v0/` | tree `ea47d6f20f4dbb078c68ca367bc5e371a2eded45` |
+| `docs/standards/filesystem-access.md` | `6b051299c4739ca6ae52e4c31f070b1316dfe537` |
 | `docs/decisions/ADR-0020-filesystem-access-contract.md` | `2591dbc6d8df815dd75ca420f5fec8172a734f1a` |
-| `scripts/test-filesystem-access-controls.py` | `ac999e1139753a2e0095eccba8fa569c010e0fb2` |
-| `scripts/filesystem-access-schema-controls.py` | `62cbf8ebc4dfb3a5900008be42a3d3ebecd8ba4b` |
+| `scripts/test-filesystem-access-controls.py` | `ae380d025b8ef7a5e631956e1d8d713d2ff93f3e` |
+| `scripts/filesystem-access-schema-controls.py` | `dcab1bd752c5986fa11770006cbcb2f9a4ac89b2` |
 | `scripts/filesystem-access-native-probes.py` | `681445c78e31cea4dba66aa5279de8c24d576032` |
 
 Archive identity, produced by
-`git archive 704f335a38a844921659cf24badfa02cd656a36d <the paths above, in table order> | shasum -a 256`:
+`git archive 25e7ac4f2573db170821634521d848e0eaa3286d <the paths above, in table order> | shasum -a 256`:
 
 ```text
-7d798fee0af4a5f56eaac1c47d80dbc7dcadc060c06fa4128f26efc950168778
+58fa1bf45e5fa4a8610dae6c4de08e0b6ed1fb9cc4982429559b5d1877e813f5
 ```
 
 `INVENTORY.sha256` lists the SHA-256 of every vendored file.

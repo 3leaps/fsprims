@@ -386,15 +386,21 @@ def run_schema_controls():
         read_dir_req = next(r for r in requests if r["operation"] == "read_dir")
         check(
             "access-request",
-            {**read_dir_req, "max_entries": 65536},
+            {**read_dir_req, "max_entries": 100000},
             True,
-            "read_dir max_entries at 65536 ceiling",
+            "read_dir max_entries at 100000",
         )
         check(
             "access-request",
-            {**read_dir_req, "max_entries": 65537},
+            {**read_dir_req, "max_entries": 131072},
+            True,
+            "read_dir max_entries at 131072 ceiling",
+        )
+        check(
+            "access-request",
+            {**read_dir_req, "max_entries": 131073},
             False,
-            "read_dir max_entries above 65536 ceiling",
+            "read_dir max_entries above 131072 ceiling",
         )
         check(
             "access-request",
@@ -1507,6 +1513,36 @@ def run_schema_controls():
             read_dir_meta_ok,
             True,
             "read_dir metadata result valid",
+        )
+        check(
+            "access-result",
+            {
+                "outcome": "accepted",
+                "operation": "read_dir",
+                "entries": [{"name": "e", "kind": "regular_file"}] * 100000,
+            },
+            True,
+            "read_dir result entries at 100000",
+        )
+        check(
+            "access-result",
+            {
+                "outcome": "accepted",
+                "operation": "read_dir",
+                "entries": [{"name": "e", "kind": "regular_file"}] * 131072,
+            },
+            True,
+            "read_dir result entries at 131072 ceiling",
+        )
+        check(
+            "access-result",
+            {
+                "outcome": "accepted",
+                "operation": "read_dir",
+                "entries": [{"name": "e", "kind": "regular_file"}] * 131073,
+            },
+            False,
+            "read_dir result entries above 131072 ceiling",
         )
         read_dir_meta_no_dir_id = dict(read_dir_meta_ok)
         del read_dir_meta_no_dir_id["directory_identity"]
