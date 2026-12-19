@@ -11,8 +11,12 @@ This release enforces `containment/v0` and `no-links/v0` in Rust, TypeScript
 and Go, and refuses the `no_xdev` request capability with
 `unsupported_capability`. It offers `walk` in every tree on the graded cells
 (Linux, macOS and Windows; see the README), and does not offer
-`write_atomic_exclusive`. Nothing is claimed outside the graded cells: on other
-systems the Go tree's portable `os.Root` engine refuses `walk` with
+`write_atomic_exclusive`. Rust and Go also offer `open_regular`, `lookup`, and
+`read_dir` with entry metadata (`metadata`) and an
+`expected_directory_identity`; TypeScript does not offer them in this release.
+Nothing is claimed outside the graded cells: on other
+systems the Go tree's portable `os.Root` engine refuses `walk`, `open_regular`,
+`lookup` and those `read_dir` requests with
 `unsupported_capability` and does not apply the filesystem-type policy. `walk` refuses
 with `unsupported_capability`, before enumeration and with no observed path, a
 start whose stored spelling cannot be verified with the caller's permissions:
@@ -36,11 +40,16 @@ exactly one grade:
 | ----- | ------- |
 | `as_vendored` | Run as written; the vendored expectation holds. Every case of an offered operation, under either profile, except those graded `refused`. |
 | `refused` | A path operation that requests a capability the claim declares unsupported, where the vendored expectation assumes it is available: `no_xdev`, or a `walk` with `include_identity` (`walk_entry_identity`). Refused with `unsupported_capability`, leaving the tree unchanged. |
-| `not_claimed` | A case of an operation this release does not offer (`write_atomic_exclusive`): neither modelled nor run, and nothing is claimed for it. |
+| `not_claimed` | A case of an operation this release does not offer (`write_atomic_exclusive`), or, for one tree, of an operation or request feature that tree does not offer: neither modelled nor run by that tree's runner, and nothing is claimed for it there. |
 
-`trees` would record a tree whose enforced profiles or offered operations
-differ from the claim, with a per-entry grade for that tree; it is empty:
-on the graded cells every tree enforces the whole claim.
+`trees` records a tree whose enforced profiles, offered operations or offered
+request features differ from the claim; an entry's grade keyed by that tree's
+name replaces `grade` for that tree, and `not_claimed` is that tree's grade
+for, and only for, the cases it does not offer. `trees.typescript` records
+that TypeScript does not offer `open_regular`, `lookup`, `read_dir` entry
+metadata or `expected_directory_identity`, so those 38 cases are
+`"typescript": "not_claimed"`. Every tree enforces both profiles and offers
+`walk` on the graded cells.
 
 On Windows every runner grades a `no-links/v0` expectation of `link_refused` natively as `reparse_refused`: the
 contract refuses every reparse point under `no-links/v0` on Windows, and the
@@ -75,13 +84,14 @@ holds under the interpreter plus refusal of the unsupported `no_xdev` and
   `policy_denied`, `unsupported_capability`, `not_found`, `already_exists`,
   `wrong_type`, `bound_exceeded`, `io_error`, `unknown_mutation_outcome`) and
   policy reason (`escape`, `link_refused`, `reparse_refused`, `special_file`,
-  `cross_device`, `hop_limit`), never by host error text or path.
+  `cross_device`, `hop_limit`, `identity_mismatch`), never by host error text
+  or path.
 
 ## Conformance Runners
 
 - **Contract oracle (Python):** `make contract-oracle` runs
-  `contract/crucible/scripts/test-filesystem-access-controls.py` (326 schema
-  controls, 14 native Unix availability probes, 120 logical cases, and 137
+  `contract/crucible/scripts/test-filesystem-access-controls.py` (430 schema
+  controls, 16 native Unix availability probes, 168 logical cases, and 204
   mutation witnesses).
 - **Rust (`fsprims-root`):** `crates/fsprims-root/tests/conformance.rs`
   (`cargo test -p fsprims-root --test conformance --locked`).
@@ -137,7 +147,15 @@ After the operation, the grader checks:
   which must equal an independent stat of the materialized object bound to
   that handle (Unix in all runners, and Windows in TypeScript). Go also checks
   `os.SameFile` on every OS. The vendored symbolic identity must be the object
-  bound to that handle. An accepted `same_object` must agree with an
+  bound to that handle. It also reports kind, mtime and, for a regular file
+  only, `byte_length`. A handle with stated directory metadata is bound to a
+  held directory. Each runner sets the mtime stated for the handle on the
+  materialized object and checks the reported mtime against an independent
+  stat of it; Go and TypeScript check kind and `byte_length` that way too.
+  TypeScript sets the time through Node, which keeps milliseconds, so it
+  compares the stated mtime literally only where the host holds it
+  (`stat-mtime-pre-epoch-floor` is graded at its millisecond floor, still
+  before 1970). An accepted `same_object` must agree with an
   independent comparison of the two bound objects: `os.SameFile` in Go, device
   and inode from `lstat` in TypeScript and in Rust on Unix, and file contents
   in Rust on Windows. Go and TypeScript pass a closed `HeldFile` for the
@@ -164,12 +182,19 @@ executed. Go counts a job only when its subtest ran without skipping. When
 | `as_vendored/root-unmapped-reference`, `as_vendored/root-unmapped-no-xdev`, `as_vendored/root-unmapped-concurrent` | `open_root` takes a path, and resolving a `root_ref` binding is the caller's job, so an unmapped reference has no native form | all | all | all |
 | `as_vendored/same-object-reopened-refused` | a Rust `HeldFile` closes only when it is dropped or consumed, so a closed handle cannot be passed | Rust | Rust | Rust |
 | `as_vendored/fifo-root`, `as_vendored/fifo-leaf-containment`, `as_vendored/fifo-component`, `as_vendored/read-dir-observes-fifo`, `as_vendored/walk-observes-fifo` | Windows has no FIFOs | | | all |
+| `as_vendored/open-handle-fifo-refused`, `as_vendored/lookup-final-fifo-observed-as-other` | Windows has no FIFOs | | | Go, Rust |
 | `as_vendored/fs-type-root-unrecognized-refuses-open-read`, `as_vendored/fs-type-identity-refused-stat`, `as_vendored/fs-type-create-refused-preserves-tree`, `as_vendored/fs-type-walk-traversed-mount-refuses-whole-walk`, `as_vendored/fs-type-plain-walk-across-identity-refused-mount`, `as_vendored/fs-type-expected-identity-open-root-refused`, `as_vendored/fs-type-create-in-refused-mount-preserves-tree`, `as_vendored/walk-identity-traversed-mount-refuses-whole-walk` | a filesystem-type refusal needs a filesystem of that type; the fsprims-root `fstype_policy` tests and the filesystem-type fault-seam unit tests cover it natively | all | all | all |
-| `as_vendored/walk-identity-unsupported-refuses-whole-walk`, `refused/walk-identity-opt-in-nested`, `refused/walk-identity-cross-mount-reports-mounted-root` | the API offers no walk entry identity, so no native request can ask for it | all | all | all |
+| `as_vendored/open-regular-fs-type-stat-refused`, `as_vendored/open-regular-stat-refused-precedes-leaf-probe`, `as_vendored/open-regular-submount-overrides-root-refusal`, `as_vendored/read-dir-metadata-mount-stat-refused` | the same filesystem-type reason | Go, Rust | Go, Rust | Go, Rust |
+| `as_vendored/walk-identity-unsupported-refuses-whole-walk`, `refused/walk-identity-opt-in-nested`, `refused/walk-identity-cross-mount-reports-mounted-root`, `as_vendored/walk-identity-unsupported-on-identity-complete-tree`, `refused/walk-identity-supported-on-identity-complete-tree`, `as_vendored/walk-identity-unsupported-precedes-missing-start`, `refused/walk-identity-pruned-mount-no-xdev-refused` | the API offers no walk entry identity, so no native request can ask for it | all | all | all |
 | `as_vendored/walk-dir-replaced-by-link` | replacing a directory between its observation and its descent needs a hook inside `walk`; the unit tests `walk_descent_into_replaced_directory_is_refused` (Rust) and `TestWalkDescentIntoReplacedDirectoryIsRefused` (Go) cover it | all | all | all |
+| `as_vendored/root-expected-identity-observation-unavailable` | a local directory always exposes its handle identity, so an absent observed identity is a logical-evaluator control; Go covers it natively through the filesystem-type seam (`TestIdentityUnavailableIsNotAMismatch`) | all | all | all |
+| `as_vendored/read-dir-expected-identity-observation-unavailable` | the same absent-identity reason | Go, Rust | Go, Rust | Go, Rust |
+| `as_vendored/read-dir-metadata-unsupported-refuses-whole-listing` | the case models an adapter that does not offer `read_dir` entry metadata, which Go and Rust offer on the graded cells, so its refusal is a logical-evaluator control | Go, Rust | Go, Rust | Go, Rust |
 
-On darwin and linux, Go executes 74 of 90 claim jobs, TypeScript 73, and Rust
-72. On windows, Go executes 69, TypeScript 68, and Rust 67.
+Rust and Go have 138 claim jobs, and TypeScript 100: the 38 cases TypeScript
+does not offer are not its jobs. On darwin and linux, Go executes 111 of 138,
+Rust 109 of 138, and TypeScript 78 of 100. On windows, Go executes 104, Rust
+102, and TypeScript 73.
 Every fsprims vector executes on every OS. Jobs that request `no_xdev`, and
 recipes with a `mount_boundary` but no filesystem-type runtime or
 `include_identity`, run natively; `no_xdev` is refused with
