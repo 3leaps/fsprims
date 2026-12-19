@@ -11,7 +11,7 @@ import (
 	"github.com/3leaps/fsprims/root"
 )
 
-// max_entries outside 0..=65536 is refused before resolution.
+// max_entries outside 0..=MaxReadDirEntries is refused before resolution.
 func TestReadDirRefusesOutOfRangeMaxEntries(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "root")
 	if err := os.MkdirAll(filepath.Join(dir, "a"), 0o755); err != nil {

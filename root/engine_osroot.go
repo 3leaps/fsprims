@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // On Unix systems other than Linux and macOS, names are resolved component by
@@ -112,37 +113,58 @@ func openRootSys(path string, opts RootOptions) (rootSys, ObjectId, *Error) {
 		_ = r.Close()
 		return rootSys{}, ObjectId{}, idErr
 	}
-	if opts.ExpectedIdentity != nil && *opts.ExpectedIdentity != id {
+	if err := checkIdentityMatch(opts.ExpectedIdentity, id); err != nil {
 		_ = r.Close()
-		return rootSys{}, ObjectId{}, newError(ErrIo, "opened root identity did not match expected_identity")
+		return rootSys{}, ObjectId{}, err
 	}
 	return rootSys{root: r}, id, nil
 }
 
 // stat inspects the held root directory handle.
-func (s rootSys) stat() (ObjectId, *Error) {
+func (s rootSys) stat() (statInfo, *Error) {
 	fi, err := s.root.Stat(".")
 	if err != nil {
-		return ObjectId{}, newError(ErrIo, "fstat on held root handle failed")
+		return statInfo{}, newError(ErrIo, "fstat on held root handle failed")
 	}
-	return objectIDFromRoot(s.root, fi)
+	id, idErr := objectIDFromRoot(s.root, fi)
+	if idErr != nil {
+		return statInfo{}, idErr
+	}
+	return statInfo{id: id, mtime: mtimeFromTime(fi.ModTime())}, nil
 }
 
-// heldStat reads the identity and size of a held file from its live handle.
-func heldStat(f *os.File) (ObjectId, uint64, *Error) {
+// heldStat reads the identity, size and mtime of a held file from its live handle.
+func heldStat(f *os.File) (statInfo, *Error) {
 	fi, err := f.Stat()
 	if err != nil {
-		return ObjectId{}, 0, newError(ErrIo, "fstat on held handle failed")
+		return statInfo{}, newError(ErrIo, "fstat on held handle failed")
 	}
 	id, idErr := objectIDFromFile(f, fi)
 	if idErr != nil {
-		return ObjectId{}, 0, idErr
+		return statInfo{}, idErr
 	}
 	var size uint64
 	if fi.Size() > 0 {
 		size = uint64(fi.Size())
 	}
-	return id, size, nil
+	return statInfo{id: id, size: size, mtime: mtimeFromTime(fi.ModTime())}, nil
+}
+
+// mtimeFromTime is t as an Mtime: time.Time keeps the stat nanoseconds, and
+// Unix and Nanosecond are already floor-divided.
+func mtimeFromTime(t time.Time) Mtime {
+	return Mtime{Seconds: t.Unix(), Nanoseconds: uint32(t.Nanosecond())}
+}
+
+// open_regular, lookup and identity-bearing read_dir are not offered on these
+// hosts: os.Root opens no handle-relative no-follow leaf it can report a
+// parent identity for.
+func (s rootSys) openRegular(Profile, string, []string, int) (*os.File, statInfo, ObjectId, fsType, *Error) {
+	return nil, statInfo{}, ObjectId{}, fsType{}, newError(ErrUnsupportedCapability, "open_regular is not supported on this host")
+}
+
+func (s rootSys) lookup(Profile, []string, int) (LookupResult, *Error) {
+	return LookupResult{}, newError(ErrUnsupportedCapability, "lookup is not supported on this host")
 }
 
 type dirFrame struct {
@@ -372,7 +394,15 @@ func (s rootSys) createExclusive(profile Profile, _ string, components []string,
 	return f, id, unpolicedFsType, nil
 }
 
-func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxEntries int) ([]DirEntry, *Error) {
+func (s rootSys) readDir(profile Profile, components []string, maxHops int, req readDirRequest) ([]DirEntry, *ObjectId, *Error) {
+	if req.wantsIdentity() {
+		return nil, nil, newError(ErrUnsupportedCapability, "read_dir entry metadata and directory identity are not supported on this host")
+	}
+	entries, err := s.readDirPlain(profile, components, maxHops, req.maxEntries)
+	return entries, nil, err
+}
+
+func (s rootSys) readDirPlain(profile Profile, components []string, maxHops int, maxEntries int) ([]DirEntry, *Error) {
 	stack := []dirFrame{{handle: s.root, owned: false}}
 	// The closure reads stack at return, so frames pushed during the walk are closed too.
 	defer func() { closeStack(stack) }()

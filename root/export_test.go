@@ -18,9 +18,20 @@ func CreateExclusiveWithEnabled(r *Root, profile Profile, name string, opts Crea
 	return r.createExclusiveWith(profile, name, opts, enabled)
 }
 
-func ReadDirWithEnabled(r *Root, profile Profile, name string, opts ReadDirOptions, enabled []Profile) ([]DirEntry, *Error) {
+func ReadDirWithEnabled(r *Root, profile Profile, name string, opts ReadDirOptions, enabled []Profile) (DirListing, *Error) {
 	return r.readDirWith(profile, name, opts, enabled)
 }
+
+func OpenRegularWithEnabled(r *Root, profile Profile, name string, opts OpenRegularOptions, enabled []Profile) (*HeldFile, Stat, *Error) {
+	return r.openRegularWith(profile, name, opts, enabled)
+}
+
+func LookupWithEnabled(r *Root, profile Profile, name string, opts LookupOptions, enabled []Profile) (LookupResult, *Error) {
+	return r.lookupWith(profile, name, opts, enabled)
+}
+
+// MtimeFromWindowsTicks exposes the Windows timestamp conversion.
+func MtimeFromWindowsTicks(ticks int64) Mtime { return mtimeFromWindowsTicks(ticks) }
 
 func WalkWithEnabled(r *Root, profile Profile, name string, opts WalkOptions, enabled []Profile) (Walk, *Error) {
 	return r.walkWith(profile, name, opts, enabled)

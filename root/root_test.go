@@ -1513,7 +1513,8 @@ func (a fsprimsAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDi
 	if a.enabled == nil {
 		return a.r.ReadDirWith(prof, name, opts)
 	}
-	return root.ReadDirWithEnabled(a.r, prof, name, opts, a.enabled)
+	l, err := root.ReadDirWithEnabled(a.r, prof, name, opts, a.enabled)
+	return l.Entries, err
 }
 
 func (a fsprimsAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) (walkResult, *root.Error) {

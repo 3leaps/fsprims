@@ -111,3 +111,11 @@ func direntNameLen(rec []byte) (int, bool) {
 // heldPathLeaf is not available on Linux: the stored spelling of a directory
 // comes from its parent's listing.
 func heldPathLeaf(int) ([]byte, bool) { return nil, false }
+
+// openEntryProbe opens a directory entry on another device (a mount point or
+// a file mount) to read its filesystem type: an O_PATH no-follow handle,
+// which grants no data access and opens no device or FIFO.
+func openEntryProbe(dirFd int, name string, _ fileType) (int, bool) {
+	fd, err := openat(dirFd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	return fd, err == nil
+}

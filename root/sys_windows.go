@@ -292,3 +292,24 @@ func queryNormalizedNameLeaf(h windows.Handle) ([]uint16, *Error) {
 	}
 	return leaf, nil
 }
+
+// fileBasicInfo is FILE_BASIC_INFO.
+type fileBasicInfo struct {
+	CreationTime   int64
+	LastAccessTime int64
+	LastWriteTime  int64
+	ChangeTime     int64
+	FileAttributes uint32
+	_              uint32
+}
+
+// lastWriteTime is the FileBasicInfo LastWriteTime of h, converted exactly.
+func lastWriteTime(h windows.Handle) (Mtime, *Error) {
+	var info fileBasicInfo
+	// info is a live local of the stated size.
+	if err := windows.GetFileInformationByHandleEx(h, windows.FileBasicInfo,
+		(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		return Mtime{}, newError(ErrIo, "FileBasicInfo query failed")
+	}
+	return mtimeFromWindowsTicks(info.LastWriteTime), nil
+}
