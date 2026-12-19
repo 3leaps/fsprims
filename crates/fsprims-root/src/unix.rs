@@ -422,6 +422,10 @@ impl OsRoot {
                             // layer's device: read the type from the leaf's
                             // own handle before reading.
                             let id = stat_object_id(&st);
+                            #[cfg(test)]
+                            let leaf_type = fstype_fault::marked(&id)
+                                .unwrap_or_else(|| detect_fstype(fd.as_fd()));
+                            #[cfg(not(test))]
                             let leaf_type = detect_fstype(fd.as_fd());
                             leaf_type.require(Guarantee::Resolve)?;
                             if parent_identity {
@@ -1127,20 +1131,35 @@ fn walk_child_open(parent_fd: &OwnedFd, name: &str) -> rustix::io::Result<OwnedF
 /// unrecognised filesystem type, as a traversed mount of a refused type is.
 #[cfg(test)]
 pub(crate) mod fstype_fault {
-    use std::cell::Cell;
+    use std::cell::RefCell;
 
     use fsprims_core::ObjectId;
 
+    use crate::fstype::FsType;
+
     thread_local! {
-        static MARKED: Cell<Option<ObjectId>> = const { Cell::new(None) };
+        static MARKED: RefCell<Vec<(ObjectId, FsType)>> = const { RefCell::new(Vec::new()) };
     }
 
+    /// Classify only `id` (when set) as `unknown`, clearing other marks.
     pub(crate) fn mark(id: Option<ObjectId>) {
-        MARKED.with(|m| m.set(id));
+        MARKED
+            .with(|m| *m.borrow_mut() = id.map(|id| (id, FsType::unknown())).into_iter().collect());
     }
 
-    pub(super) fn is_marked(id: &ObjectId) -> bool {
-        MARKED.with(|m| m.get() == Some(*id))
+    /// Also classify `id` as `fstype`, as a mount of that type would be.
+    pub(crate) fn mark_as(id: ObjectId, fstype: FsType) {
+        MARKED.with(|m| m.borrow_mut().push((id, fstype)));
+    }
+
+    /// The type a test assigned to `id`, if any.
+    pub(super) fn marked(id: &ObjectId) -> Option<FsType> {
+        MARKED.with(|m| {
+            m.borrow()
+                .iter()
+                .find(|(marked, _)| marked == id)
+                .map(|(_, t)| t.clone())
+        })
     }
 }
 
@@ -1614,7 +1633,13 @@ fn observe_entry(
         (parent_id, &id),
         (ObjectId::Unix { device: p, .. }, ObjectId::Unix { device: c, .. }) if p == c
     );
-    let entry_type = if same_device {
+    #[cfg(test)]
+    let test_type = fstype_fault::marked(&id);
+    #[cfg(not(test))]
+    let test_type: Option<FsType> = None;
+    let entry_type = if let Some(t) = test_type {
+        t
+    } else if same_device {
         parent_type.clone()
     } else {
         mounted_entry_fstype(parent_fd, parent_id, parent_type, name, file_type, &id)?
@@ -1844,8 +1869,8 @@ fn fstype_below(
     child_fd: BorrowedFd<'_>,
 ) -> FsType {
     #[cfg(test)]
-    if fstype_fault::is_marked(child) {
-        return FsType::unknown();
+    if let Some(t) = fstype_fault::marked(child) {
+        return t;
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -2041,6 +2066,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn object_id_of(path: &std::path::Path) -> crate::ObjectId {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        crate::ObjectId::Unix {
+            device: meta.dev(),
+            inode: meta.ino(),
+        }
+    }
+
+    /// Clears the filesystem-type marks when dropped.
+    struct Unmark;
+
+    impl Drop for Unmark {
+        fn drop(&mut self) {
+            super::fstype_fault::mark(None);
+        }
+    }
+
+    /// A tree where `o` and `r` are on a filesystem type that refuses
+    /// identity (as overlayfs does) and `t` and `o/m` on one that allows it.
+    fn identity_split_fixture(s: &Scratch) -> (Root, Unmark) {
+        use super::fstype_fault;
+        use crate::fstype::FsType;
+        let root_dir = s.0.join("root");
+        for d in ["o/m", "r", "t"] {
+            std::fs::create_dir_all(root_dir.join(d)).unwrap();
+        }
+        std::fs::write(root_dir.join("t/f"), b"target").unwrap();
+        std::fs::write(root_dir.join("r/g"), b"refused").unwrap();
+        std::fs::write(root_dir.join("o/plain"), b"plain").unwrap();
+        std::os::unix::fs::symlink("../t/f", root_dir.join("o/ln")).unwrap();
+        std::os::unix::fs::symlink("../r/g", root_dir.join("o/bad")).unwrap();
+        let root = Root::open(&root_dir).unwrap();
+        fstype_fault::mark(None);
+        for d in ["o", "r"] {
+            fstype_fault::mark_as(
+                object_id_of(&root_dir.join(d)),
+                FsType::for_test("overlayfs", false),
+            );
+        }
+        for d in ["t", "o/m"] {
+            fstype_fault::mark_as(
+                object_id_of(&root_dir.join(d)),
+                FsType::for_test("ext4", true),
+            );
+        }
+        (root, Unmark)
+    }
+
+    #[test]
+    fn open_regular_applies_identity_to_a_followed_links_target_parent() {
+        let s = Scratch::new();
+        let (root, _unmark) = identity_split_fixture(&s);
+        let root_dir = s.0.join("root");
+        // A final link in an identity-refused parent, into an
+        // identity-capable directory: the target's parent is the one used.
+        let opened = root
+            .open_regular(Profile::Containment, "o/ln")
+            .expect("link into an identity-capable directory");
+        assert_eq!(opened.parent_identity, object_id_of(&root_dir.join("t")));
+        // A link into an identity-refused directory is refused.
+        let err = root
+            .open_regular(Profile::Containment, "o/bad")
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnsupportedCapability, "{err}");
+        // A non-link leaf (or a missing one) in the refused parent is refused
+        // before it is opened.
+        for name in ["o/plain", "o/missing"] {
+            let err = root.open_regular(Profile::Containment, name).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                ErrorKind::UnsupportedCapability,
+                "{name}: {err}"
+            );
+        }
+        // Lookup never follows the final link: its parent is refused.
+        let err = root.lookup(Profile::Containment, "o/ln").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnsupportedCapability, "{err}");
     }
 
     #[test]

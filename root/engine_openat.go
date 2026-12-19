@@ -261,7 +261,9 @@ func (s rootSys) openRegular(profile Profile, name string, components []string, 
 // admits the opened descriptor (admitOpenedLeaf). It returns the owned
 // descriptor, its fstat, its filesystem type, and the identity of the held
 // parent it was opened from. With identity set, the parent's type must allow
-// identity before the leaf is opened, and the leaf's type after.
+// identity before the leaf is opened, and the leaf's type after, except that
+// a final symbolic link under containment/v0 is followed first: the
+// requirement then applies to the parent and leaf of its target.
 func (s rootSys) openLeaf(profile Profile, components []string, maxHops int, identity bool) (int, unix.Stat_t, fsType, ObjectId, *Error) {
 	fail := func(err *Error) (int, unix.Stat_t, fsType, ObjectId, *Error) {
 		return -1, unix.Stat_t{}, fsType{}, ObjectId{}, err
@@ -293,11 +295,16 @@ func (s rootSys) openLeaf(profile Profile, components []string, maxHops int, ide
 		}
 
 		parent := stack[len(stack)-1]
-		if identity {
+		if identity && !parent.fstype.allowed(guaranteeIdentity) {
 			// The parent identity is part of the result: refused before the
-			// leaf is probed.
-			if err := parent.fstype.require(guaranteeIdentity); err != nil {
-				return fail(err)
+			// leaf is opened, unless the leaf is a link containment/v0
+			// follows elsewhere.
+			var lst unix.Stat_t
+			isLink := profile == ProfileContainment &&
+				fstatat(parent.fd, component, &lst, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+				fileTypeOf(&lst) == typeSymlink
+			if !isLink {
+				return fail(parent.fstype.require(guaranteeIdentity))
 			}
 		}
 		fd, err := openat(parent.fd, component, leafReadFlags, 0)
@@ -305,6 +312,14 @@ func (s rootSys) openLeaf(profile Profile, components []string, maxHops int, ide
 			st, leafType, aerr := admitOpenedLeaf(fd, identity)
 			if aerr != nil {
 				return fail(aerr)
+			}
+			if identity {
+				// The entry may have been replaced by a regular file since it
+				// was seen as a link.
+				if perr := parent.fstype.require(guaranteeIdentity); perr != nil {
+					_ = unix.Close(fd)
+					return fail(perr)
+				}
 			}
 			return fd, st, leafType, parent.id, nil
 		}

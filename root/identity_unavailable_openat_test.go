@@ -5,6 +5,7 @@
 package root_test
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -81,5 +82,78 @@ func TestIdentityUnavailableIsNotAMismatch(t *testing.T) {
 	_, err := root.OpenRootWith(filepath.Join(dir, "a"), root.RootOptions{ExpectedIdentity: &wrong})
 	if err == nil || err.Kind != root.ErrPolicyDenied || err.Reason != root.ReasonIdentityMismatch {
 		t.Fatalf("open_root mismatch: %v", err)
+	}
+}
+
+// identitySplitFixture builds a tree where o and r are marked as a type that
+// refuses identity (overlayfs) and t and o/m as one that allows it (ext4),
+// with o/ln -> ../t/f and o/bad -> ../r/g. The returned function removes the
+// marks.
+func identitySplitFixture(t *testing.T) (*root.Root, string, func()) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, d := range []string{"o/m", "r", "t"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(dir, "t", "f"), "target")
+	mustWrite(t, filepath.Join(dir, "r", "g"), "refused")
+	mustWrite(t, filepath.Join(dir, "o", "plain"), "plain")
+	for link, target := range map[string]string{"o/ln": "../t/f", "o/bad": "../r/g"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := mustOpenRoot(t, dir)
+	idOf := func(name string) root.ObjectId {
+		t.Helper()
+		res, err := r.Lookup(root.ProfileNoLinks, name)
+		if err != nil {
+			t.Fatalf("Lookup %s: %v", name, err)
+		}
+		return res.Identity
+	}
+	types := map[string]string{"o": "overlayfs", "r": "overlayfs", "t": "ext4", "o/m": "ext4"}
+	ids := map[string]root.ObjectId{}
+	for name := range types {
+		ids[name] = idOf(name)
+	}
+	var unmarks []func()
+	for name, typ := range types {
+		unmarks = append(unmarks, root.MarkFilesystemType(ids[name], typ))
+	}
+	return r, dir, func() {
+		for i := len(unmarks) - 1; i >= 0; i-- {
+			unmarks[i]()
+		}
+	}
+}
+
+// TestOpenRegularIdentityFollowsAFinalLink: under containment/v0 a final link
+// in an identity-refused parent is followed first, and the identity
+// requirement applies to the target's parent and leaf.
+func TestOpenRegularIdentityFollowsAFinalLink(t *testing.T) {
+	r, dir, unmark := identitySplitFixture(t)
+	defer unmark()
+	held, _, err := r.OpenRegular(root.ProfileContainment, "o/ln")
+	if err != nil {
+		t.Fatalf("link into an identity-capable directory: %v", err)
+	}
+	pid, ok := held.ParentIdentity()
+	_ = held.Close()
+	if want, _, ierr := independentIdentity(filepath.Join(dir, "t")); ierr != nil || !ok || pid != want {
+		t.Fatalf("parent_identity %+v (%v), want the target directory's %+v", pid, ok, want)
+	}
+	if _, _, err := r.OpenRegular(root.ProfileContainment, "o/bad"); err == nil || err.Kind != root.ErrUnsupportedCapability {
+		t.Fatalf("link into an identity-refused directory: %v, want unsupported_capability", err)
+	}
+	for _, name := range []string{"o/plain", "o/missing"} {
+		if _, _, err := r.OpenRegular(root.ProfileContainment, name); err == nil || err.Kind != root.ErrUnsupportedCapability {
+			t.Fatalf("%s: %v, want unsupported_capability", name, err)
+		}
+	}
+	if _, err := r.Lookup(root.ProfileContainment, "o/ln"); err == nil || err.Kind != root.ErrUnsupportedCapability {
+		t.Fatalf("lookup of the link: %v, want unsupported_capability", err)
 	}
 }
