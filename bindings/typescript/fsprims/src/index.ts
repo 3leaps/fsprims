@@ -14,6 +14,7 @@ import {
   type NativeErrorDto,
   type NativeObjectIdDto,
   type NativeWalkEntryDto,
+  type StatOutcomeDto,
 } from "./native";
 
 let cached: NativeBinding | undefined;
@@ -47,7 +48,8 @@ export type PolicyReason =
   | "reparse_refused"
   | "special_file"
   | "cross_device"
-  | "hop_limit";
+  | "hop_limit"
+  | "identity_mismatch";
 export type FileKind = "directory" | "regular_file" | "symlink" | "reparse_point" | "other";
 
 export type ObjectId =
@@ -131,10 +133,23 @@ export interface WalkResult {
   depthPruned: boolean;
 }
 
+/**
+ * Native last-modification time: whole seconds since 1970-01-01T00:00:00Z as
+ * a decimal int64 string (negative before it), and `0..999999999` nanoseconds
+ * past them.
+ */
+export interface Mtime {
+  seconds: string;
+  nanoseconds: number;
+}
+
+/** Metadata and identity of a held handle (`stat`). */
 export interface Stat {
   kind: FileKind;
   identity: ObjectId;
+  /** Size in bytes; present for, and only for, a regular file. */
   byteLength?: number;
+  mtime: Mtime;
 }
 
 export interface ReadResult {
@@ -232,6 +247,21 @@ function fromObjectId(id: ObjectId): NativeObjectIdDto {
   };
 }
 
+function toStat(res: StatOutcomeDto): Stat {
+  if (!res.ok || !res.kind || !res.identity || !res.mtime) {
+    throwFromNative(res.error);
+  }
+  const st: Stat = {
+    kind: res.kind as FileKind,
+    identity: toObjectId(res.identity),
+    mtime: { seconds: res.mtime.seconds, nanoseconds: res.mtime.nanoseconds },
+  };
+  if (res.kind === "regular_file" && res.size !== undefined) {
+    st.byteLength = res.size;
+  }
+  return st;
+}
+
 function toNativeCaps(caps?: RequestCapabilities): NativeCapabilitiesDto | undefined {
   if (!caps) return undefined;
   return {
@@ -309,14 +339,7 @@ export class HeldFile {
   stat(options?: StatOptions): Stat {
     const gen = options?.lifetimeGeneration ?? this.generation;
     const res = native().statFileNative(this.handleId, gen, toNativeCaps(options?.capabilities));
-    if (!res.ok || !res.kind || !res.identity) {
-      throwFromNative(res.error);
-    }
-    return {
-      kind: res.kind as FileKind,
-      identity: toObjectId(res.identity),
-      byteLength: res.size,
-    };
+    return toStat(res);
   }
 
   close(): void {
@@ -394,14 +417,7 @@ export class Root {
   stat(options?: StatOptions): Stat {
     const gen = options?.lifetimeGeneration ?? this.generation;
     const res = native().statRootNative(this.handleId, gen, toNativeCaps(options?.capabilities));
-    if (!res.ok || !res.kind || !res.identity) {
-      throwFromNative(res.error);
-    }
-    return {
-      kind: res.kind as FileKind,
-      identity: toObjectId(res.identity),
-      byteLength: res.size,
-    };
+    return toStat(res);
   }
 
   /** Resolve `name` under `profile`, read at most `maxBytes` bytes, and close the leaf handle. */
