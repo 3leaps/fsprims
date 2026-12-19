@@ -186,6 +186,24 @@ func TestReadDirMaxEntriesBoundary(t *testing.T) {
 	}
 }
 
+// TestBoundedReaderOverflowIsSticky: once a read past the bound fails with
+// bound_exceeded, every later read fails the same way, never with io.EOF or
+// data, even though the source is drained.
+func TestBoundedReaderOverflowIsSticky(t *testing.T) {
+	br := root.NewBoundedReader(strings.NewReader("abcde"), 4)
+	buf := make([]byte, 4)
+	if n, err := br.Read(buf); n != 4 || err != nil || string(buf) != "abcd" {
+		t.Fatalf("read 1: %d %q %v", n, buf[:n], err)
+	}
+	for i := 2; i <= 4; i++ {
+		n, err := br.Read(buf)
+		var fe *root.Error
+		if n != 0 || !errors.As(err, &fe) || fe.Kind != root.ErrBoundExceeded {
+			t.Fatalf("read %d: %d, %v; want 0, bound_exceeded", i, n, err)
+		}
+	}
+}
+
 // TestBoundedReaderRefusesOverflow: a stream at the bound reads to a clean
 // EOF; one byte more fails with bound_exceeded and never with EOF.
 func TestBoundedReaderRefusesOverflow(t *testing.T) {

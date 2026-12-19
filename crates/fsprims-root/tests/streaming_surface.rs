@@ -222,6 +222,39 @@ fn bounded_reader_refuses_rather_than_truncates() {
     }
 }
 
+#[test]
+fn bounded_reader_overflow_is_sticky() {
+    let bound = 4u64;
+    let data: &[u8] = b"abcde";
+    let mut r = BoundedReader::new(data, bound);
+    let mut buf = [0u8; 4];
+    // Read 1 delivers the bound.
+    assert_eq!(r.read(&mut buf).unwrap(), 4);
+    assert_eq!(&buf, b"abcd");
+    // Read 2 finds the extra byte and refuses.
+    let kind_of = |res: std::io::Result<usize>| match res {
+        Ok(n) => panic!("read after overflow returned Ok({n})"),
+        Err(e) => {
+            let inner = e
+                .get_ref()
+                .and_then(|i| i.downcast_ref::<fsprims_root::Error>())
+                .map(fsprims_root::Error::kind);
+            (e.kind(), inner)
+        }
+    };
+    let want = (
+        std::io::ErrorKind::FileTooLarge,
+        Some(ErrorKind::BoundExceeded),
+    );
+    assert_eq!(kind_of(r.read(&mut buf)), want);
+    // Reads 3 and 4 stay refused: the source is drained, but the overflow
+    // already happened, so neither end of input nor data may follow.
+    assert_eq!(kind_of(r.read(&mut buf)), want);
+    assert_eq!(kind_of(r.read(&mut buf)), want);
+    // An empty read is still a no-op.
+    assert_eq!(r.read(&mut []).unwrap(), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn open_regular_refuses_a_fifo_without_blocking() {

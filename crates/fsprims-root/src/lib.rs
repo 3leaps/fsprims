@@ -450,14 +450,16 @@ pub struct OpenedRegular {
 /// It never reports end of input early: once `max_bytes` have been read, the
 /// next read probes the underlying reader for one more byte and fails with
 /// [`std::io::ErrorKind::FileTooLarge`], carrying an fsprims [`Error`] of kind
-/// [`ErrorKind::BoundExceeded`], if one is there. The bytes already returned
-/// are a prefix; a caller that needs all-or-nothing must buffer until the
+/// [`ErrorKind::BoundExceeded`], if one is there. The refusal is sticky: every
+/// later non-empty read fails the same way. The bytes already returned are a
+/// prefix; a caller that needs all-or-nothing must buffer until the
 /// read reaches the end without error.
 #[derive(Debug)]
 pub struct BoundedReader<R> {
     inner: R,
     max_bytes: u64,
     consumed: u64,
+    exceeded: bool,
 }
 
 impl<R: Read> BoundedReader<R> {
@@ -467,6 +469,7 @@ impl<R: Read> BoundedReader<R> {
             inner,
             max_bytes,
             consumed: 0,
+            exceeded: false,
         }
     }
 
@@ -499,13 +502,19 @@ impl<R: Read> Read for BoundedReader<R> {
         if buf.is_empty() {
             return Ok(0);
         }
+        if self.exceeded {
+            return Err(Self::bound_exceeded());
+        }
         let remaining = self.max_bytes - self.consumed;
         if remaining == 0 {
             let mut probe = [0u8; 1];
             return loop {
                 match self.inner.read(&mut probe) {
                     Ok(0) => break Ok(0),
-                    Ok(_) => break Err(Self::bound_exceeded()),
+                    Ok(_) => {
+                        self.exceeded = true;
+                        break Err(Self::bound_exceeded());
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(e) => break Err(e),
                 }
