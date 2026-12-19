@@ -1133,6 +1133,10 @@ func (r *Root) walkWith(profile Profile, name string, opts WalkOptions, enabled 
 	return w, nil
 }
 
+// readDirMetadataHook, when set by a test, runs before each entry of a
+// metadata read_dir is observed. Nil outside tests.
+var readDirMetadataHook func(name string)
+
 // walkDescentHook, when set by a test, runs before every walk descent open
 // with the name about to be opened, so the entry can be replaced between its
 // observation and its descent. Nil outside tests.

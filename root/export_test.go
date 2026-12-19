@@ -43,3 +43,10 @@ func ArmWalkDescentHook(hook func(name string)) (disarm func()) {
 	walkDescentHook = hook
 	return func() { walkDescentHook = nil }
 }
+
+// ArmReadDirMetadataHook runs hook before each metadata read_dir entry is
+// observed, with the entry's name, and returns the function that disarms it.
+func ArmReadDirMetadataHook(hook func(name string)) (disarm func()) {
+	readDirMetadataHook = hook
+	return func() { readDirMetadataHook = nil }
+}

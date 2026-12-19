@@ -593,8 +593,16 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, req 
 			if len(entries) >= req.maxEntries {
 				return newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
 			}
+			if readDirMetadataHook != nil {
+				readDirMetadataHook(name)
+			}
 			info, err := observeEntryHandle(target, name, kind == KindRegularFile)
 			if err != nil {
+				// The listing is refused whole: not_found would suggest the
+				// listed directory is missing.
+				if err.Kind == ErrNotFound {
+					return newError(ErrIo, "a listed entry vanished before its metadata was read")
+				}
 				return err
 			}
 			e := DirEntry{Name: name, Kind: kind, Identity: &info.id, Mtime: &info.mtime}

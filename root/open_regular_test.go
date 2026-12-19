@@ -187,6 +187,35 @@ func TestReadDirMaxEntriesBoundary(t *testing.T) {
 	}
 }
 
+// TestReadDirMetadataVanishedEntryIsIoError: an entry removed between
+// enumeration and its metadata read refuses the whole listing with io_error,
+// not not_found (the listed directory is still there).
+func TestReadDirMetadataVanishedEntryIsIoError(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "d", "a"), "a")
+	mustWrite(t, filepath.Join(dir, "d", "b"), "b")
+	r := mustOpenRoot(t, dir)
+	removed := false
+	defer root.ArmReadDirMetadataHook(func(name string) {
+		if !removed {
+			removed = true
+			if err := os.Remove(filepath.Join(dir, "d", name)); err != nil {
+				t.Errorf("remove %s: %v", name, err)
+			}
+		}
+	})()
+	l, err := r.ReadDirListing(root.ProfileNoLinks, "d", root.ReadDirOptions{MaxEntries: 8, Metadata: true})
+	if !removed {
+		t.Fatal("the metadata hook never ran")
+	}
+	if err == nil || err.Kind != root.ErrIo {
+		t.Fatalf("listing with a vanished entry: %+v, %v; want io_error", l, err)
+	}
+	if l.Entries != nil || l.DirectoryIdentity != nil {
+		t.Fatalf("a refused listing returned %d entries", len(l.Entries))
+	}
+}
+
 // TestByteLengthSerializesForRegularFilesOnly: lookup, stat and metadata
 // read_dir results serialize byte_length for a regular file, zero included,
 // and for no other kind.

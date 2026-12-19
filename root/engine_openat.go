@@ -525,8 +525,16 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, req 
 			if len(entries) >= req.maxEntries {
 				return newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
 			}
+			if readDirMetadataHook != nil {
+				readDirMetadataHook(entryName)
+			}
 			e, merr := observeEntry(held, entryName)
 			if merr != nil {
+				// The listing is refused whole: not_found would suggest the
+				// listed directory is missing.
+				if merr.Kind == ErrNotFound {
+					return newError(ErrIo, "a listed entry vanished before its metadata was read")
+				}
 				return merr
 			}
 			entries = append(entries, DirEntry{Name: entryName, Kind: e.kind, Identity: &e.info.id, Mtime: &e.info.mtime})
@@ -563,7 +571,7 @@ type observedEntry struct {
 // observeEntry observes name in the held directory without following it:
 // fstatat(AT_SYMLINK_NOFOLLOW) relative to the held descriptor, then the
 // entry's filesystem type must allow identity. An entry gone by then is
-// not_found.
+// not_found (read_dir refuses the listing with io_error).
 func observeEntry(parent frame, name string) (observedEntry, *Error) {
 	var st unix.Stat_t
 	if err := fstatat(parent.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {

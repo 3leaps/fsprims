@@ -713,6 +713,8 @@ impl OsRoot {
                 Some(dir_id) if opts.metadata => {
                     // An entry that vanished since it was listed fails the
                     // listing; it is not a missing requested name.
+                    #[cfg(test)]
+                    read_dir_fault::before_observe(entry_name);
                     let (st, _) = observe_entry(
                         target_dir,
                         dir_id,
@@ -1160,6 +1162,35 @@ pub(crate) mod fstype_fault {
                 .find(|(marked, _)| marked == id)
                 .map(|(_, t)| t.clone())
         })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod read_dir_fault {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut(&str)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `hook` before each metadata `read_dir` entry is observed on this
+    /// thread.
+    pub(crate) fn arm(hook: impl FnMut(&str) + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(crate) fn disarm() {
+        HOOK.with(|h| *h.borrow_mut() = None);
+    }
+
+    pub(super) fn before_observe(name: &str) {
+        HOOK.with(|h| {
+            if let Some(hook) = h.borrow_mut().as_mut() {
+                hook(name);
+            }
+        });
     }
 }
 
@@ -2165,6 +2196,35 @@ mod tests {
         }
         // The same mount point seen from a capable parent is observed.
         assert!(root.lookup(Profile::NoLinks, "t/f").is_ok());
+    }
+
+    #[test]
+    fn read_dir_metadata_vanished_entry_is_io_error() {
+        use super::read_dir_fault;
+        use crate::ReadDirOptions;
+        let s = Scratch::new();
+        let root_dir = s.0.join("root");
+        std::fs::create_dir_all(root_dir.join("d")).unwrap();
+        std::fs::write(root_dir.join("d/a"), b"a").unwrap();
+        std::fs::write(root_dir.join("d/b"), b"b").unwrap();
+        let root = Root::open(&root_dir).unwrap();
+        let dir = root_dir.join("d");
+        let removed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = removed.clone();
+        read_dir_fault::arm(move |name| {
+            if !flag.replace(true) {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+        });
+        let opts = ReadDirOptions {
+            metadata: true,
+            ..ReadDirOptions::default()
+        };
+        let got = root.read_dir_listing(Profile::NoLinks, "d", &opts);
+        read_dir_fault::disarm();
+        assert!(removed.get(), "the metadata hook never ran");
+        let err = got.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Io, "{err}");
     }
 
     #[test]
