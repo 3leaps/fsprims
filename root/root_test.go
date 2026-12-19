@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,20 +30,23 @@ type corpusFile struct {
 }
 
 type corpusCase struct {
-	ID              string          `json:"id"`
-	Operation       string          `json:"operation"`
-	Profile         string          `json:"profile"`
-	Name            string          `json:"name"`
-	MaxBytes        *uint64         `json:"max_bytes,omitempty"`
-	MaxEntries      *int            `json:"max_entries,omitempty"`
-	MaxDepth        *int            `json:"max_depth,omitempty"`
-	MaxSymlinkHops  *int            `json:"max_symlink_hops,omitempty"`
-	IncludeIdentity bool            `json:"include_identity,omitempty"`
-	Request         *requestCapsRaw `json:"request,omitempty"`
-	AccessRequest   *accessReqRaw   `json:"access_request,omitempty"`
-	Runtime         *runtimeRaw     `json:"runtime,omitempty"`
-	Recipe          []recipeNode    `json:"recipe"`
-	Expected        expectedRaw     `json:"expected"`
+	ID              string  `json:"id"`
+	Operation       string  `json:"operation"`
+	Profile         string  `json:"profile"`
+	Name            string  `json:"name"`
+	MaxBytes        *uint64 `json:"max_bytes,omitempty"`
+	MaxEntries      *int    `json:"max_entries,omitempty"`
+	MaxDepth        *int    `json:"max_depth,omitempty"`
+	MaxSymlinkHops  *int    `json:"max_symlink_hops,omitempty"`
+	IncludeIdentity bool    `json:"include_identity,omitempty"`
+	Metadata        bool    `json:"metadata,omitempty"`
+	// ExpectedDirectoryIdentity is read_dir's expected_directory_identity.
+	ExpectedDirectoryIdentity map[string]interface{} `json:"expected_directory_identity,omitempty"`
+	Request                   *requestCapsRaw        `json:"request,omitempty"`
+	AccessRequest             *accessReqRaw          `json:"access_request,omitempty"`
+	Runtime                   *runtimeRaw            `json:"runtime,omitempty"`
+	Recipe                    []recipeNode           `json:"recipe"`
+	Expected                  expectedRaw            `json:"expected"`
 }
 
 type requestCapsRaw struct {
@@ -78,6 +82,49 @@ type runtimeRaw struct {
 	MountFSRefusedOps []mountFSRefusedRaw `json:"mount_fs_refused_ops,omitempty"`
 	// WalkEntryIdentitySupported is whether a walk can report entry identity.
 	WalkEntryIdentitySupported bool `json:"walk_entry_identity_supported,omitempty"`
+	// ReadDirEntryMetadataSupported is whether read_dir can report entry
+	// metadata (metadata: true).
+	ReadDirEntryMetadataSupported bool `json:"read_dir_entry_metadata_supported,omitempty"`
+	// RootIdentity is the held root's symbolic identity (the parent identity
+	// of a direct child).
+	RootIdentity map[string]interface{} `json:"root_identity,omitempty"`
+	// PreOpen is an open_regular acquired before Mutations are applied.
+	PreOpen   *preOpenRaw   `json:"pre_open,omitempty"`
+	Mutations []mutationRaw `json:"mutations,omitempty"`
+}
+
+type preOpenRaw struct {
+	Name    string `json:"name"`
+	Profile string `json:"profile"`
+}
+
+// mutationRaw is one step applied while the pre_open handle is held: rename
+// (from, to), mkdir (path, identity, mtime) or hardlink (target, path).
+type mutationRaw struct {
+	Op       string                 `json:"op"`
+	From     string                 `json:"from,omitempty"`
+	To       string                 `json:"to,omitempty"`
+	Path     string                 `json:"path,omitempty"`
+	Target   string                 `json:"target,omitempty"`
+	Identity map[string]interface{} `json:"identity,omitempty"`
+	Mtime    *mtimeRaw              `json:"mtime,omitempty"`
+}
+
+// mtimeRaw is the contract mtime shape.
+type mtimeRaw struct {
+	Seconds     string `json:"seconds"`
+	Nanoseconds int64  `json:"nanoseconds"`
+}
+
+func mtimeOf(m root.Mtime) *mtimeRaw {
+	return &mtimeRaw{Seconds: strconv.FormatInt(m.Seconds, 10), Nanoseconds: int64(m.Nanoseconds)}
+}
+
+// heldMetadataRaw is a live handle's symbolic stat metadata.
+type heldMetadataRaw struct {
+	Kind       string    `json:"kind"`
+	ByteLength *uint64   `json:"byte_length,omitempty"`
+	Mtime      *mtimeRaw `json:"mtime,omitempty"`
 }
 
 type mountFSRefusedRaw struct {
@@ -95,6 +142,7 @@ type liveHandleRaw struct {
 	Handle     string                 `json:"handle"`
 	Generation int                    `json:"generation"`
 	Object     map[string]interface{} `json:"object"`
+	Metadata   *heldMetadataRaw       `json:"metadata,omitempty"`
 }
 
 type recipeNode struct {
@@ -106,6 +154,7 @@ type recipeNode struct {
 	// Identity is the node's observational stat identity, reported on a walk
 	// entry when include_identity is requested.
 	Identity map[string]interface{} `json:"identity,omitempty"`
+	Mtime    *mtimeRaw              `json:"mtime,omitempty"`
 }
 
 // length is the recipe's stated byte_length, 0 when the recipe omits it.
@@ -116,8 +165,9 @@ func (n recipeNode) length() uint64 {
 	return *n.ByteLength
 }
 
-// expectedEntry is a read_dir entry (name, kind) or a walk entry
-// (observed_path, kind, depth, descent, and identity when requested).
+// expectedEntry is a read_dir entry (name, kind, and identity, mtime and
+// byte_length under metadata) or a walk entry (observed_path, kind, depth,
+// descent, and identity when requested).
 type expectedEntry struct {
 	Name         string                 `json:"name,omitempty"`
 	Kind         string                 `json:"kind"`
@@ -125,6 +175,8 @@ type expectedEntry struct {
 	Depth        int                    `json:"depth,omitempty"`
 	Descent      string                 `json:"descent,omitempty"`
 	Identity     map[string]interface{} `json:"identity,omitempty"`
+	Mtime        *mtimeRaw              `json:"mtime,omitempty"`
+	ByteLength   *uint64                `json:"byte_length,omitempty"`
 }
 
 type expectedRaw struct {
@@ -140,6 +192,13 @@ type expectedRaw struct {
 	PreservesNodes []string               `json:"preserves_nodes,omitempty"`
 	Identity       map[string]interface{} `json:"identity,omitempty"`
 	SameObject     *bool                  `json:"same_object,omitempty"`
+	Kind           string                 `json:"kind,omitempty"`
+	Mtime          *mtimeRaw              `json:"mtime,omitempty"`
+	ParentIdentity map[string]interface{} `json:"parent_identity,omitempty"`
+	// DirectoryIdentity is read_dir's directory_identity.
+	DirectoryIdentity            map[string]interface{} `json:"directory_identity,omitempty"`
+	MatchesPreOpenIdentity       *bool                  `json:"matches_pre_open_identity,omitempty"`
+	MatchesPreOpenParentIdentity *bool                  `json:"matches_pre_open_parent_identity,omitempty"`
 }
 
 // walkRow is one walk entry as graded: (observed_path, kind, depth, descent,
@@ -167,6 +226,15 @@ type evalOutcome struct {
 	ObservedPath []string
 	Identity     map[string]interface{}
 	SameObject   *bool
+	Kind         string
+	Mtime        *mtimeRaw
+	// ParentIdentity and DirectoryIdentity are lookup/open_regular's
+	// parent_identity and read_dir's directory_identity.
+	ParentIdentity    map[string]interface{}
+	DirectoryIdentity map[string]interface{}
+	// MatchesPreOpen* are set when the case acquired a pre_open handle.
+	MatchesPreOpenIdentity       *bool
+	MatchesPreOpenParentIdentity *bool
 }
 
 func loadCorpus(t *testing.T) corpusFile {
@@ -319,25 +387,44 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 				table[h.Handle] = h
 			}
 		}
-		lookup := func(ref string, gen int) (map[string]interface{}, *root.Error) {
+		lookupItem := func(ref string, gen int) (liveHandleRaw, *root.Error) {
 			item, ok := table[ref]
 			if !ok || item.Generation != gen {
-				return nil, &root.Error{Kind: root.ErrIo}
+				return liveHandleRaw{}, &root.Error{Kind: root.ErrIo}
 			}
-			return item.Object, nil
+			return item, nil
+		}
+		lookup := func(ref string, gen int) (map[string]interface{}, *root.Error) {
+			item, err := lookupItem(ref, gen)
+			return item.Object, err
 		}
 		if op == root.OpStat {
-			left, err := lookup(req.Handle, req.LifetimeGeneration)
+			item, err := lookupItem(req.Handle, req.LifetimeGeneration)
 			if err != nil {
 				return outcomeFromError(err)
 			}
+			left := item.Object
 			if req.Capabilities.NoXdev || req.Capabilities.Adversary == string(root.AdversaryConcurrentRenameResistant) {
 				return outcomeFromError(&root.Error{Kind: root.ErrUnsupportedCapability})
 			}
 			if fsRefused.root[c.Operation] {
 				return unsupported()
 			}
-			return evalOutcome{Outcome: "accepted", Identity: left}
+			// A handle without stated metadata is a regular file of length 0
+			// with mtime 0 (the interpreter's default).
+			meta := heldMetadataRaw{Kind: "regular_file"}
+			if item.Metadata != nil {
+				meta = *item.Metadata
+			}
+			out := evalOutcome{Outcome: "accepted", Identity: left, Kind: meta.Kind, Mtime: orZeroMtime(meta.Mtime)}
+			if meta.Kind == "regular_file" {
+				n := uint64(0)
+				if meta.ByteLength != nil {
+					n = *meta.ByteLength
+				}
+				out.ByteLength = &n
+			}
+			return out
 		}
 		left, err := lookup(req.LeftHandle, req.LeftGeneration)
 		if err != nil {
@@ -394,8 +481,14 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 				return outcomeFromError(&root.Error{Kind: root.ErrWrongType})
 			}
 		}
-		if req.ExpectedIdentity != nil && !reflect.DeepEqual(binding.Identity, req.ExpectedIdentity) {
-			return outcomeFromError(&root.Error{Kind: root.ErrIo})
+		if req.ExpectedIdentity != nil {
+			// No observed identity is an unavailable identity, never a mismatch.
+			if binding.Identity == nil {
+				return unsupported()
+			}
+			if !reflect.DeepEqual(binding.Identity, req.ExpectedIdentity) {
+				return outcomeFromError(&root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonIdentityMismatch})
+			}
 		}
 		return evalOutcome{Outcome: "accepted", ResolvedPath: binding.Path}
 	}
@@ -404,6 +497,9 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 	components, err := root.AdmittedComponents(c.Name, prof, false)
 	if err != nil {
 		return outcomeFromError(err)
+	}
+	if last := components[len(components)-1]; op == root.OpLookup && (last == "." || last == "..") {
+		return outcomeFromError(&root.Error{Kind: root.ErrInvalidName})
 	}
 	var reqCaps requestCapsRaw
 	if c.Request != nil {
@@ -419,7 +515,9 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 	if reqCaps.NoXdev && !noXdevAvail {
 		return outcomeFromError(&root.Error{Kind: root.ErrUnsupportedCapability})
 	}
-	if fsRefused.root[c.Operation] {
+	// open_regular and lookup are refused by the type of the filesystem the
+	// parent and leaf are on, not the root's alone.
+	if fsRefused.root[c.Operation] && op != root.OpOpenRegular && op != root.OpLookup {
 		return unsupported()
 	}
 	maxHops := root.DefaultMaxSymlinkHops
@@ -485,6 +583,37 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 		return current, nil
 	}
 
+	dirIdentity := func(dir string) map[string]interface{} {
+		if dir == "" {
+			if c.Runtime == nil {
+				return nil
+			}
+			return c.Runtime.RootIdentity
+		}
+		return tree[dir].Identity
+	}
+	isMount := func(p string) bool {
+		_, ok := fsRefused.mounts[p]
+		return ok
+	}
+	if op == root.OpLookup {
+		return evaluateLogicalLookup(c, tree, components, walk, dirIdentity, isMount, fsRefused, reqCaps.NoXdev)
+	}
+	if op == root.OpOpenRegular {
+		return evaluateLogicalOpenRegular(c, tree, components, maxHops, dirIdentity, isMount, fsRefused, reqCaps.NoXdev)
+	}
+	runtimeOf := c.Runtime
+	if runtimeOf == nil {
+		runtimeOf = &runtimeRaw{}
+	}
+	// Capability selection precedes resolution.
+	if op == root.OpReadDir && c.Metadata && !runtimeOf.ReadDirEntryMetadataSupported {
+		return unsupported()
+	}
+	if op == root.OpWalk && c.IncludeIdentity && !runtimeOf.WalkEntryIdentitySupported {
+		return unsupported()
+	}
+
 	if op == root.OpCreateExclusive {
 		dirPath, walkErr := walk(components[:len(components)-1])
 		if walkErr != nil {
@@ -531,6 +660,18 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 		if !isDirKind(node.Kind) {
 			return outcomeFromError(&root.Error{Kind: root.ErrWrongType})
 		}
+		var dirID map[string]interface{}
+		if c.Metadata || c.ExpectedDirectoryIdentity != nil {
+			if fsRefused.effective(resolved)["stat"] {
+				return unsupported()
+			}
+			if dirID = dirIdentity(resolved); dirID == nil {
+				return unsupported()
+			}
+			if c.ExpectedDirectoryIdentity != nil && !reflect.DeepEqual(dirID, c.ExpectedDirectoryIdentity) {
+				return outcomeFromError(&root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonIdentityMismatch})
+			}
+		}
 		maxEntries := root.MaxReadDirEntries
 		if c.MaxEntries != nil {
 			maxEntries = *c.MaxEntries
@@ -559,15 +700,34 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 			case "fifo":
 				kind = "other"
 			}
-			entries = append(entries, expectedEntry{Name: entryName, Kind: kind})
+			entry := expectedEntry{Name: entryName, Kind: kind}
+			if c.Metadata {
+				if reqCaps.NoXdev && tree[k].Kind == "mount_boundary" {
+					return outcomeFromError(&root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonCrossDevice})
+				}
+				if fsRefused.effective(k)["stat"] || tree[k].Identity == nil {
+					return unsupported()
+				}
+				entry.Identity = tree[k].Identity
+				entry.Mtime = orZeroMtime(tree[k].Mtime)
+				if kind == "regular_file" {
+					n := tree[k].length()
+					entry.ByteLength = &n
+				}
+			}
+			entries = append(entries, entry)
 			if len(entries) > maxEntries {
 				return outcomeFromError(&root.Error{Kind: root.ErrBoundExceeded})
 			}
 		}
+		if entries == nil {
+			entries = []expectedEntry{}
+		}
 		return evalOutcome{
-			Outcome:      "accepted",
-			ResolvedPath: resolved,
-			Entries:      entries,
+			Outcome:           "accepted",
+			ResolvedPath:      resolved,
+			Entries:           entries,
+			DirectoryIdentity: dirID,
 		}
 	}
 
@@ -587,6 +747,282 @@ func evaluateLogicalCase(c corpusCase, tree map[string]recipeNode) evalOutcome {
 		ResolvedPath: resolved,
 		ByteLength:   &length,
 	}
+}
+
+// orZeroMtime is m, or the interpreter's default mtime (0 s, 0 ns).
+func orZeroMtime(m *mtimeRaw) *mtimeRaw {
+	if m == nil {
+		return &mtimeRaw{Seconds: "0"}
+	}
+	out := *m
+	return &out
+}
+
+// observedKindOf is the kind an entry of recipe kind k is observed as.
+func observedKindOf(k string) string {
+	switch k {
+	case "mount_boundary":
+		return "directory"
+	case "fifo":
+		return "other"
+	}
+	return k
+}
+
+// evaluateLogicalLookup is the contract's lookup: the parent is resolved like
+// a read_dir directory, then the final component is observed without
+// following it, in the interpreter's check order.
+func evaluateLogicalLookup(c corpusCase, tree map[string]recipeNode, components []string,
+	walk func([]string) (string, error), dirIdentity func(string) map[string]interface{},
+	isMount func(string) bool, fsRefused fsRefusal, noXdev bool) evalOutcome {
+	unsupported := outcomeFromError(&root.Error{Kind: root.ErrUnsupportedCapability})
+	parentDir, err := walk(components[:len(components)-1])
+	if err != nil {
+		return outcomeFromError(err)
+	}
+	if !isDirKind(tree[parentDir].Kind) {
+		return outcomeFromError(&root.Error{Kind: root.ErrWrongType})
+	}
+	if fsRefused.effective(parentDir)["stat"] {
+		return unsupported
+	}
+	parentID := dirIdentity(parentDir)
+	if parentID == nil {
+		return unsupported
+	}
+	target := joinPath(parentDir, components[len(components)-1])
+	if !isMount(target) && fsRefused.effective(parentDir)["lookup"] {
+		return unsupported
+	}
+	node, ok := tree[target]
+	if !ok {
+		return outcomeFromError(&root.Error{Kind: root.ErrNotFound})
+	}
+	prof := root.Profile(c.Profile)
+	switch {
+	case node.OutsideRoot:
+		return outcomeFromError(&root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonEscape})
+	case noXdev && node.Kind == "mount_boundary":
+		return outcomeFromError(&root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonCrossDevice})
+	case node.Kind == "symlink" && prof == root.ProfileNoLinks:
+		return outcomeFromError(&root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonLinkRefused})
+	case node.Kind == "reparse_point" && prof == root.ProfileNoLinks:
+		return outcomeFromError(&root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonReparseRefused})
+	}
+	if leafRefused := fsRefused.effective(target); leafRefused["lookup"] || leafRefused["stat"] {
+		return unsupported
+	}
+	if node.Identity == nil {
+		return unsupported
+	}
+	out := evalOutcome{
+		Outcome:        "accepted",
+		ResolvedPath:   target,
+		Kind:           observedKindOf(node.Kind),
+		Identity:       node.Identity,
+		Mtime:          orZeroMtime(node.Mtime),
+		ParentIdentity: parentID,
+	}
+	if out.Kind == "regular_file" {
+		n := node.length()
+		out.ByteLength = &n
+	}
+	return out
+}
+
+// evaluateLogicalOpenRegular is the contract's open_regular: open_read's
+// resolution, where a final link under containment/v0 is expanded and the
+// parent is the directory holding the resolved regular file, in the
+// interpreter's check order.
+func evaluateLogicalOpenRegular(c corpusCase, tree map[string]recipeNode, components []string, maxHops int,
+	dirIdentity func(string) map[string]interface{}, isMount func(string) bool, fsRefused fsRefusal, noXdev bool) evalOutcome {
+	refuse := func(kind root.ErrorKind, reason root.PolicyReason) evalOutcome {
+		return outcomeFromError(&root.Error{Kind: kind, Reason: reason})
+	}
+	prof := root.Profile(c.Profile)
+	pending := append([]string(nil), components...)
+	current, hops := "", 0
+	for {
+		if !isDirKind(tree[current].Kind) {
+			return refuse(root.ErrWrongType, "")
+		}
+		if tree[current].OutsideRoot {
+			return refuse(root.ErrPolicyDenied, root.ReasonEscape)
+		}
+		if len(pending) == 0 {
+			return refuse(root.ErrWrongType, "")
+		}
+		if len(pending) > 1 || pending[0] == "." || pending[0] == ".." {
+			comp := pending[0]
+			pending = pending[1:]
+			switch comp {
+			case ".":
+				continue
+			case "..":
+				if current == "" {
+					return refuse(root.ErrPolicyDenied, root.ReasonEscape)
+				}
+				current = parentPath(current)
+				continue
+			}
+			next := joinPath(current, comp)
+			node, ok := tree[next]
+			switch {
+			case !ok:
+				return refuse(root.ErrNotFound, "")
+			case node.OutsideRoot:
+				return refuse(root.ErrPolicyDenied, root.ReasonEscape)
+			case noXdev && node.Kind == "mount_boundary":
+				return refuse(root.ErrPolicyDenied, root.ReasonCrossDevice)
+			case node.Kind == "symlink":
+				if prof == root.ProfileNoLinks {
+					return refuse(root.ErrPolicyDenied, root.ReasonLinkRefused)
+				}
+				if hops >= maxHops {
+					return refuse(root.ErrPolicyDenied, root.ReasonHopLimit)
+				}
+				hops++
+				parts, admErr := root.AdmittedComponents(node.Target, prof, true)
+				if admErr != nil {
+					return outcomeFromError(admErr)
+				}
+				pending = append(parts, pending...)
+				continue
+			case node.Kind == "fifo":
+				return refuse(root.ErrPolicyDenied, root.ReasonSpecialFile)
+			}
+			current = next
+			continue
+		}
+		target := joinPath(current, pending[0])
+		candidate, exists := tree[target]
+		if prof == root.ProfileContainment && exists && !candidate.OutsideRoot && candidate.Kind == "symlink" {
+			if hops >= maxHops {
+				return refuse(root.ErrPolicyDenied, root.ReasonHopLimit)
+			}
+			hops++
+			parts, admErr := root.AdmittedComponents(candidate.Target, prof, true)
+			if admErr != nil {
+				return outcomeFromError(admErr)
+			}
+			pending = parts
+			continue
+		}
+		parentRefused := fsRefused.effective(current)
+		if parentRefused["stat"] {
+			return refuse(root.ErrUnsupportedCapability, "")
+		}
+		parentID := dirIdentity(current)
+		if parentID == nil {
+			return refuse(root.ErrUnsupportedCapability, "")
+		}
+		if !isMount(target) && parentRefused["open_regular"] {
+			return refuse(root.ErrUnsupportedCapability, "")
+		}
+		switch {
+		case !exists:
+			return refuse(root.ErrNotFound, "")
+		case candidate.OutsideRoot:
+			return refuse(root.ErrPolicyDenied, root.ReasonEscape)
+		case noXdev && candidate.Kind == "mount_boundary":
+			return refuse(root.ErrPolicyDenied, root.ReasonCrossDevice)
+		case candidate.Kind == "symlink":
+			return refuse(root.ErrPolicyDenied, root.ReasonLinkRefused)
+		case candidate.Kind == "reparse_point":
+			return refuse(root.ErrPolicyDenied, root.ReasonReparseRefused)
+		}
+		if leafRefused := fsRefused.effective(target); leafRefused["open_regular"] || leafRefused["stat"] {
+			return refuse(root.ErrUnsupportedCapability, "")
+		}
+		if candidate.Kind == "fifo" {
+			return refuse(root.ErrPolicyDenied, root.ReasonSpecialFile)
+		}
+		if candidate.Kind != "regular_file" {
+			return refuse(root.ErrWrongType, "")
+		}
+		if candidate.Identity == nil {
+			return refuse(root.ErrUnsupportedCapability, "")
+		}
+		n := candidate.length()
+		return evalOutcome{
+			Outcome:        "accepted",
+			ResolvedPath:   target,
+			Identity:       candidate.Identity,
+			ByteLength:     &n,
+			Mtime:          orZeroMtime(candidate.Mtime),
+			ParentIdentity: parentID,
+		}
+	}
+}
+
+// applyLogicalMutations applies a case's runtime.mutations to the recipe
+// tree: rename moves a node and its descendants, mkdir adds a directory, and
+// hardlink adds a second name for a regular file (same identity).
+func applyLogicalMutations(t *testing.T, tree map[string]recipeNode, steps []mutationRaw) {
+	t.Helper()
+	for _, m := range steps {
+		switch m.Op {
+		case "rename":
+			moved := map[string]recipeNode{}
+			for k, n := range tree {
+				if k == m.From || strings.HasPrefix(k, m.From+"/") {
+					delete(tree, k)
+					nk := m.To + k[len(m.From):]
+					n.Path = nk
+					moved[nk] = n
+				}
+			}
+			if len(moved) == 0 {
+				t.Fatalf("rename source %q missing", m.From)
+			}
+			for k, n := range moved {
+				tree[k] = n
+			}
+		case "mkdir":
+			if _, exists := tree[m.Path]; exists {
+				t.Fatalf("mkdir destination %q exists", m.Path)
+			}
+			tree[m.Path] = recipeNode{Path: m.Path, Kind: "directory", Identity: m.Identity, Mtime: m.Mtime}
+		case "hardlink":
+			n, ok := tree[m.Target]
+			if !ok || n.Kind != "regular_file" {
+				t.Fatalf("hardlink target %q is not a regular file", m.Target)
+			}
+			n.Path = m.Path
+			tree[m.Path] = n
+		default:
+			t.Fatalf("unknown mutation op %q", m.Op)
+		}
+	}
+}
+
+// preOpenLogical acquires c's pre_open handle (an open_regular in the same
+// tree) and applies c's mutations, returning the pre_open result, or nil
+// when c has no pre_open.
+func preOpenLogical(t *testing.T, c corpusCase, tree map[string]recipeNode) *evalOutcome {
+	t.Helper()
+	if c.Runtime == nil || c.Runtime.PreOpen == nil {
+		if c.Runtime != nil && len(c.Runtime.Mutations) > 0 {
+			t.Fatalf("%s: mutations without pre_open", c.ID)
+		}
+		return nil
+	}
+	pre := corpusCase{ID: c.ID + ":pre_open", Operation: "open_regular", Profile: c.Runtime.PreOpen.Profile,
+		Name: c.Runtime.PreOpen.Name, Runtime: &runtimeRaw{RootIdentity: c.Runtime.RootIdentity}}
+	preOut := evaluateLogicalCase(pre, tree)
+	if preOut.Outcome != "accepted" {
+		t.Fatalf("%s: pre_open did not accept: %+v", c.ID, preOut)
+	}
+	applyLogicalMutations(t, tree, c.Runtime.Mutations)
+	return &preOut
+}
+
+// matchPreOpen records whether out's identity and parent_identity are the
+// pre_open handle's (pre); an absent field never matches.
+func matchPreOpen(out *evalOutcome, preID, preParent map[string]interface{}) {
+	same := out.Identity != nil && reflect.DeepEqual(out.Identity, preID)
+	sameParent := out.ParentIdentity != nil && reflect.DeepEqual(out.ParentIdentity, preParent)
+	out.MatchesPreOpenIdentity, out.MatchesPreOpenParentIdentity = &same, &sameParent
 }
 
 // evaluateLogicalWalk is the contract's walk over the recipe tree from the
@@ -677,6 +1113,12 @@ func evaluateLogicalWalk(c corpusCase, tree map[string]recipeNode, resolved stri
 				continue
 			}
 			if depth == maxDepth {
+				// Reporting a pruned mount point's identity observes the
+				// mounted root.
+				if includeIdentity && noXdev && rawKind == "mount_boundary" {
+					out := withObservedPath(&root.Error{Kind: root.ErrPolicyDenied, Reason: root.ReasonCrossDevice}, splitPath(k))
+					return &out
+				}
 				pruned = true
 				row.Descent = "not_descended_depth_limit"
 				if out := emit(k, row); out != nil {
@@ -882,6 +1324,48 @@ func compareOutcome(g *grade, exp expectedRaw, actual evalOutcome, logical bool)
 	if exp.SameObject != nil && (actual.SameObject == nil || *actual.SameObject != *exp.SameObject) {
 		g.fail("same_object", "same_object = %v, want %v", actual.SameObject, *exp.SameObject)
 	}
+	if exp.Kind != "" && actual.Kind != exp.Kind {
+		g.fail("kind", "kind = %q, want %q", actual.Kind, exp.Kind)
+	}
+	// stat and lookup report byte_length for, and only for, a regular file.
+	if exp.Outcome == "accepted" && exp.Kind != "" && exp.ByteLength == nil && actual.ByteLength != nil {
+		g.fail("byte_length", "a %s result carries byte_length %d", exp.Kind, *actual.ByteLength)
+	}
+	if exp.Kind != "" && exp.Mtime == nil {
+		g.fail("mtime", "an accepted %s expectation states no mtime", exp.Kind)
+	}
+	if logical && exp.Mtime != nil && !reflect.DeepEqual(actual.Mtime, exp.Mtime) {
+		g.fail("mtime", "mtime = %+v, want %+v", actual.Mtime, exp.Mtime)
+	}
+	if logical && exp.ParentIdentity != nil && !reflect.DeepEqual(actual.ParentIdentity, exp.ParentIdentity) {
+		g.fail("parent_identity", "parent_identity = %+v, want %+v", actual.ParentIdentity, exp.ParentIdentity)
+	}
+	if logical && exp.DirectoryIdentity != nil && !reflect.DeepEqual(actual.DirectoryIdentity, exp.DirectoryIdentity) {
+		g.fail("directory_identity", "directory_identity = %+v, want %+v", actual.DirectoryIdentity, exp.DirectoryIdentity)
+	}
+	// An accepted result carries parent_identity or directory_identity
+	// exactly when its expectation does.
+	if exp.Outcome == "accepted" && (exp.ParentIdentity == nil) != (actual.ParentIdentity == nil) {
+		g.fail("parent_identity", "parent_identity = %+v, expectation states %+v", actual.ParentIdentity, exp.ParentIdentity)
+	}
+	if exp.Outcome == "accepted" && (exp.DirectoryIdentity == nil) != (actual.DirectoryIdentity == nil) {
+		g.fail("directory_identity", "directory_identity = %+v, expectation states %+v", actual.DirectoryIdentity, exp.DirectoryIdentity)
+	}
+	for _, m := range []struct {
+		check     string
+		want, got *bool
+	}{
+		{"matches_pre_open_identity", exp.MatchesPreOpenIdentity, actual.MatchesPreOpenIdentity},
+		{"matches_pre_open_parent_identity", exp.MatchesPreOpenParentIdentity, actual.MatchesPreOpenParentIdentity},
+	} {
+		if m.want != nil && (m.got == nil || *m.got != *m.want) {
+			got := "absent"
+			if m.got != nil {
+				got = strconv.FormatBool(*m.got)
+			}
+			g.fail(m.check, "%s = %s, want %v", m.check, got, *m.want)
+		}
+	}
 }
 
 func TestConformanceLogicalCorpus(t *testing.T) {
@@ -894,8 +1378,12 @@ func TestConformanceLogicalCorpus(t *testing.T) {
 		}
 		t.Run(c.ID, func(t *testing.T) {
 			state := buildRecipeTree(c.Recipe)
+			pre := preOpenLogical(t, c, state)
 			before := cloneTree(state)
 			actual := evaluateLogicalCase(c, state)
+			if pre != nil {
+				matchPreOpen(&actual, pre.Identity, pre.ParentIdentity)
+			}
 			g := &grade{id: c.ID}
 			compareOutcome(g, c.Expected, actual, true)
 			if !g.ok() {
@@ -1083,6 +1571,8 @@ const (
 	skipWalkReplace   = "replacing a directory between its observation and its descent needs a hook inside walk; the unit test TestWalkDescentIntoReplacedDirectoryIsRefused covers it"
 	skipFSType        = "a filesystem-type refusal needs a filesystem of that type; the fsprims-root fstype_policy tests and the filesystem-type fault-seam unit tests cover it natively"
 	skipWalkIdentity  = "the API offers no walk entry identity, so no native request can ask for it"
+	skipIDUnavailable = "an identity-capable local directory always exposes its handle identity, so the missing observation is a logical-evaluator control; TestIdentityUnavailableIsNotAMismatch covers it natively through the filesystem-type seam"
+	skipMetadataModel = "the case models an adapter that does not offer read_dir entry metadata; the Go tree offers it on the graded cells"
 )
 
 // nativeSkipReason is why c cannot be executed natively on this host, or "".
@@ -1100,8 +1590,22 @@ func nativeSkipReason(c corpusCase) string {
 		return skipWalkReplace
 	}
 	if c.Operation == "open_root" {
-		if _, ok := rootBinding(c); !ok {
+		b, ok := rootBinding(c)
+		if !ok {
 			return skipUnmappedRef
+		}
+		if c.AccessRequest.ExpectedIdentity != nil && b.Identity == nil {
+			if _, exists := buildRecipeTree(c.Recipe)[b.Path]; exists {
+				return skipIDUnavailable
+			}
+		}
+	}
+	if c.Operation == string(root.OpReadDir) {
+		if c.Metadata && (c.Runtime == nil || !c.Runtime.ReadDirEntryMetadataSupported) {
+			return skipMetadataModel
+		}
+		if n, exists := buildRecipeTree(c.Recipe)[c.Name]; c.ExpectedDirectoryIdentity != nil && exists && n.Identity == nil {
+			return skipIDUnavailable
 		}
 	}
 	for _, n := range c.Recipe {
@@ -1147,36 +1651,44 @@ var claimSkipsUnix = map[string]string{
 	"as_vendored/walk-identity-unsupported-refuses-whole-walk":     skipWalkIdentity,
 	"refused/walk-identity-opt-in-nested":                          skipWalkIdentity,
 	"refused/walk-identity-cross-mount-reports-mounted-root":       skipWalkIdentity,
+
+	"as_vendored/open-regular-fs-type-stat-refused":                   skipFSType,
+	"as_vendored/read-dir-metadata-mount-stat-refused":                skipFSType,
+	"as_vendored/open-regular-stat-refused-precedes-leaf-probe":       skipFSType,
+	"as_vendored/open-regular-submount-overrides-root-refusal":        skipFSType,
+	"as_vendored/walk-identity-unsupported-on-identity-complete-tree": skipWalkIdentity,
+	"refused/walk-identity-supported-on-identity-complete-tree":       skipWalkIdentity,
+	"as_vendored/walk-identity-unsupported-precedes-missing-start":    skipWalkIdentity,
+	"refused/walk-identity-pruned-mount-no-xdev-refused":              skipWalkIdentity,
+	"as_vendored/root-expected-identity-observation-unavailable":      skipIDUnavailable,
+	"as_vendored/read-dir-expected-identity-observation-unavailable":  skipIDUnavailable,
+	"as_vendored/read-dir-metadata-unsupported-refuses-whole-listing": skipMetadataModel,
 }
 
 var expectedClaimSkips = map[string]map[string]string{
 	"darwin": claimSkipsUnix,
 	"linux":  claimSkipsUnix,
-	"windows": {
-		"as_vendored/malformed-link-target":     skipNULLinkTarget,
-		"as_vendored/root-unmapped-reference":   skipUnmappedRef,
-		"as_vendored/root-unmapped-no-xdev":     skipUnmappedRef,
-		"as_vendored/root-unmapped-concurrent":  skipUnmappedRef,
-		"as_vendored/walk-dir-replaced-by-link": skipWalkReplace,
+	"windows": withSkips(claimSkipsUnix, map[string]string{
+		"as_vendored/fifo-root":                           skipFIFOWindows,
+		"as_vendored/fifo-leaf-containment":               skipFIFOWindows,
+		"as_vendored/fifo-component":                      skipFIFOWindows,
+		"as_vendored/read-dir-observes-fifo":              skipFIFOWindows,
+		"as_vendored/walk-observes-fifo":                  skipFIFOWindows,
+		"as_vendored/open-handle-fifo-refused":            skipFIFOWindows,
+		"as_vendored/lookup-final-fifo-observed-as-other": skipFIFOWindows,
+	}),
+}
 
-		"as_vendored/fs-type-root-unrecognized-refuses-open-read":      skipFSType,
-		"as_vendored/fs-type-identity-refused-stat":                    skipFSType,
-		"as_vendored/fs-type-create-refused-preserves-tree":            skipFSType,
-		"as_vendored/fs-type-walk-traversed-mount-refuses-whole-walk":  skipFSType,
-		"as_vendored/fs-type-plain-walk-across-identity-refused-mount": skipFSType,
-		"as_vendored/fs-type-expected-identity-open-root-refused":      skipFSType,
-		"as_vendored/fs-type-create-in-refused-mount-preserves-tree":   skipFSType,
-		"as_vendored/walk-identity-traversed-mount-refuses-whole-walk": skipFSType,
-		"as_vendored/walk-identity-unsupported-refuses-whole-walk":     skipWalkIdentity,
-		"refused/walk-identity-opt-in-nested":                          skipWalkIdentity,
-		"refused/walk-identity-cross-mount-reports-mounted-root":       skipWalkIdentity,
-
-		"as_vendored/fifo-root":              skipFIFOWindows,
-		"as_vendored/fifo-leaf-containment":  skipFIFOWindows,
-		"as_vendored/fifo-component":         skipFIFOWindows,
-		"as_vendored/read-dir-observes-fifo": skipFIFOWindows,
-		"as_vendored/walk-observes-fifo":     skipFIFOWindows,
-	},
+// withSkips is base with extra added, in a new map.
+func withSkips(base, extra map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(extra))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
 }
 
 // subtestsFiltered reports whether -run or -skip can filter subtests, in which
@@ -1284,12 +1796,20 @@ func materializeRecipe(t *testing.T, c corpusCase, work string) string {
 		t.Fatalf("mkdir rootDir: %v", err)
 	}
 	tree := buildRecipeTree(c.Recipe)
-	materializeAll(t, c.Recipe, func(n recipeNode) string {
+	baseOf := func(n recipeNode) string {
 		if tree[n.Path].OutsideRoot {
 			return work
 		}
 		return rootDir
-	})
+	}
+	materializeAll(t, c.Recipe, baseOf)
+	// Stated mtimes are set once every node exists, so no later creation
+	// changes a directory's.
+	for _, n := range c.Recipe {
+		if n.Mtime != nil {
+			setRecipeMtime(t, filepath.Join(baseOf(n), filepath.FromSlash(n.Path)), n.Mtime)
+		}
+	}
 	return rootDir
 }
 
@@ -1445,8 +1965,10 @@ type heldObject interface {
 type pathAdapter interface {
 	OpenRead(prof root.Profile, name string, opts root.ReadOptions) ([]byte, heldObject, *root.Error)
 	CreateExclusive(prof root.Profile, name string, opts root.CreateOptions) (heldObject, *root.Error)
-	ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) ([]root.DirEntry, *root.Error)
+	ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) (root.DirListing, *root.Error)
 	Walk(prof root.Profile, name string, opts root.WalkOptions) (walkResult, *root.Error)
+	OpenRegular(prof root.Profile, name string, opts root.OpenRegularOptions) (*root.HeldFile, root.Stat, *root.Error)
+	Lookup(prof root.Profile, name string, opts root.LookupOptions) (root.LookupResult, *root.Error)
 }
 
 // walkResult is an accepted walk as graded: the resolved start path, the
@@ -1509,11 +2031,25 @@ func (a fsprimsAdapter) CreateExclusive(prof root.Profile, name string, opts roo
 	return hf, nil
 }
 
-func (a fsprimsAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) ([]root.DirEntry, *root.Error) {
+func (a fsprimsAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) (root.DirListing, *root.Error) {
 	if a.enabled == nil {
-		return a.r.ReadDirWith(prof, name, opts)
+		return a.r.ReadDirListing(prof, name, opts)
 	}
 	return root.ReadDirWithEnabled(a.r, prof, name, opts, a.enabled)
+}
+
+func (a fsprimsAdapter) OpenRegular(prof root.Profile, name string, opts root.OpenRegularOptions) (*root.HeldFile, root.Stat, *root.Error) {
+	if a.enabled == nil {
+		return a.r.OpenRegularWith(prof, name, opts)
+	}
+	return root.OpenRegularWithEnabled(a.r, prof, name, opts, a.enabled)
+}
+
+func (a fsprimsAdapter) Lookup(prof root.Profile, name string, opts root.LookupOptions) (root.LookupResult, *root.Error) {
+	if a.enabled == nil {
+		return a.r.LookupWith(prof, name, opts)
+	}
+	return root.LookupWithEnabled(a.r, prof, name, opts, a.enabled)
 }
 
 func (a fsprimsAdapter) Walk(prof root.Profile, name string, opts root.WalkOptions) (walkResult, *root.Error) {
@@ -1852,11 +2388,29 @@ func gradeOpenRoot(t *testing.T, g *grade, c corpusCase, work string) {
 }
 
 type boundHandle struct {
-	hf        *root.HeldFile
+	hf *root.HeldFile
+	// dir is the held directory bound to a handle whose metadata kind is
+	// directory (stat only).
+	dir       *root.Root
 	recipeGen int
 	live      bool
 	hostPath  string
 	object    map[string]interface{}
+}
+
+// heldStatter is a held handle stat can inspect: a *root.HeldFile or a
+// *root.Root.
+type heldStatter interface {
+	StatWith(generation uint64, caps root.RequestCapabilities) (root.Stat, *root.Error)
+	LifetimeGeneration() uint64
+	Identity() (root.ObjectId, *root.Error)
+}
+
+func (b boundHandle) statter() heldStatter {
+	if b.dir != nil {
+		return b.dir
+	}
+	return b.hf
 }
 
 func gradeHeldHandle(t *testing.T, g *grade, c corpusCase, work string) {
@@ -1892,10 +2446,26 @@ func gradeHeldHandle(t *testing.T, g *grade, c corpusCase, work string) {
 			if i > 0 && !reflect.DeepEqual(h.Object, firstObj) {
 				name = "__alt_object__"
 			}
-			hf := acquire(name)
-			defer hf.Close()
-			bound[h.Handle] = boundHandle{hf: hf, recipeGen: h.Generation, live: true,
-				hostPath: filepath.Join(rootDir, filepath.FromSlash(name)), object: h.Object}
+			hostPath := filepath.Join(rootDir, filepath.FromSlash(name))
+			b := boundHandle{recipeGen: h.Generation, live: true, hostPath: hostPath, object: h.Object}
+			if h.Metadata != nil && h.Metadata.Mtime != nil {
+				setRecipeMtime(t, hostPath, h.Metadata.Mtime)
+			}
+			if h.Metadata != nil && h.Metadata.Kind == string(root.KindDirectory) {
+				if c.Operation != "stat" {
+					t.Fatalf("%s: a directory handle is bound only for stat", c.ID)
+				}
+				d, err := root.OpenRoot(hostPath)
+				if err != nil {
+					t.Fatalf("%s: open held directory %s: %v", c.ID, name, err)
+				}
+				defer d.Close()
+				b.dir = d
+			} else {
+				b.hf = acquire(name)
+				defer b.hf.Close()
+			}
+			bound[h.Handle] = b
 		}
 	}
 	// A reference with no live handle is a handle that has been closed.
@@ -1912,10 +2482,11 @@ func gradeHeldHandle(t *testing.T, g *grade, c corpusCase, work string) {
 	// A request generation that differs from the live one is a stale reference;
 	// a closed handle is passed with its own generation.
 	gen := func(b boundHandle, reqGen int) uint64 {
+		live := b.statter().LifetimeGeneration()
 		if b.live && reqGen != b.recipeGen {
-			return b.hf.LifetimeGeneration() + 999
+			return live + 999
 		}
-		return b.hf.LifetimeGeneration()
+		return live
 	}
 	req := c.AccessRequest
 	reqCaps := root.RequestCapabilities{
@@ -1927,17 +2498,29 @@ func gradeHeldHandle(t *testing.T, g *grade, c corpusCase, work string) {
 	var actual evalOutcome
 	if c.Operation == "stat" {
 		b := ref(req.Handle)
-		st, err := b.hf.StatWith(gen(b, req.LifetimeGeneration), reqCaps)
+		st, err := b.statter().StatWith(gen(b, req.LifetimeGeneration), reqCaps)
 		if err != nil {
 			actual = outcomeFromError(err)
 		} else {
-			actual = evalOutcome{Outcome: "accepted", Identity: objectIDMap(st.Identity)}
+			actual = evalOutcome{Outcome: "accepted", Identity: objectIDMap(st.Identity), Kind: string(st.Kind), Mtime: mtimeOf(st.Mtime)}
+			if st.Kind == root.KindRegularFile {
+				n := st.ByteLength
+				actual.ByteLength = &n
+			}
+			checkMtimeAt(g, "mtime", b.hostPath, st.Mtime)
+			if fi, lerr := os.Lstat(b.hostPath); lerr != nil {
+				g.fail("kind", "independent lstat: %v", lerr)
+			} else if want := entryKind(fi.Mode()); string(st.Kind) != want {
+				g.fail("kind", "stat kind %q, but the bound object is %q", st.Kind, want)
+			}
+			checkByteLengthAt(g, b.hostPath, string(st.Kind), actual.ByteLength)
+			checkLiteralMtimes(g, c.Expected, actual)
 			// The expected identity is the symbolic object bound to the handle;
 			// natively it is the identity of the materialized object.
 			if c.Expected.Identity != nil && !reflect.DeepEqual(c.Expected.Identity, b.object) {
 				t.Fatalf("%s: expected identity is not the object bound to %s", c.ID, req.Handle)
 			}
-			if heldID, idErr := b.hf.Identity(); idErr != nil {
+			if heldID, idErr := b.statter().Identity(); idErr != nil {
 				g.fail("identity", "held handle identity: %v", idErr)
 			} else if want := objectIDMap(heldID); !reflect.DeepEqual(actual.Identity, want) {
 				g.fail("identity", "stat identity %v is not the held handle's identity %v", actual.Identity, want)
@@ -1949,7 +2532,9 @@ func gradeHeldHandle(t *testing.T, g *grade, c corpusCase, work string) {
 					g.fail("identity", "stat identity %v is not the independent identity %v", actual.Identity, objectIDMap(want))
 				}
 			}
-			checkSameFileAt(g, "identity", b.hostPath, b.hf)
+			if b.hf != nil {
+				checkSameFileAt(g, "identity", b.hostPath, b.hf)
+			}
 		}
 	} else {
 		left, right := ref(req.LeftHandle), ref(req.RightHandle)
@@ -1994,6 +2579,25 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 	}
 	prof := root.Profile(c.Profile)
 	exp := c.Expected
+
+	// A stepwise case acquires its pre_open handle, then mutates the tree
+	// while holding it; the operation runs on the mutated tree.
+	var pre *preOpened
+	if c.Runtime != nil && c.Runtime.PreOpen != nil {
+		hf, st, err := ad.OpenRegular(root.Profile(c.Runtime.PreOpen.Profile), c.Runtime.PreOpen.Name, root.OpenRegularOptions{})
+		if err != nil {
+			t.Fatalf("%s: pre_open: %v", c.ID, err)
+		}
+		defer hf.Close()
+		pid, ok := hf.ParentIdentity()
+		if !ok {
+			t.Fatalf("%s: pre_open handle reports no parent identity", c.ID)
+		}
+		pre = &preOpened{hf: hf, id: st.Identity, parent: pid}
+		applyNativeMutations(t, rootDir, c.Runtime.Mutations)
+	} else if c.Runtime != nil && len(c.Runtime.Mutations) > 0 {
+		t.Fatalf("%s: mutations without pre_open", c.ID)
+	}
 
 	before := snapshotTree(t, work)
 	var (
@@ -2057,16 +2661,40 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 		if c.MaxEntries != nil {
 			maxEntries = *c.MaxEntries
 		}
-		entries, err := ad.ReadDir(prof, c.Name, root.ReadDirOptions{MaxEntries: maxEntries, MaxSymlinkHops: maxHops, Capabilities: reqCaps})
+		opts := root.ReadDirOptions{MaxEntries: maxEntries, MaxSymlinkHops: maxHops, Capabilities: reqCaps, Metadata: c.Metadata}
+		if c.ExpectedDirectoryIdentity != nil {
+			opts.ExpectedDirectoryIdentity = expectedDirectoryIdentity(t, c, rootDir)
+		}
+		l, err := ad.ReadDir(prof, c.Name, opts)
 		if err != nil {
 			actual = outcomeFromError(err)
 			break
 		}
-		actual = evalOutcome{Outcome: "accepted"}
-		for _, e := range entries {
-			actual.Entries = append(actual.Entries, expectedEntry{Name: e.Name, Kind: string(e.Kind)})
+		actual = evalOutcome{Outcome: "accepted", Entries: []expectedEntry{}}
+		if l.DirectoryIdentity != nil {
+			actual.DirectoryIdentity = objectIDMap(*l.DirectoryIdentity)
+		}
+		for _, e := range l.Entries {
+			entry := expectedEntry{Name: e.Name, Kind: string(e.Kind), ByteLength: e.ByteLength}
+			if e.Identity != nil {
+				entry.Identity = objectIDMap(*e.Identity)
+			}
+			if e.Mtime != nil {
+				entry.Mtime = mtimeOf(*e.Mtime)
+			}
+			actual.Entries = append(actual.Entries, entry)
+		}
+		if !c.Metadata {
+			for _, e := range l.Entries {
+				if e.Identity != nil || e.Mtime != nil || e.ByteLength != nil {
+					g.fail("entries", "entry %q carries metadata the request did not ask for", e.Name)
+				}
+			}
 		}
 		if p, ok := expectedHostPath(g, rootDir, exp); ok {
+			if l.DirectoryIdentity != nil {
+				checkIdentityAt(g, "directory_identity", p, *l.DirectoryIdentity)
+			}
 			listing, lerr := os.ReadDir(p)
 			if lerr != nil {
 				g.fail("resolved_path", "independent listing of %s: %v", exp.ResolvedPath, lerr)
@@ -2081,9 +2709,84 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 				}
 				want = append(want, expectedEntry{Name: de.Name(), Kind: entryKind(fi.Mode())})
 			}
-			if !reflect.DeepEqual(sortedEntries(actual.Entries), sortedEntries(want)) {
-				g.fail("resolved_path", "listed %+v, but %s holds %+v", actual.Entries, exp.ResolvedPath, want)
+			var got []expectedEntry
+			for _, e := range l.Entries {
+				got = append(got, expectedEntry{Name: e.Name, Kind: string(e.Kind)})
+				if c.Metadata {
+					ep := filepath.Join(p, e.Name)
+					if e.Identity == nil || e.Mtime == nil {
+						g.fail("entries", "metadata entry %q lacks identity or mtime", e.Name)
+						continue
+					}
+					checkIdentityAt(g, "identity", ep, *e.Identity)
+					checkMtimeAt(g, "mtime", ep, *e.Mtime)
+					checkByteLengthAt(g, ep, string(e.Kind), e.ByteLength)
+				}
 			}
+			if !reflect.DeepEqual(sortedEntries(got), sortedEntries(want)) {
+				g.fail("resolved_path", "listed %+v, but %s holds %+v", got, exp.ResolvedPath, want)
+			}
+		}
+		// Entry identities are symbolic in the recipe: they were checked
+		// against the materialized objects above.
+		exp = nativeEntries(exp)
+		actual.Entries = nativeEntries(expectedRaw{Entries: actual.Entries}).Entries
+
+	case root.OpOpenRegular:
+		hf, st, err := ad.OpenRegular(prof, c.Name, root.OpenRegularOptions{MaxSymlinkHops: maxHops, Capabilities: reqCaps})
+		if err != nil {
+			actual = outcomeFromError(err)
+			break
+		}
+		pid, hasParent := hf.ParentIdentity()
+		n := st.ByteLength
+		actual = evalOutcome{Outcome: "accepted", Identity: objectIDMap(st.Identity), ByteLength: &n, Mtime: mtimeOf(st.Mtime)}
+		if hasParent {
+			actual.ParentIdentity = objectIDMap(pid)
+		}
+		if st.Kind != root.KindRegularFile {
+			g.fail("kind", "open_regular stat kind = %q", st.Kind)
+		}
+		// Nothing was read: the handle is at offset 0.
+		if off, serr := hf.File().Seek(0, io.SeekCurrent); serr != nil || off != 0 {
+			g.fail("byte_length", "open_regular handle offset = %d (%v), want 0", off, serr)
+		}
+		if p, ok := expectedHostPath(g, rootDir, exp); ok {
+			checkSameFileAt(g, "resolved_path", p, hf)
+			checkHeldIdentityAt(g, "resolved_path", p, hf)
+			if heldID, idErr := hf.Identity(); idErr != nil || heldID != st.Identity {
+				g.fail("identity", "open_regular identity %+v is not the held handle's %+v (%v)", st.Identity, heldID, idErr)
+			}
+			checkIdentityAt(g, "parent_identity", filepath.Dir(p), pid)
+			checkMtimeAt(g, "mtime", p, st.Mtime)
+			checkByteLengthAt(g, p, string(root.KindRegularFile), &n)
+		}
+		_ = hf.Close()
+
+	case root.OpLookup:
+		res, err := ad.Lookup(prof, c.Name, root.LookupOptions{MaxSymlinkHops: maxHops, Capabilities: reqCaps})
+		if err != nil {
+			actual = outcomeFromError(err)
+			break
+		}
+		actual = evalOutcome{Outcome: "accepted", Kind: string(res.Kind), Identity: objectIDMap(res.Identity),
+			Mtime: mtimeOf(res.Mtime), ParentIdentity: objectIDMap(res.ParentIdentity)}
+		if res.Kind == root.KindRegularFile {
+			n := res.ByteLength
+			actual.ByteLength = &n
+		} else if res.ByteLength != 0 {
+			g.fail("byte_length", "a %s lookup carries byte_length %d", res.Kind, res.ByteLength)
+		}
+		if p, ok := expectedHostPath(g, rootDir, exp); ok {
+			checkIdentityAt(g, "identity", p, res.Identity)
+			checkIdentityAt(g, "parent_identity", filepath.Dir(p), res.ParentIdentity)
+			checkMtimeAt(g, "mtime", p, res.Mtime)
+			if fi, lerr := os.Lstat(p); lerr != nil {
+				g.fail("kind", "independent lstat of %s: %v", exp.ResolvedPath, lerr)
+			} else if want := entryKind(fi.Mode()); string(res.Kind) != want {
+				g.fail("kind", "lookup kind %q, but %s is %q", res.Kind, exp.ResolvedPath, want)
+			}
+			checkByteLengthAt(g, p, string(res.Kind), actual.ByteLength)
 		}
 
 	case root.OpWalk:
@@ -2134,12 +2837,165 @@ func gradePathOp(t *testing.T, g *grade, c corpusCase, work string, mk adapterFa
 		t.Fatalf("unhandled native op %q", c.Operation)
 	}
 
+	if pre != nil {
+		// The pre_open handle is still the object it opened.
+		if st, err := pre.hf.Stat(); err != nil || st.Identity != pre.id {
+			g.fail("matches_pre_open_identity", "pre_open handle identity now %+v (%v), opened as %+v", st.Identity, err, pre.id)
+		}
+		matchPreOpen(&actual, objectIDMap(pre.id), objectIDMap(pre.parent))
+	}
+	checkLiteralMtimes(g, exp, actual)
+
 	// Reads, listings and refusals leave the tree unchanged; an accepted create
 	// adds exactly its file. unknown_mutation_outcome promises nothing.
 	if !(actual.Outcome == "refused" && actual.Category == string(root.ErrUnknownMutationOutcome)) {
 		compareSnapshots(g, before, snapshotTree(t, work), added)
 	}
 	compareOutcome(g, exp, actual, false)
+}
+
+// preOpened is a stepwise case's pre_open handle and its open-time
+// identities.
+type preOpened struct {
+	hf         *root.HeldFile
+	id, parent root.ObjectId
+}
+
+// applyNativeMutations performs a case's runtime.mutations on the
+// materialized tree with the OS calls (rename, mkdir, hard link), then sets
+// each created directory's stated mtime.
+func applyNativeMutations(t *testing.T, rootDir string, steps []mutationRaw) {
+	t.Helper()
+	at := func(p string) string { return filepath.Join(rootDir, filepath.FromSlash(p)) }
+	var stamped []mutationRaw
+	for _, m := range steps {
+		var err error
+		switch m.Op {
+		case "rename":
+			err = os.Rename(at(m.From), at(m.To))
+		case "mkdir":
+			err = os.Mkdir(at(m.Path), 0o755)
+			if m.Mtime != nil {
+				stamped = append(stamped, m)
+			}
+		case "hardlink":
+			err = os.Link(at(m.Target), at(m.Path))
+		default:
+			t.Fatalf("unknown mutation op %q", m.Op)
+		}
+		if err != nil {
+			t.Fatalf("mutation %+v: %v", m, err)
+		}
+	}
+	for _, m := range stamped {
+		setRecipeMtime(t, at(m.Path), m.Mtime)
+	}
+}
+
+// setRecipeMtime sets the stated mtime on the object at p, without following
+// a link.
+func setRecipeMtime(t *testing.T, p string, m *mtimeRaw) {
+	t.Helper()
+	sec, err := strconv.ParseInt(m.Seconds, 10, 64)
+	if err != nil {
+		t.Fatalf("recipe mtime seconds %q: %v", m.Seconds, err)
+	}
+	if err := setMtimeNoFollow(p, sec, m.Nanoseconds); err != nil {
+		t.Fatalf("set mtime of %s: %v", p, err)
+	}
+}
+
+// hostMtime is the mtime of an lstat of p that does not go through fsprims.
+func hostMtime(p string) (*mtimeRaw, error) {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	m := fi.ModTime()
+	return &mtimeRaw{Seconds: strconv.FormatInt(m.Unix(), 10), Nanoseconds: int64(m.Nanosecond())}, nil
+}
+
+// checkMtimeAt compares got with an independent lstat of hostPath.
+func checkMtimeAt(g *grade, check, hostPath string, got root.Mtime) {
+	want, err := hostMtime(hostPath)
+	if err != nil {
+		g.fail(check, "independent lstat of %s: %v", hostPath, err)
+		return
+	}
+	if gm := mtimeOf(got); !reflect.DeepEqual(gm, want) {
+		g.fail(check, "mtime %+v is not the mtime %+v of %s", gm, want, hostPath)
+	}
+}
+
+// checkByteLengthAt checks that a regular file's reported length is the
+// length of hostPath, and that no other kind reports one.
+func checkByteLengthAt(g *grade, hostPath, kind string, got *uint64) {
+	if kind != string(root.KindRegularFile) {
+		if got != nil {
+			g.fail("byte_length", "a %s carries byte_length %d", kind, *got)
+		}
+		return
+	}
+	fi, err := os.Lstat(hostPath)
+	if err != nil {
+		g.fail("byte_length", "independent lstat of %s: %v", hostPath, err)
+		return
+	}
+	if got == nil || int64(*got) != fi.Size() {
+		g.fail("byte_length", "byte_length %v is not the length %d of %s", got, fi.Size(), hostPath)
+	}
+}
+
+// checkLiteralMtimes compares the expectation's literal mtimes, which the
+// materialized tree carries, where the host stores them unrounded.
+func checkLiteralMtimes(g *grade, exp expectedRaw, actual evalOutcome) {
+	if !literalMtimes || actual.Outcome != "accepted" {
+		return
+	}
+	if exp.Mtime != nil && !reflect.DeepEqual(actual.Mtime, exp.Mtime) {
+		g.fail("mtime", "mtime = %+v, want %+v", actual.Mtime, exp.Mtime)
+	}
+}
+
+// nativeEntries is exp with the symbolic entry identities removed (they are
+// checked against the materialized objects instead), and, where the host
+// rounds stored times, the entry mtimes too.
+func nativeEntries(exp expectedRaw) expectedRaw {
+	if exp.Entries == nil {
+		return exp
+	}
+	out := make([]expectedEntry, len(exp.Entries))
+	for i, e := range exp.Entries {
+		e.Identity = nil
+		if !literalMtimes {
+			e.Mtime = nil
+		}
+		out[i] = e
+	}
+	exp.Entries = out
+	return exp
+}
+
+// expectedDirectoryIdentity is the expected_directory_identity a native
+// read_dir request carries: the listed directory's materialized identity
+// where the recipe's symbolic identity of that directory matches the
+// request, and a different identity otherwise.
+func expectedDirectoryIdentity(t *testing.T, c corpusCase, rootDir string) *root.ObjectId {
+	t.Helper()
+	probe, err := root.OpenRoot(filepath.Join(rootDir, filepath.FromSlash(c.Name)))
+	if err != nil {
+		t.Fatalf("%s: open the listed directory for its identity: %v", c.ID, err)
+	}
+	id, idErr := probe.Identity()
+	_ = probe.Close()
+	if idErr != nil {
+		t.Fatalf("%s: identity of the listed directory: %v", c.ID, idErr)
+	}
+	if !reflect.DeepEqual(buildRecipeTree(c.Recipe)[c.Name].Identity, c.ExpectedDirectoryIdentity) {
+		id.Inode += "999"
+		id.FileID128 += "999"
+	}
+	return &id
 }
 
 type claimsFile struct {
@@ -2153,6 +3009,7 @@ type claimsFile struct {
 	Trees        map[string]struct {
 		Profiles   map[string]string `json:"profiles"`
 		Operations map[string]string `json:"operations"`
+		Features   map[string]string `json:"features"`
 	} `json:"trees"`
 	Vendored []claimGrade `json:"vendored"`
 }
@@ -2188,6 +3045,9 @@ func (c claimsFile) checkUnclaimedOps(t *testing.T) {
 type claimGrade struct {
 	ID    string `json:"id"`
 	Grade string `json:"grade"`
+	// TypeScript is the typescript tree's grade where it differs; the Go
+	// tree is graded under Grade.
+	TypeScript string `json:"typescript,omitempty"`
 }
 
 type vectorsFile struct {
@@ -2740,7 +3600,7 @@ func (a lexicalCleanAdapter) CreateExclusive(prof root.Profile, name string, opt
 	return a.pathAdapter.CreateExclusive(prof, path.Clean(name), opts)
 }
 
-func (a lexicalCleanAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) ([]root.DirEntry, *root.Error) {
+func (a lexicalCleanAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) (root.DirListing, *root.Error) {
 	return a.pathAdapter.ReadDir(prof, path.Clean(name), opts)
 }
 
@@ -2865,6 +3725,67 @@ func wrapAdapter(inner adapterFactory, broken func(inner pathAdapter, rootDir st
 // TestNegativeControlBrokenAdapters drives deliberately broken adapters
 // through the native grader on the jobs they get wrong, and requires the
 // grader to fail each one at the named check while fsprims passes the job.
+// cachedParentLookupAdapter remembers the parent identity open_regular
+// reported for each parent name and reports it again from lookup instead of
+// the parent it observes: a stale, cached parent.
+type cachedParentLookupAdapter struct {
+	pathAdapter
+	parents map[string]root.ObjectId
+}
+
+func (a cachedParentLookupAdapter) OpenRegular(prof root.Profile, name string, opts root.OpenRegularOptions) (*root.HeldFile, root.Stat, *root.Error) {
+	hf, st, err := a.pathAdapter.OpenRegular(prof, name, opts)
+	if err == nil {
+		if pid, ok := hf.ParentIdentity(); ok {
+			a.parents[path.Dir(name)] = pid
+		}
+	}
+	return hf, st, err
+}
+
+func (a cachedParentLookupAdapter) Lookup(prof root.Profile, name string, opts root.LookupOptions) (root.LookupResult, *root.Error) {
+	res, err := a.pathAdapter.Lookup(prof, name, opts)
+	if pid, ok := a.parents[path.Dir(name)]; ok && err == nil {
+		res.ParentIdentity = pid
+	}
+	return res, err
+}
+
+// followFinalLookupAdapter answers lookup by opening the name, so a final
+// link is followed to its target.
+type followFinalLookupAdapter struct{ pathAdapter }
+
+func (a followFinalLookupAdapter) Lookup(prof root.Profile, name string, _ root.LookupOptions) (root.LookupResult, *root.Error) {
+	hf, st, err := a.pathAdapter.OpenRegular(prof, name, root.OpenRegularOptions{})
+	if err != nil {
+		return root.LookupResult{}, err
+	}
+	defer hf.Close()
+	pid, _ := hf.ParentIdentity()
+	return root.LookupResult{Kind: st.Kind, Identity: st.Identity, ByteLength: st.ByteLength, Mtime: st.Mtime, ParentIdentity: pid}, nil
+}
+
+// readingOpenRegularAdapter reads a byte from the handle open_regular
+// returns before handing it over.
+type readingOpenRegularAdapter struct{ pathAdapter }
+
+func (a readingOpenRegularAdapter) OpenRegular(prof root.Profile, name string, opts root.OpenRegularOptions) (*root.HeldFile, root.Stat, *root.Error) {
+	hf, st, err := a.pathAdapter.OpenRegular(prof, name, opts)
+	if err == nil {
+		var b [1]byte
+		_, _ = hf.File().Read(b[:])
+	}
+	return hf, st, err
+}
+
+// ignoreExpectedDirectoryAdapter drops expected_directory_identity.
+type ignoreExpectedDirectoryAdapter struct{ pathAdapter }
+
+func (a ignoreExpectedDirectoryAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) (root.DirListing, *root.Error) {
+	opts.ExpectedDirectoryIdentity = nil
+	return a.pathAdapter.ReadDir(prof, name, opts)
+}
+
 func TestNegativeControlBrokenAdapters(t *testing.T) {
 	jobs := make(map[string]corpusCase)
 	for _, j := range claimedVendoredJobs(t) {
@@ -2880,6 +3801,12 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 	truncate := func(in pathAdapter, dir string) pathAdapter { return clobberExistingAdapter{in, dir, true} }
 	overwrite := func(in pathAdapter, dir string) pathAdapter { return clobberExistingAdapter{in, dir, false} }
 	followLinks := func(in pathAdapter, dir string) pathAdapter { return followLinksWalkAdapter{in, dir} }
+	cachedParent := func(in pathAdapter, _ string) pathAdapter {
+		return cachedParentLookupAdapter{in, map[string]root.ObjectId{}}
+	}
+	followFinal := func(in pathAdapter, _ string) pathAdapter { return followFinalLookupAdapter{in} }
+	readsAtOpen := func(in pathAdapter, _ string) pathAdapter { return readingOpenRegularAdapter{in} }
+	ignoreExpected := func(in pathAdapter, _ string) pathAdapter { return ignoreExpectedDirectoryAdapter{in} }
 	leak := func(kind, field string) func(pathAdapter, string) pathAdapter {
 		return func(in pathAdapter, _ string) pathAdapter { return leakWalkAdapter{in, kind, field} }
 	}
@@ -2906,6 +3833,10 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		{"truncate_existing_leaf", "as_vendored/create-existing-file-nolinks", exported, truncate, "snapshot"},
 		{"overwrite_existing_leaf", "as_vendored/create-existing-file-containment", exported, overwrite, "snapshot"},
 		{"overwrite_existing_leaf", "as_vendored/create-existing-file-nolinks", exported, overwrite, "snapshot"},
+		{"cached_parent_lookup", "as_vendored/lookup-parent-swap-hardlink-detected", exported, cachedParent, "matches_pre_open_parent_identity"},
+		{"follow_final_lookup", "as_vendored/lookup-final-symlink-observed-not-followed", exported, followFinal, "kind"},
+		{"open_regular_reads", "as_vendored/open-regular-nested-parent-identity", exported, readsAtOpen, "byte_length"},
+		{"ignore_expected_directory_identity", "as_vendored/read-dir-expected-identity-mismatch-empty", exported, ignoreExpected, "outcome"},
 	}
 	for _, ctl := range controls {
 		ctl := ctl

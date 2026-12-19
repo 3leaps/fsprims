@@ -83,3 +83,14 @@ func heldPathLeaf(fd int) ([]byte, bool) {
 	leaf := raw[bytes.LastIndexByte(raw, '/')+1:]
 	return append([]byte(nil), leaf...), true
 }
+
+// openEntryProbe opens a directory entry on another device to read its
+// filesystem type: a directory with traverseDirFlags (search only, no
+// follow). macOS has no file mounts, so any other kind is not probed.
+func openEntryProbe(dirFd int, name string, ft fileType) (int, bool) {
+	if ft != typeDirectory {
+		return -1, false
+	}
+	fd, err := openat(dirFd, name, traverseDirFlags, 0)
+	return fd, err == nil
+}
