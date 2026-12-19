@@ -652,7 +652,8 @@ func NewBoundedReader(r io.Reader, maxBytes uint64) *BoundedReader {
 }
 
 // Read implements io.Reader. Errors from the underlying reader other than
-// io.EOF are returned as *Error of kind ErrIo.
+// io.EOF, and an underlying read that reports more bytes than requested, are
+// returned as *Error of kind ErrIo.
 func (b *BoundedReader) Read(p []byte) (int, error) {
 	if b.err != nil {
 		return 0, b.err
@@ -687,6 +688,12 @@ func (b *BoundedReader) Read(p []byte) (int, error) {
 		p = p[:b.remaining]
 	}
 	n, err := b.r.Read(p)
+	if n < 0 || n > len(p) {
+		// A reader that reports more bytes than the buffer it was given is
+		// broken; refuse rather than count past the bound.
+		b.err = newError(ErrIo, "regular file reader returned an invalid count")
+		return 0, b.err
+	}
 	b.remaining -= uint64(n)
 	if err != nil && err != io.EOF {
 		b.err = newError(ErrIo, "failed reading regular file")

@@ -453,7 +453,9 @@ pub struct OpenedRegular {
 /// [`ErrorKind::BoundExceeded`], if one is there. The refusal is sticky: every
 /// later non-empty read fails the same way. The bytes already returned are a
 /// prefix; a caller that needs all-or-nothing must buffer until the
-/// read reaches the end without error.
+/// read reaches the end without error. An inner reader that reports more
+/// bytes than it was asked for fails the read with
+/// [`std::io::ErrorKind::InvalidData`].
 #[derive(Debug)]
 pub struct BoundedReader<R> {
     inner: R,
@@ -488,6 +490,13 @@ impl<R: Read> BoundedReader<R> {
         self.inner
     }
 
+    fn invalid_count() -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "inner reader returned more bytes than requested",
+        )
+    }
+
     /// The refusal a read past the bound returns.
     pub fn bound_exceeded() -> std::io::Error {
         std::io::Error::new(
@@ -505,7 +514,10 @@ impl<R: Read> Read for BoundedReader<R> {
         if self.exceeded {
             return Err(Self::bound_exceeded());
         }
-        let remaining = self.max_bytes - self.consumed;
+        let remaining = self
+            .max_bytes
+            .checked_sub(self.consumed)
+            .ok_or_else(Self::invalid_count)?;
         if remaining == 0 {
             let mut probe = [0u8; 1];
             return loop {
@@ -522,7 +534,17 @@ impl<R: Read> Read for BoundedReader<R> {
         }
         let want = usize::try_from(remaining).map_or(buf.len(), |r| r.min(buf.len()));
         let n = self.inner.read(&mut buf[..want])?;
-        self.consumed += n as u64;
+        // A reader that reports more bytes than the buffer it was given is
+        // broken; std's `Take` asserts the same. Refuse rather than count
+        // past the bound.
+        if n > want {
+            return Err(Self::invalid_count());
+        }
+        self.consumed = self
+            .consumed
+            .checked_add(n as u64)
+            .filter(|&c| c <= self.max_bytes)
+            .ok_or_else(Self::invalid_count)?;
         Ok(n)
     }
 }

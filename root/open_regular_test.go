@@ -306,6 +306,26 @@ func TestBoundedReaderOverflowIsSticky(t *testing.T) {
 	}
 }
 
+// overReporting reports more bytes than the buffer it was given.
+type overReporting struct{}
+
+func (overReporting) Read(p []byte) (int, error) { return len(p) + 4, nil }
+
+// TestBoundedReaderRefusesAnOverReportingReader: an underlying reader that
+// reports more bytes than requested fails the read with io_error, and every
+// later read fails the same way.
+func TestBoundedReaderRefusesAnOverReportingReader(t *testing.T) {
+	br := root.NewBoundedReader(overReporting{}, 4)
+	buf := make([]byte, 4)
+	for i := 1; i <= 3; i++ {
+		n, err := br.Read(buf)
+		var fe *root.Error
+		if n != 0 || !errors.As(err, &fe) || fe.Kind != root.ErrIo {
+			t.Fatalf("read %d: %d, %v; want 0, io_error", i, n, err)
+		}
+	}
+}
+
 // TestBoundedReaderRefusesOverflow: a stream at the bound reads to a clean
 // EOF; one byte more fails with bound_exceeded and never with EOF.
 func TestBoundedReaderRefusesOverflow(t *testing.T) {

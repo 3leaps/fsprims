@@ -255,6 +255,26 @@ fn bounded_reader_overflow_is_sticky() {
     assert_eq!(r.read(&mut []).unwrap(), 0);
 }
 
+/// A reader that reports more bytes than the buffer it was given.
+struct OverReporting;
+
+impl Read for OverReporting {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        Ok(buf.len() + 4)
+    }
+}
+
+#[test]
+fn bounded_reader_refuses_an_inner_reader_that_over_reports() {
+    let mut r = BoundedReader::new(OverReporting, 4);
+    let mut buf = [0u8; 4];
+    for _ in 0..3 {
+        let err = r.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+        assert!(r.consumed() <= r.max_bytes());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn open_regular_refuses_a_fifo_without_blocking() {
