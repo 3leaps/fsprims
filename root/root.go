@@ -356,6 +356,20 @@ func (s Stat) MarshalJSON() ([]byte, error) {
 	return json.Marshal(statWire{Kind: s.Kind, Identity: s.Identity, ByteLength: regularLength(s.Kind, s.ByteLength), Mtime: s.Mtime})
 }
 
+// UnmarshalJSON decodes the shape MarshalJSON writes; an absent byte_length
+// decodes as zero.
+func (s *Stat) UnmarshalJSON(data []byte) error {
+	var w statWire
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	*s = Stat{Kind: w.Kind, Identity: w.Identity, Mtime: w.Mtime}
+	if w.ByteLength != nil {
+		s.ByteLength = *w.ByteLength
+	}
+	return nil
+}
+
 // statInfo is what an engine reads from a held handle.
 type statInfo struct {
 	id    ObjectId
