@@ -2149,6 +2149,25 @@ mod tests {
     }
 
     #[test]
+    fn lookup_refuses_an_identity_refused_parent_even_over_a_capable_mount() {
+        let s = Scratch::new();
+        let (root, _unmark) = identity_split_fixture(&s);
+        // o/m is classified identity-capable, as a mount point would be, but
+        // its parent o is not: the lookup is refused on the parent.
+        for profile in [Profile::NoLinks, Profile::Containment] {
+            let err = root.lookup(profile, "o/m").unwrap_err();
+            assert_eq!(
+                err.kind(),
+                ErrorKind::UnsupportedCapability,
+                "{profile:?}: {err}"
+            );
+            assert_eq!(err.filesystem(), Some("overlayfs"), "{profile:?}: {err}");
+        }
+        // The same mount point seen from a capable parent is observed.
+        assert!(root.lookup(Profile::NoLinks, "t/f").is_ok());
+    }
+
+    #[test]
     fn walk_refuses_a_traversed_directory_of_a_refused_type() {
         use super::fstype_fault;
         use std::os::unix::fs::MetadataExt;

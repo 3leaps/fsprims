@@ -157,3 +157,20 @@ func TestOpenRegularIdentityFollowsAFinalLink(t *testing.T) {
 		t.Fatalf("lookup of the link: %v, want unsupported_capability", err)
 	}
 }
+
+// TestLookupRefusesAnIdentityRefusedParentOverACapableMount: o/m is marked
+// identity-capable, as a mount point would be, but its parent o is not, so
+// the lookup is refused on the parent.
+func TestLookupRefusesAnIdentityRefusedParentOverACapableMount(t *testing.T) {
+	r, _, unmark := identitySplitFixture(t)
+	defer unmark()
+	for _, profile := range []root.Profile{root.ProfileNoLinks, root.ProfileContainment} {
+		_, err := r.Lookup(profile, "o/m")
+		if err == nil || err.Kind != root.ErrUnsupportedCapability || err.Filesystem() != "overlayfs" {
+			t.Fatalf("%s: %v, want unsupported_capability naming overlayfs", profile, err)
+		}
+	}
+	if _, err := r.Lookup(root.ProfileNoLinks, "t/f"); err != nil {
+		t.Fatalf("lookup under a capable parent: %v", err)
+	}
+}
