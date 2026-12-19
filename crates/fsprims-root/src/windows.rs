@@ -1134,8 +1134,12 @@ fn classify_open(parent: &OwnedHandle, name: &str) -> Result<OwnedHandle> {
     .map_err(map_ntstatus)
 }
 
-/// [`classify_open`] of the exact name, without `OBJ_CASE_INSENSITIVE`: the
-/// observation open of `lookup` and metadata `read_dir`.
+/// [`classify_open`] without `OBJ_CASE_INSENSITIVE`: the observation open of
+/// `lookup` and metadata `read_dir`. This does not guarantee an exact-name
+/// match: on a default Windows host (`obcaseinsensitive` = 1) the object
+/// manager folds case regardless. For metadata `read_dir`, the comparison of
+/// the observed identity with the enumeration's file id is what detects a
+/// different object.
 fn classify_open_exact(parent: &OwnedHandle, name: &str) -> Result<OwnedHandle> {
     ffi::nt_open_exact(
         parent,
@@ -2052,9 +2056,10 @@ mod ffi {
     }
 
     /// [`nt_open`] without `OBJ_CASE_INSENSITIVE`, for observation opens of
-    /// an enumerated or requested name: the name is not matched
-    /// case-insensitively by request (the volume or directory may still fold
-    /// case).
+    /// an enumerated or requested name. The open does not request a
+    /// case-insensitive match, but the name may still match case-insensitively:
+    /// on a default Windows host (`obcaseinsensitive` = 1) the object manager
+    /// folds case regardless, as does a case-insensitive directory.
     pub(super) fn nt_open_exact(
         parent: &OwnedHandle,
         name: &str,

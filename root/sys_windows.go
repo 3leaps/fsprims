@@ -99,9 +99,10 @@ func ntOpen(parent windows.Handle, name string, access, disposition, options uin
 }
 
 // ntOpenExact is ntOpen without OBJ_CASE_INSENSITIVE, for observation opens
-// of an enumerated or requested name: the name is not matched
-// case-insensitively by request (the volume or directory may still fold
-// case).
+// of an enumerated or requested name. The open does not request a
+// case-insensitive match, but the name may still match case-insensitively: on
+// a default Windows host (obcaseinsensitive = 1) the object manager folds case
+// regardless, as does a case-insensitive directory.
 func ntOpenExact(parent windows.Handle, name string, access, disposition, options uint32) (windows.Handle, uint32) {
 	return ntCreateAttributes(parent, utf16.Encode([]rune(name)), access, disposition, options, 0)
 }

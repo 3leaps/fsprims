@@ -625,12 +625,14 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, req 
 }
 
 // observeEntryHandle reads an entry's identity and metadata from its own
-// handle, as stat would: an attribute-only FILE_OPEN_REPARSE_POINT open
-// relative to the held directory of the exact enumerated name (without
-// OBJ_CASE_INSENSITIVE; a reparse point is opened as itself, never followed),
-// queried and closed. The identity is FileIdInfo of that handle; the
-// listing's file id is only compared with it (enumeratedIDConsistent), and a
-// mismatch is io_error. An entry gone by then is not_found.
+// handle, as stat would: an attribute-only FILE_OPEN_REPARSE_POINT open of
+// the enumerated name relative to the held directory (a reparse point is
+// opened as itself, never followed), queried and closed. The open omits
+// OBJ_CASE_INSENSITIVE, but that does not guarantee an exact-name match: on a
+// default Windows host the object manager folds case regardless. The identity
+// is FileIdInfo of that handle; the listing's file id is only compared with
+// it (enumeratedIDConsistent), and a mismatch is io_error: that comparison is
+// what detects a different object. An entry gone by then is not_found.
 func observeEntryHandle(dir windows.Handle, name string, listedID uint64, withSize bool) (statInfo, *Error) {
 	h, st := ntOpenExact(dir, name, readAttributesAccess, dispOpen, optOpenReparsePoint)
 	if st != 0 {
