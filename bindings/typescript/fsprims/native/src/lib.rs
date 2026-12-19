@@ -902,6 +902,7 @@ pub fn read_dir_native(
                 max_entries,
                 max_symlink_hops,
                 capabilities,
+                ..ReadDirOptions::new(max_entries)
             },
         )
     };

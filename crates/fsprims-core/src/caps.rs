@@ -63,6 +63,8 @@ pub enum ObservationPoint {
     ComponentOpen,
     /// Leaf open (`"final_open"`).
     FinalOpen,
+    /// No-follow observation of a final component (`"final_observation"`).
+    FinalObservation,
     /// Parent directory admission before create (`"parent_admission"`).
     ParentAdmission,
     /// Directory enumeration (`"directory_enumeration"`).
@@ -80,6 +82,7 @@ impl ObservationPoint {
             ObservationPoint::RootOpen => "root_open",
             ObservationPoint::ComponentOpen => "component_open",
             ObservationPoint::FinalOpen => "final_open",
+            ObservationPoint::FinalObservation => "final_observation",
             ObservationPoint::ParentAdmission => "parent_admission",
             ObservationPoint::DirectoryEnumeration => "directory_enumeration",
             ObservationPoint::HeldHandleStat => "held_handle_stat",
@@ -115,6 +118,9 @@ pub struct CapabilityCell {
     pub evidence_refs: Vec<String>,
     /// Whether mount-boundary `no_xdev` is enforced on this cell.
     pub no_xdev: bool,
+    /// On a `read_dir` cell: whether opt-in per-entry metadata
+    /// (`metadata: true`) is offered. Always `false` on other operations.
+    pub read_dir_entry_metadata: bool,
 }
 
 /// What a held root can enforce on this host.

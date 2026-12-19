@@ -11,11 +11,12 @@
 //! `filesystem-access/v0` contract:
 //!
 //! - [`Profile`], [`AdversaryLevel`], and [`RequestCapabilities`];
-//! - [`Operation`]: the six `v0` operation identifiers;
+//! - [`Operation`]: the `v0` operation identifiers;
 //! - [`ErrorKind`], [`PolicyReason`], and [`Error`]: the closed error vocabulary;
 //! - [`admitted_components`] and [`validate_observed_entry_name`]: F1/F3 lexical admission;
-//! - [`FileKind`], [`DirEntry`], [`WalkEntry`], [`WalkDescent`], [`ObjectId`], and [`Stat`]:
-//!   observed entries, held-handle metadata and identity;
+//! - [`FileKind`], [`DirEntry`], [`EntryMetadata`], [`DirListing`], [`WalkEntry`],
+//!   [`WalkDescent`], [`ObjectId`], [`Mtime`], [`Stat`], and [`Lookup`]: observed
+//!   entries, held-handle metadata, observations and identity;
 //! - [`Capabilities`], [`CapabilityCell`], [`BackendId`], [`EnforcementMode`], and [`ObservationPoint`].
 //!
 //! It contains no filesystem code and no `unsafe`.
@@ -38,7 +39,10 @@ pub use name::{
 };
 pub use op::Operation;
 pub use profile::{AdversaryLevel, Profile, RequestCapabilities};
-pub use stat::{DirEntry, FileKind, ObjectId, Stat, WalkDescent, WalkEntry};
+pub use stat::{
+    DirEntry, DirListing, EntryMetadata, FileKind, Lookup, Mtime, ObjectId, Stat, WalkDescent,
+    WalkEntry,
+};
 
 #[cfg(test)]
 mod tests {
@@ -92,10 +96,59 @@ mod tests {
             PolicyReason::SpecialFile,
             PolicyReason::CrossDevice,
             PolicyReason::HopLimit,
+            PolicyReason::IdentityMismatch,
         ];
         for r in reasons {
             assert_eq!(PolicyReason::from_reason_id(r.reason_id()), Some(r));
         }
+    }
+
+    #[test]
+    fn mtime_floors_unix_and_converts_windows_ticks_exactly() {
+        assert_eq!(
+            Mtime::from_unix(5, 1_500_000_000),
+            Some(Mtime {
+                seconds: 6,
+                nanoseconds: 500_000_000
+            })
+        );
+        assert_eq!(
+            Mtime::from_unix(0, -100),
+            Some(Mtime {
+                seconds: -1,
+                nanoseconds: 999_999_900
+            })
+        );
+        assert_eq!(Mtime::from_unix(i64::MAX, 1_000_000_000), None);
+        // 1970-01-01T00:00:00Z.
+        assert_eq!(
+            Mtime::from_windows_ticks(116_444_736_000_000_000),
+            Mtime {
+                seconds: 0,
+                nanoseconds: 0
+            }
+        );
+        // One tick (100 ns) before the Unix epoch floors to -1 s + 999_999_900 ns.
+        let pre = Mtime::from_windows_ticks(116_444_736_000_000_000 - 1);
+        assert_eq!(
+            pre,
+            Mtime {
+                seconds: -1,
+                nanoseconds: 999_999_900
+            }
+        );
+        assert_eq!(pre.seconds_string(), "-1");
+        // 1601-01-01T00:00:00Z and the extremes stay exact.
+        assert_eq!(Mtime::from_windows_ticks(0).seconds, -11_644_473_600);
+        let max = Mtime::from_windows_ticks(i64::MAX);
+        assert_eq!(max.nanoseconds, 477_580_700);
+        assert_eq!(max.seconds, 910_692_730_085);
+        let min = Mtime::from_windows_ticks(i64::MIN);
+        assert!(min.nanoseconds < 1_000_000_000);
+        assert_eq!(
+            i128::from(min.seconds) * 10_000_000 + i128::from(min.nanoseconds / 100),
+            i128::from(i64::MIN) - 116_444_736_000_000_000
+        );
     }
 
     #[test]
