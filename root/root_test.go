@@ -1359,7 +1359,11 @@ func compareOutcome(g *grade, exp expectedRaw, actual evalOutcome, logical bool)
 		{"matches_pre_open_parent_identity", exp.MatchesPreOpenParentIdentity, actual.MatchesPreOpenParentIdentity},
 	} {
 		if m.want != nil && (m.got == nil || *m.got != *m.want) {
-			g.fail(m.check, "%s = %v, want %v", m.check, m.got, *m.want)
+			got := "absent"
+			if m.got != nil {
+				got = strconv.FormatBool(*m.got)
+			}
+			g.fail(m.check, "%s = %s, want %v", m.check, got, *m.want)
 		}
 	}
 }
