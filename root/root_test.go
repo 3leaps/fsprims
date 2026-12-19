@@ -3721,6 +3721,67 @@ func wrapAdapter(inner adapterFactory, broken func(inner pathAdapter, rootDir st
 // TestNegativeControlBrokenAdapters drives deliberately broken adapters
 // through the native grader on the jobs they get wrong, and requires the
 // grader to fail each one at the named check while fsprims passes the job.
+// cachedParentLookupAdapter remembers the parent identity open_regular
+// reported for each parent name and reports it again from lookup instead of
+// the parent it observes: a stale, cached parent.
+type cachedParentLookupAdapter struct {
+	pathAdapter
+	parents map[string]root.ObjectId
+}
+
+func (a cachedParentLookupAdapter) OpenRegular(prof root.Profile, name string, opts root.OpenRegularOptions) (*root.HeldFile, root.Stat, *root.Error) {
+	hf, st, err := a.pathAdapter.OpenRegular(prof, name, opts)
+	if err == nil {
+		if pid, ok := hf.ParentIdentity(); ok {
+			a.parents[path.Dir(name)] = pid
+		}
+	}
+	return hf, st, err
+}
+
+func (a cachedParentLookupAdapter) Lookup(prof root.Profile, name string, opts root.LookupOptions) (root.LookupResult, *root.Error) {
+	res, err := a.pathAdapter.Lookup(prof, name, opts)
+	if pid, ok := a.parents[path.Dir(name)]; ok && err == nil {
+		res.ParentIdentity = pid
+	}
+	return res, err
+}
+
+// followFinalLookupAdapter answers lookup by opening the name, so a final
+// link is followed to its target.
+type followFinalLookupAdapter struct{ pathAdapter }
+
+func (a followFinalLookupAdapter) Lookup(prof root.Profile, name string, _ root.LookupOptions) (root.LookupResult, *root.Error) {
+	hf, st, err := a.pathAdapter.OpenRegular(prof, name, root.OpenRegularOptions{})
+	if err != nil {
+		return root.LookupResult{}, err
+	}
+	defer hf.Close()
+	pid, _ := hf.ParentIdentity()
+	return root.LookupResult{Kind: st.Kind, Identity: st.Identity, ByteLength: st.ByteLength, Mtime: st.Mtime, ParentIdentity: pid}, nil
+}
+
+// readingOpenRegularAdapter reads a byte from the handle open_regular
+// returns before handing it over.
+type readingOpenRegularAdapter struct{ pathAdapter }
+
+func (a readingOpenRegularAdapter) OpenRegular(prof root.Profile, name string, opts root.OpenRegularOptions) (*root.HeldFile, root.Stat, *root.Error) {
+	hf, st, err := a.pathAdapter.OpenRegular(prof, name, opts)
+	if err == nil {
+		var b [1]byte
+		_, _ = hf.File().Read(b[:])
+	}
+	return hf, st, err
+}
+
+// ignoreExpectedDirectoryAdapter drops expected_directory_identity.
+type ignoreExpectedDirectoryAdapter struct{ pathAdapter }
+
+func (a ignoreExpectedDirectoryAdapter) ReadDir(prof root.Profile, name string, opts root.ReadDirOptions) (root.DirListing, *root.Error) {
+	opts.ExpectedDirectoryIdentity = nil
+	return a.pathAdapter.ReadDir(prof, name, opts)
+}
+
 func TestNegativeControlBrokenAdapters(t *testing.T) {
 	jobs := make(map[string]corpusCase)
 	for _, j := range claimedVendoredJobs(t) {
@@ -3736,6 +3797,12 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 	truncate := func(in pathAdapter, dir string) pathAdapter { return clobberExistingAdapter{in, dir, true} }
 	overwrite := func(in pathAdapter, dir string) pathAdapter { return clobberExistingAdapter{in, dir, false} }
 	followLinks := func(in pathAdapter, dir string) pathAdapter { return followLinksWalkAdapter{in, dir} }
+	cachedParent := func(in pathAdapter, _ string) pathAdapter {
+		return cachedParentLookupAdapter{in, map[string]root.ObjectId{}}
+	}
+	followFinal := func(in pathAdapter, _ string) pathAdapter { return followFinalLookupAdapter{in} }
+	readsAtOpen := func(in pathAdapter, _ string) pathAdapter { return readingOpenRegularAdapter{in} }
+	ignoreExpected := func(in pathAdapter, _ string) pathAdapter { return ignoreExpectedDirectoryAdapter{in} }
 	leak := func(kind, field string) func(pathAdapter, string) pathAdapter {
 		return func(in pathAdapter, _ string) pathAdapter { return leakWalkAdapter{in, kind, field} }
 	}
@@ -3762,6 +3829,10 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 		{"truncate_existing_leaf", "as_vendored/create-existing-file-nolinks", exported, truncate, "snapshot"},
 		{"overwrite_existing_leaf", "as_vendored/create-existing-file-containment", exported, overwrite, "snapshot"},
 		{"overwrite_existing_leaf", "as_vendored/create-existing-file-nolinks", exported, overwrite, "snapshot"},
+		{"cached_parent_lookup", "as_vendored/lookup-parent-swap-hardlink-detected", exported, cachedParent, "matches_pre_open_parent_identity"},
+		{"follow_final_lookup", "as_vendored/lookup-final-symlink-observed-not-followed", exported, followFinal, "kind"},
+		{"open_regular_reads", "as_vendored/open-regular-nested-parent-identity", exported, readsAtOpen, "byte_length"},
+		{"ignore_expected_directory_identity", "as_vendored/read-dir-expected-identity-mismatch-empty", exported, ignoreExpected, "outcome"},
 	}
 	for _, ctl := range controls {
 		ctl := ctl
