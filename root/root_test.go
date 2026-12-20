@@ -1565,15 +1565,57 @@ func uint64p(n uint64) *uint64 { return &n }
 
 // Reasons a job is not executed natively. These are the only native skips.
 const (
-	skipUnmappedRef   = "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form"
-	skipFIFOWindows   = "Windows has no FIFOs"
-	skipNULLinkTarget = "a symbolic link target cannot contain NUL"
-	skipWalkReplace   = "replacing a directory between its observation and its descent needs a hook inside walk; the unit test TestWalkDescentIntoReplacedDirectoryIsRefused covers it"
-	skipFSType        = "a filesystem-type refusal needs a filesystem of that type; the fsprims-root fstype_policy tests and the filesystem-type fault-seam unit tests cover it natively"
-	skipWalkIdentity  = "the API offers no walk entry identity, so no native request can ask for it"
-	skipIDUnavailable = "an identity-capable local directory always exposes its handle identity, so the missing observation is a logical-evaluator control; TestIdentityUnavailableIsNotAMismatch covers it natively through the filesystem-type seam"
-	skipMetadataModel = "the case models an adapter that does not offer read_dir entry metadata; the Go tree offers it on the graded cells"
+	skipUnmappedRef          = "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form"
+	skipFIFOWindows          = "Windows has no FIFOs"
+	skipHeldDescendantRename = "Windows refuses to rename a directory while a file under it is open, whatever the share mode, so a pre_open handle cannot be held across a rename of its ancestor; the runner confirms the host refuses that rename"
+	skipNULLinkTarget        = "a symbolic link target cannot contain NUL"
+	skipWalkReplace          = "replacing a directory between its observation and its descent needs a hook inside walk; the unit test TestWalkDescentIntoReplacedDirectoryIsRefused covers it"
+	skipFSType               = "a filesystem-type refusal needs a filesystem of that type; the fsprims-root fstype_policy tests and the filesystem-type fault-seam unit tests cover it natively"
+	skipWalkIdentity         = "the API offers no walk entry identity, so no native request can ask for it"
+	skipIDUnavailable        = "an identity-capable local directory always exposes its handle identity, so the missing observation is a logical-evaluator control; TestIdentityUnavailableIsNotAMismatch covers it natively through the filesystem-type seam"
+	skipMetadataModel        = "the case models an adapter that does not offer read_dir entry metadata; the Go tree offers it on the graded cells"
 )
+
+// heldDescendantRename is the first runtime.mutations rename whose source is
+// a proper ancestor directory of the case's pre_open object, or nil.
+func heldDescendantRename(c corpusCase) *mutationRaw {
+	if c.Runtime == nil || c.Runtime.PreOpen == nil {
+		return nil
+	}
+	for i := range c.Runtime.Mutations {
+		m := &c.Runtime.Mutations[i]
+		if m.Op == "rename" && strings.HasPrefix(c.Runtime.PreOpen.Name, m.From+"/") {
+			return m
+		}
+	}
+	return nil
+}
+
+// confirmHeldDescendantRenameRefused keeps the skip honest: it holds the
+// case's pre_open handle and requires the host to refuse the ancestor rename.
+// If the host ever allows it, the case must run natively.
+func confirmHeldDescendantRenameRefused(t *testing.T, c corpusCase) {
+	t.Helper()
+	m := heldDescendantRename(c)
+	rootDir := materializeRecipe(t, c, t.TempDir())
+	r, err := root.OpenRoot(rootDir)
+	if err != nil {
+		t.Fatalf("%s: OpenRoot: %v", c.ID, err)
+	}
+	defer r.Close()
+	held, _, oerr := r.OpenRegular(root.Profile(c.Runtime.PreOpen.Profile), c.Runtime.PreOpen.Name)
+	if oerr != nil {
+		t.Fatalf("%s: pre_open: %v", c.ID, oerr)
+	}
+	defer held.Close()
+	rerr := os.Rename(filepath.Join(rootDir, filepath.FromSlash(m.From)), filepath.Join(rootDir, filepath.FromSlash(m.To)))
+	if rerr == nil {
+		t.Fatalf("%s: the host renamed %s with a descendant held open; run the case natively", c.ID, m.From)
+	}
+	if !errors.Is(rerr, os.ErrPermission) {
+		t.Fatalf("%s: ancestor rename refused for another reason: %v", c.ID, rerr)
+	}
+}
 
 // nativeSkipReason is why c cannot be executed natively on this host, or "".
 // A mount_boundary materializes as a plain directory and every no_xdev request
@@ -1607,6 +1649,9 @@ func nativeSkipReason(c corpusCase) string {
 		if n, exists := buildRecipeTree(c.Recipe)[c.Name]; c.ExpectedDirectoryIdentity != nil && exists && n.Identity == nil {
 			return skipIDUnavailable
 		}
+	}
+	if runtime.GOOS == "windows" && heldDescendantRename(c) != nil {
+		return skipHeldDescendantRename
 	}
 	for _, n := range c.Recipe {
 		if n.Kind == "fifo" && runtime.GOOS == "windows" {
@@ -1669,13 +1714,16 @@ var expectedClaimSkips = map[string]map[string]string{
 	"darwin": claimSkipsUnix,
 	"linux":  claimSkipsUnix,
 	"windows": withSkips(claimSkipsUnix, map[string]string{
-		"as_vendored/fifo-root":                           skipFIFOWindows,
-		"as_vendored/fifo-leaf-containment":               skipFIFOWindows,
-		"as_vendored/fifo-component":                      skipFIFOWindows,
-		"as_vendored/read-dir-observes-fifo":              skipFIFOWindows,
-		"as_vendored/walk-observes-fifo":                  skipFIFOWindows,
-		"as_vendored/open-handle-fifo-refused":            skipFIFOWindows,
-		"as_vendored/lookup-final-fifo-observed-as-other": skipFIFOWindows,
+		"as_vendored/lookup-parent-swap-hardlink-detected":          skipHeldDescendantRename,
+		"as_vendored/lookup-parent-renamed-old-name-not-found":      skipHeldDescendantRename,
+		"as_vendored/lookup-parent-renamed-new-name-reports-parent": skipHeldDescendantRename,
+		"as_vendored/fifo-root":                                     skipFIFOWindows,
+		"as_vendored/fifo-leaf-containment":                         skipFIFOWindows,
+		"as_vendored/fifo-component":                                skipFIFOWindows,
+		"as_vendored/read-dir-observes-fifo":                        skipFIFOWindows,
+		"as_vendored/walk-observes-fifo":                            skipFIFOWindows,
+		"as_vendored/open-handle-fifo-refused":                      skipFIFOWindows,
+		"as_vendored/lookup-final-fifo-observed-as-other":           skipFIFOWindows,
 	}),
 }
 
@@ -3176,6 +3224,9 @@ func runJobs(t *testing.T, jobs []claimedJob, mk adapterFactory, want map[string
 			skipped[j.key] = reason
 		}
 		t.Run(j.key, func(t *testing.T) {
+			if reason == skipHeldDescendantRename {
+				confirmHeldDescendantRenameRefused(t, j.c)
+			}
 			if reason != "" {
 				t.Skip(reason)
 			}
@@ -3938,6 +3989,10 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 			c, ok := jobs[ctl.job]
 			if !ok {
 				t.Fatalf("no job %s", ctl.job)
+			}
+			if reason := nativeSkipReason(c); reason == skipHeldDescendantRename {
+				confirmHeldDescendantRenameRefused(t, c)
+				t.Skip(reason)
 			}
 			if g := gradeNative(t, c, ctl.inner); !g.ok() {
 				t.Fatalf("fsprims fails the control job: %v", g)

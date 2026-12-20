@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -61,6 +62,7 @@ func TestLookupDetectsParentSwap(t *testing.T) {
 		t.Fatalf("lookup of d = %+v, open-time parent %+v", before.Identity, openParent)
 	}
 
+	stillHeld := releaseForWindowsRename(t, held, dir, "d", "old")
 	if err := os.Rename(filepath.Join(dir, "d"), filepath.Join(dir, "old")); err != nil {
 		t.Fatal(err)
 	}
@@ -102,10 +104,36 @@ func TestLookupDetectsParentSwap(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer reopened.Close()
-	same, serr := root.SameObject(held, reopened)
-	if serr != nil || !same {
-		t.Fatalf("SameObject = %v, %v; want true across the parent swap", same, serr)
+	reopenedID, ierr := reopened.Identity()
+	if ierr != nil || reopenedID != st.Identity {
+		t.Fatalf("reopened identity %+v (%v), held %+v", reopenedID, ierr, st.Identity)
 	}
+	if stillHeld {
+		same, serr := root.SameObject(held, reopened)
+		if serr != nil || !same {
+			t.Fatalf("SameObject = %v, %v; want true across the parent swap", same, serr)
+		}
+	}
+}
+
+// releaseForWindowsRename returns whether held stays open across renaming
+// dir/from. Windows refuses to rename a directory while a file under it is
+// open, whatever the share mode, so there the test confirms the refusal and
+// closes held; the identities recorded at open still carry the comparison.
+func releaseForWindowsRename(t *testing.T, held *root.HeldFile, dir, from, to string) bool {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return true
+	}
+	err := os.Rename(filepath.Join(dir, from), filepath.Join(dir, to))
+	if err == nil {
+		t.Fatal("Windows renamed a directory with a file under it held open; hold the handle across the rename here too")
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("held-descendant rename refused for another reason: %v", err)
+	}
+	_ = held.Close()
+	return false
 }
 
 // TestLookupAfterParentRename renames the parent of a held leaf: the old name
@@ -120,6 +148,7 @@ func TestLookupAfterParentRename(t *testing.T) {
 	}
 	defer held.Close()
 	openParent, _ := held.ParentIdentity()
+	releaseForWindowsRename(t, held, dir, "a", "z")
 	if err := os.Rename(filepath.Join(dir, "a"), filepath.Join(dir, "z")); err != nil {
 		t.Fatal(err)
 	}

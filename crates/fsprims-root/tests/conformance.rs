@@ -2179,6 +2179,7 @@ const SKIP_FAULT_INJECTION: &str =
     "no post-create fault injection seam is reachable from integration tests";
 const SKIP_UNMAPPED_REF: &str = "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form";
 const SKIP_FIFO_WINDOWS: &str = "Windows has no FIFOs";
+const SKIP_WINDOWS_HELD_DESCENDANT_RENAME: &str = "Windows refuses to rename a directory while a file under it is open, whatever the share mode, so a pre_open handle cannot be held across a rename of its ancestor; the runner confirms the host refuses that rename";
 const SKIP_NUL_LINK_TARGET: &str = "a symbolic link target cannot contain NUL";
 const SKIP_WALK_REPLACE: &str = "replacing a directory between its observation and its descent needs a hook inside walk; the unit test walk_descent_into_replaced_directory_is_refused covers it";
 const SKIP_CLOSED_HANDLE: &str = "a HeldFile closes only when dropped or consumed, so a closed handle cannot be passed to same_object or stat";
@@ -2285,6 +2286,9 @@ fn native_skip_reason(case: &JsonVal) -> Option<&'static str> {
             }
         }
     }
+    if cfg!(windows) && held_descendant_rename(case).is_some() {
+        return Some(SKIP_WINDOWS_HELD_DESCENDANT_RENAME);
+    }
     for raw in case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]) {
         let kind = str_field(raw, "kind");
         if kind == "fifo" && cfg!(windows) {
@@ -2295,6 +2299,53 @@ fn native_skip_reason(case: &JsonVal) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// The first `runtime.mutations` rename whose source is a proper ancestor
+/// directory of the case's `runtime.pre_open` object, as `(from, to)`.
+fn held_descendant_rename(case: &JsonVal) -> Option<(String, String)> {
+    let runtime = case.get("runtime")?;
+    let held = str_field(runtime.get("pre_open")?, "name");
+    runtime
+        .get("mutations")
+        .and_then(JsonVal::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|m| str_field(m, "op") == "rename")
+        .map(|m| {
+            (
+                str_field(m, "from").to_owned(),
+                str_field(m, "to").to_owned(),
+            )
+        })
+        .find(|(from, _)| held.starts_with(&format!("{from}/")))
+}
+
+/// Confirm that this host refuses the case's ancestor rename while its
+/// `pre_open` handle is held, so the skip stays honest: if the host ever
+/// allows the rename, this fails and the case must run natively.
+fn confirm_held_descendant_rename_refused(case: &JsonVal) {
+    let id = str_field(case, "id");
+    let (from, to) = held_descendant_rename(case).expect("an ancestor rename");
+    let guard = TempDirGuard::new(id);
+    let root_dir = materialize_recipe(case, &guard.path);
+    let root = Root::open(&root_dir).expect("open root_dir");
+    let pre = case.get("runtime").and_then(|r| r.get("pre_open")).unwrap();
+    let held = root
+        .open_regular(
+            parse_profile(str_field(pre, "profile")),
+            str_field(pre, "name"),
+        )
+        .unwrap_or_else(|e| panic!("{id}: pre_open: {e}"));
+    let err = fs::rename(root_dir.join(&from), root_dir.join(&to)).expect_err(&format!(
+        "{id}: the host renamed {from} with a descendant held open; run the case natively"
+    ));
+    assert_eq!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "{id}: ancestor rename refused for another reason: {err}"
+    );
+    drop(held);
 }
 
 /// The exact set of claimed vendored jobs (`<grade>/<case id>`) not executed
@@ -2406,6 +2457,18 @@ fn expected_claim_skips() -> BTreeMap<String, &'static str> {
         (
             "as_vendored/same-object-reopened-refused",
             SKIP_CLOSED_HANDLE,
+        ),
+        (
+            "as_vendored/lookup-parent-swap-hardlink-detected",
+            SKIP_WINDOWS_HELD_DESCENDANT_RENAME,
+        ),
+        (
+            "as_vendored/lookup-parent-renamed-old-name-not-found",
+            SKIP_WINDOWS_HELD_DESCENDANT_RENAME,
+        ),
+        (
+            "as_vendored/lookup-parent-renamed-new-name-reports-parent",
+            SKIP_WINDOWS_HELD_DESCENDANT_RENAME,
         ),
         ("as_vendored/fifo-root", SKIP_FIFO_WINDOWS),
         ("as_vendored/fifo-leaf-containment", SKIP_FIFO_WINDOWS),
@@ -4021,6 +4084,9 @@ fn run_jobs(jobs: &[(String, JsonVal)], expected: &BTreeMap<String, &'static str
     let mut executed = BTreeSet::new();
     for (key, case) in jobs {
         if let Some(reason) = native_skip_reason(case) {
+            if reason == SKIP_WINDOWS_HELD_DESCENDANT_RENAME {
+                confirm_held_descendant_rename_refused(case);
+            }
             skipped.insert(key.clone(), reason);
             continue;
         }

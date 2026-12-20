@@ -65,6 +65,17 @@ fn lookup_detects_parent_swapped_via_hard_link() {
         assert_eq!(opened.parent_identity, old_parent);
         assert_eq!(opened.file.parent_identity(), Some(old_parent));
 
+        let (leaf_id, open_parent) = (opened.stat.identity, opened.parent_identity);
+        // Windows refuses to rename a directory while a file under it is
+        // open, so the swap runs there with the identities recorded and the
+        // handle closed.
+        let opened = if cfg!(windows) {
+            assert_held_descendant_blocks_rename(&s, "d", "old");
+            drop(opened);
+            None
+        } else {
+            Some(opened)
+        };
         fs::rename(s.path("d"), s.path("old")).unwrap();
         fs::create_dir(s.path("d")).unwrap();
         fs::hard_link(s.path("old/leaf"), s.path("d/leaf")).unwrap();
@@ -73,16 +84,16 @@ fn lookup_detects_parent_swapped_via_hard_link() {
 
         let seen = root.lookup(profile, "d/leaf").unwrap();
         assert_eq!(seen.kind, FileKind::RegularFile);
-        assert_eq!(seen.identity, opened.stat.identity, "same leaf");
+        assert_eq!(seen.identity, leaf_id, "same leaf");
         assert_eq!(seen.parent_identity, new_parent, "the parent actually used");
-        assert_ne!(
-            seen.parent_identity, opened.parent_identity,
-            "swap detected"
-        );
+        assert_ne!(seen.parent_identity, open_parent, "swap detected");
 
         // The control: a leaf-only comparison does not see the swap.
         let reopened = root.open_regular(profile, "d/leaf").unwrap();
-        assert!(same_object(&opened.file, &reopened.file).unwrap());
+        assert_eq!(reopened.stat.identity, leaf_id);
+        if let Some(opened) = &opened {
+            assert!(same_object(&opened.file, &reopened.file).unwrap());
+        }
         assert_eq!(reopened.parent_identity, new_parent);
 
         drop((opened, reopened));
@@ -101,15 +112,36 @@ fn lookup_follows_a_renamed_parent() {
     let root = Root::open(&s.0).unwrap();
     for (profile, (from, to)) in PROFILES.into_iter().zip([("a", "z"), ("z", "a")]) {
         let opened = root.open_regular(profile, &format!("{from}/leaf")).unwrap();
+        if cfg!(windows) {
+            assert_held_descendant_blocks_rename(&s, from, to);
+        }
+        let (leaf_id, open_parent) = (opened.stat.identity, opened.parent_identity);
+        // Windows: rename with the handle closed (see above).
+        let opened = if cfg!(windows) {
+            drop(opened);
+            None
+        } else {
+            Some(opened)
+        };
         fs::rename(s.path(from), s.path(to)).unwrap();
 
         let gone = root.lookup(profile, &format!("{from}/leaf")).unwrap_err();
         assert_eq!(gone.kind(), ErrorKind::NotFound);
         let seen = root.lookup(profile, &format!("{to}/leaf")).unwrap();
-        assert_eq!(seen.identity, opened.stat.identity);
-        assert_eq!(seen.parent_identity, opened.parent_identity);
+        assert_eq!(seen.identity, leaf_id);
+        assert_eq!(seen.parent_identity, open_parent);
         assert_eq!(seen.parent_identity, dir_identity(&s.path(to)));
+        drop(opened);
     }
+}
+
+/// Windows refuses to rename a directory while a file under it is open,
+/// whatever the share mode. If that ever changes, the tests above should
+/// hold the handle across the rename on Windows too.
+fn assert_held_descendant_blocks_rename(s: &Scratch, from: &str, to: &str) {
+    let err = fs::rename(s.path(from), s.path(to))
+        .expect_err("Windows renamed a directory with a file under it held open");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
 }
 
 /// `lookup` observes directories and links themselves, and refuses a final
