@@ -148,7 +148,7 @@ ext2 and ext3 report the same type as ext4 and are treated alike.
 ### Contract
 
 fsprims implements `filesystem-access/v0`, pinned to `3leaps/crucible`
-commit `25e7ac4f2573db170821634521d848e0eaa3286d`, which is not yet in a
+commit `b7211b82ff1fe22b89321eb1926424948a0ec310`, which is not yet in a
 crucible release (family tree `ea47d6f20f4dbb078c68ca367bc5e371a2eded45`; see
 [contract/PIN.md](contract/PIN.md)). The pin moves to the crucible release
 tag before fsprims is released. The contract is experimental upstream,
@@ -168,7 +168,7 @@ fsprims is a leaf: it depends on no other prim (`scripts/deps-check.sh`).
 | `root/` | Pure-Go twin (`github.com/3leaps/fsprims/root`, `CGO_ENABLED=0`) |
 | `bindings/typescript/fsprims` | `@3leaps/fsprims` Node-API binding |
 | `conformance/` | The conformance claim (`claims.json`), fsprims-authored vectors (`vectors.json`), and runner documentation |
-| `contract/` | Pinned `crucible` `filesystem-access/v0` contract, schemas, and oracle (commit `25e7ac4f`) |
+| `contract/` | Pinned `crucible` `filesystem-access/v0` contract, schemas, and oracle (commit `b7211b82`) |
 | `docs/decisions/` | Design decision records (`DDR-0001`) |
 
 ## Development

@@ -704,9 +704,16 @@ unsupported filesystem type must be refused:
    itself. Expected-identity `open_root` requires an allowed `stat` row on the
    root filesystem in addition to `open_root`. `open_regular` requires allowed
    `open_regular` and `stat` rows on the leaf filesystem and an allowed `stat`
-   row on the parent directory's filesystem. `lookup` requires an allowed
-   `lookup` row on the observed entry's filesystem and allowed `stat` rows on
-   both the parent directory's filesystem and the observed entry's filesystem.
+   row on the parent directory's filesystem; under `containment/v0`, when a
+   candidate final component is a symlink, an implementation MAY enforce that
+   parent `stat` requirement either before probing or expanding the candidate
+   final link (refusing `unsupported_capability` immediately if the link's
+   directory resides on an identity-refused filesystem) or after link expansion
+   on the resolved regular-file target's parent directory (which MUST always
+   allow `stat`). `lookup` requires resolution to the held parent directory, an
+   allowed `stat` row on that held parent directory's filesystem (for
+   `parent_identity`), and allowed `lookup` and `stat` rows on the observed
+   entry's filesystem (for observing the entry and reporting its `identity`).
    `read_dir` with `expected_directory_identity` requires an allowed `stat` row
    on the listed directory's filesystem in addition to `read_dir`; `read_dir`
    with `metadata: true` additionally requires `read_dir_entry_metadata: true`
@@ -891,7 +898,16 @@ open-time `(identity, parent_identity)`. Native conformance runners materialize
 execute the OS `rename` / `mkdir` / hard-link steps while holding that handle
 open, run the case operation, and verify parent swaps and renames via
 `matches_pre_open_identity` and `matches_pre_open_parent_identity` against live
-OS object identities rather than synthetic recipe inode numbers.
+OS object identities rather than synthetic recipe inode numbers. On Windows, a
+directory with an open descendant file cannot be renamed regardless of share
+mode because the OS refuses the directory rename; a stepwise case whose
+`runtime.mutations` rename an ancestor directory of its `runtime.pre_open`
+object is therefore not natively executable when the host refuses that rename.
+A Windows native runner MUST attempt the `rename` mutation while holding the
+`pre_open` handle, MUST execute and grade the remainder of the case natively if
+the rename succeeds, and when the host refuses that ancestor rename MUST report
+the case as natively unexecutable (skipped, never passed) while still grading
+the case in the logical model.
 
 The Python controls exercise lexical admission, physical link resolution,
 exclusive-create non-mutation, bounded reads/listings, capability refusals and

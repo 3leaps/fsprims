@@ -6,7 +6,7 @@ immutable identity, never by branch.
 | Field | Value |
 | --- | --- |
 | Repository | `3leaps/crucible` (public) |
-| Commit | `25e7ac4f2573db170821634521d848e0eaa3286d` (tag `unreleased`) |
+| Commit | `b7211b82ff1fe22b89321eb1926424948a0ec310` (tag `unreleased`) |
 | Family tree `schemas/filesystem-access/v0` | `ea47d6f20f4dbb078c68ca367bc5e371a2eded45` |
 | Status | proposed / experimental (crucible ADR-0020) |
 
@@ -18,17 +18,17 @@ crucible's own relative layout, so the reference interpreter runs unmodified:
 | Path | Git blob or tree |
 | --- | --- |
 | `schemas/filesystem-access/v0/` | tree `ea47d6f20f4dbb078c68ca367bc5e371a2eded45` |
-| `docs/standards/filesystem-access.md` | `6b051299c4739ca6ae52e4c31f070b1316dfe537` |
+| `docs/standards/filesystem-access.md` | `ee84bbd5d8d6c5b532f29c168f61a3790d8d34c5` |
 | `docs/decisions/ADR-0020-filesystem-access-contract.md` | `2591dbc6d8df815dd75ca420f5fec8172a734f1a` |
 | `scripts/test-filesystem-access-controls.py` | `ae380d025b8ef7a5e631956e1d8d713d2ff93f3e` |
-| `scripts/filesystem-access-schema-controls.py` | `dcab1bd752c5986fa11770006cbcb2f9a4ac89b2` |
+| `scripts/filesystem-access-schema-controls.py` | `ed5f6d89ad719bbac5a603346b268227c408ca8e` |
 | `scripts/filesystem-access-native-probes.py` | `681445c78e31cea4dba66aa5279de8c24d576032` |
 
 Archive identity, produced by
-`git archive 25e7ac4f2573db170821634521d848e0eaa3286d <the paths above, in table order> | shasum -a 256`:
+`git archive b7211b82ff1fe22b89321eb1926424948a0ec310 <the paths above, in table order> | shasum -a 256`:
 
 ```text
-58fa1bf45e5fa4a8610dae6c4de08e0b6ed1fb9cc4982429559b5d1877e813f5
+52f17511bc9fc2d6aa0f4aa9e14bd475e37bd40cf267ce8bd3df0b55865d15b1
 ```
 
 `INVENTORY.sha256` lists the SHA-256 of every vendored file.

@@ -1714,6 +1714,30 @@ def run_schema_controls():
             False,
             "cases read_dir rejects walk-shaped expected entries",
         )
+        rd_100k_case = copy.deepcopy(plain_rd_case)
+        rd_100k_case["max_entries"] = 100000
+        check(
+            "cases",
+            {**corpus, "cases": [rd_100k_case]},
+            True,
+            "cases read_dir allows max_entries at 100000",
+        )
+        rd_131072_case = copy.deepcopy(plain_rd_case)
+        rd_131072_case["max_entries"] = 131072
+        check(
+            "cases",
+            {**corpus, "cases": [rd_131072_case]},
+            True,
+            "cases read_dir allows max_entries at 131072 ceiling",
+        )
+        rd_131073_case = copy.deepcopy(plain_rd_case)
+        rd_131073_case["max_entries"] = 131073
+        check(
+            "cases",
+            {**corpus, "cases": [rd_131073_case]},
+            False,
+            "cases read_dir rejects max_entries above 131072 ceiling",
+        )
         swap_case = next(
             c
             for c in corpus["cases"]
