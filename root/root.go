@@ -1043,19 +1043,21 @@ func (r *Root) openRegularWith(profile Profile, name string, opts OpenRegularOpt
 		return nil, Stat{}, err
 	}
 	pid := parentID
-	return &HeldFile{
+	held := &HeldFile{
 		file:       f,
 		identity:   info.id,
 		kind:       KindRegularFile,
 		fstype:     fstype,
 		generation: issueGeneration(),
 		parentID:   &pid,
-	}, Stat{
+	}
+	st := Stat{
 		Kind:       KindRegularFile,
 		Identity:   info.id,
 		ByteLength: info.size,
 		Mtime:      info.mtime,
-	}, nil
+	}
+	return held, st, nil
 }
 
 // Lookup observes name under profile without following its final component.
