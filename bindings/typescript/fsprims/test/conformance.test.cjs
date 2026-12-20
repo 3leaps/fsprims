@@ -946,6 +946,12 @@ function hostMtimeNs(p) {
  */
 function setRecipeMtime(p, m) {
   const ms = BigInt(m.seconds) * 1000n + BigInt(Math.floor(m.nanoseconds / 1e6));
+  // On Windows, Node neither sets nor reads a pre-1970 time: both wrap to
+  // an unsigned value. Leave the host's own mtime in place, so the result is
+  // still graded against an independent host read, not the literal.
+  if (ms < 0n && process.platform === "win32") {
+    return false;
+  }
   if (MTIME_VIA_NODE) {
     execFileSync("node", ["-e", SET_MTIME_SCRIPT, p, String(ms)]);
   } else {
