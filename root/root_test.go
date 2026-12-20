@@ -1591,10 +1591,11 @@ func heldDescendantRename(c corpusCase) *mutationRaw {
 	return nil
 }
 
-// confirmHeldDescendantRenameRefused keeps the skip honest: it holds the
-// case's pre_open handle and requires the host to refuse the ancestor rename.
-// If the host ever allows it, the case must run natively.
-func confirmHeldDescendantRenameRefused(t *testing.T, c corpusCase) {
+// hostRefusesHeldDescendantRename attempts c's ancestor rename while holding
+// its pre_open handle (filesystem-access.md: the runner runs the case
+// natively if the rename succeeds). Only an access-denied refusal counts; any
+// other failure is a runner fault.
+func hostRefusesHeldDescendantRename(t *testing.T, c corpusCase) bool {
 	t.Helper()
 	m := heldDescendantRename(c)
 	rootDir := materializeRecipe(t, c, t.TempDir())
@@ -1610,11 +1611,12 @@ func confirmHeldDescendantRenameRefused(t *testing.T, c corpusCase) {
 	defer held.Close()
 	rerr := os.Rename(filepath.Join(rootDir, filepath.FromSlash(m.From)), filepath.Join(rootDir, filepath.FromSlash(m.To)))
 	if rerr == nil {
-		t.Fatalf("%s: the host renamed %s with a descendant held open; run the case natively", c.ID, m.From)
+		return false
 	}
 	if !errors.Is(rerr, os.ErrPermission) {
-		t.Fatalf("%s: ancestor rename refused for another reason: %v", c.ID, rerr)
+		t.Fatalf("%s: ancestor rename failed for another reason: %v", c.ID, rerr)
 	}
+	return true
 }
 
 // nativeSkipReason is why c cannot be executed natively on this host, or "".
@@ -3215,18 +3217,20 @@ func runJobs(t *testing.T, jobs []claimedJob, mk adapterFactory, want map[string
 	t.Helper()
 	skipped := make(map[string]string)
 	ran := make(map[string]bool)
-	var keys []string
+	var keys, allowed []string
 	for _, j := range jobs {
 		j := j
 		keys = append(keys, j.key)
 		reason := nativeSkipReason(j.c)
+		if reason == skipHeldDescendantRename && !hostRefusesHeldDescendantRename(t, j.c) {
+			// The host allows the rename: the case runs natively.
+			reason = ""
+			allowed = append(allowed, j.key)
+		}
 		if reason != "" {
 			skipped[j.key] = reason
 		}
 		t.Run(j.key, func(t *testing.T) {
-			if reason == skipHeldDescendantRename {
-				confirmHeldDescendantRenameRefused(t, j.c)
-			}
 			if reason != "" {
 				t.Skip(reason)
 			}
@@ -3240,7 +3244,27 @@ func runJobs(t *testing.T, jobs []claimedJob, mk adapterFactory, want map[string
 			}
 		})
 	}
-	assertExecutedSet(t, keys, skipped, ran, want)
+	assertExecutedSet(t, keys, skipped, ran, withoutKeys(want, allowed))
+}
+
+// withoutKeys is want with keys dropped from this host's expected skips.
+func withoutKeys(want map[string]map[string]string, keys []string) map[string]map[string]string {
+	if len(keys) == 0 {
+		return want
+	}
+	host := make(map[string]string)
+	for k, v := range want[runtime.GOOS] {
+		host[k] = v
+	}
+	for _, k := range keys {
+		delete(host, k)
+	}
+	out := make(map[string]map[string]string, len(want))
+	for k, v := range want {
+		out[k] = v
+	}
+	out[runtime.GOOS] = host
+	return out
 }
 
 func TestConformanceNativeMaterialized(t *testing.T) {
@@ -3990,8 +4014,7 @@ func TestNegativeControlBrokenAdapters(t *testing.T) {
 			if !ok {
 				t.Fatalf("no job %s", ctl.job)
 			}
-			if reason := nativeSkipReason(c); reason == skipHeldDescendantRename {
-				confirmHeldDescendantRenameRefused(t, c)
+			if reason := nativeSkipReason(c); reason == skipHeldDescendantRename && hostRefusesHeldDescendantRename(t, c) {
 				t.Skip(reason)
 			}
 			if g := gradeNative(t, c, ctl.inner); !g.ok() {

@@ -2286,7 +2286,10 @@ fn native_skip_reason(case: &JsonVal) -> Option<&'static str> {
             }
         }
     }
-    if cfg!(windows) && held_descendant_rename(case).is_some() {
+    if cfg!(windows)
+        && held_descendant_rename(case).is_some()
+        && host_refuses_held_descendant_rename(case)
+    {
         return Some(SKIP_WINDOWS_HELD_DESCENDANT_RENAME);
     }
     for raw in case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]) {
@@ -2321,10 +2324,11 @@ fn held_descendant_rename(case: &JsonVal) -> Option<(String, String)> {
         .find(|(from, _)| held.starts_with(&format!("{from}/")))
 }
 
-/// Confirm that this host refuses the case's ancestor rename while its
-/// `pre_open` handle is held, so the skip stays honest: if the host ever
-/// allows the rename, this fails and the case must run natively.
-fn confirm_held_descendant_rename_refused(case: &JsonVal) {
+/// Whether this host refuses the case's ancestor rename while its
+/// `pre_open` handle is held (filesystem-access.md: the runner attempts the
+/// rename, and runs the case natively if it succeeds). Only an access-denied
+/// refusal counts; any other failure is a runner fault.
+fn host_refuses_held_descendant_rename(case: &JsonVal) -> bool {
     let id = str_field(case, "id");
     let (from, to) = held_descendant_rename(case).expect("an ancestor rename");
     let guard = TempDirGuard::new(id);
@@ -2337,15 +2341,13 @@ fn confirm_held_descendant_rename_refused(case: &JsonVal) {
             str_field(pre, "name"),
         )
         .unwrap_or_else(|e| panic!("{id}: pre_open: {e}"));
-    let err = fs::rename(root_dir.join(&from), root_dir.join(&to)).expect_err(&format!(
-        "{id}: the host renamed {from} with a descendant held open; run the case natively"
-    ));
-    assert_eq!(
-        err.kind(),
-        std::io::ErrorKind::PermissionDenied,
-        "{id}: ancestor rename refused for another reason: {err}"
-    );
+    let refused = match fs::rename(root_dir.join(&from), root_dir.join(&to)) {
+        Ok(()) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => true,
+        Err(e) => panic!("{id}: ancestor rename failed for another reason: {e}"),
+    };
     drop(held);
+    refused
 }
 
 /// The exact set of claimed vendored jobs (`<grade>/<case id>`) not executed
@@ -4084,9 +4086,6 @@ fn run_jobs(jobs: &[(String, JsonVal)], expected: &BTreeMap<String, &'static str
     let mut executed = BTreeSet::new();
     for (key, case) in jobs {
         if let Some(reason) = native_skip_reason(case) {
-            if reason == SKIP_WINDOWS_HELD_DESCENDANT_RENAME {
-                confirm_held_descendant_rename_refused(case);
-            }
             skipped.insert(key.clone(), reason);
             continue;
         }
@@ -4094,6 +4093,13 @@ fn run_jobs(jobs: &[(String, JsonVal)], expected: &BTreeMap<String, &'static str
         assert!(g.ok(), "{key}: {g}");
         executed.insert(key.clone());
     }
+    // A host that allows the ancestor rename runs those cases natively.
+    let expected: BTreeMap<String, &'static str> = expected
+        .iter()
+        .filter(|(k, r)| !(**r == SKIP_WINDOWS_HELD_DESCENDANT_RENAME && executed.contains(*k)))
+        .map(|(k, r)| (k.clone(), *r))
+        .collect();
+    let expected = &expected;
     assert_eq!(
         &skipped,
         expected,
