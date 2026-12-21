@@ -2,8 +2,8 @@
   "claims": "fsprims filesystem-access/v0 claim suite",
   "contract": "filesystem-access/v0",
   "pin": {
-    "crucible_commit": "b7211b82ff1fe22b89321eb1926424948a0ec310",
-    "crucible_tag": "unreleased",
+    "crucible_commit": "b9e5e69adae62fe0bf7b53d750145fc2743a44aa",
+    "crucible_tag": "v0.2.24",
     "schema_tree": "ea47d6f20f4dbb078c68ca367bc5e371a2eded45"
   },
   "profiles": {

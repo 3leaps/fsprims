@@ -148,10 +148,9 @@ ext2 and ext3 report the same type as ext4 and are treated alike.
 ### Contract
 
 fsprims implements `filesystem-access/v0`, pinned to `3leaps/crucible`
-commit `b7211b82ff1fe22b89321eb1926424948a0ec310`, which is not yet in a
-crucible release (family tree `ea47d6f20f4dbb078c68ca367bc5e371a2eded45`; see
-[contract/PIN.md](contract/PIN.md)). The pin moves to the crucible release
-tag before fsprims is released. The contract is experimental upstream,
+`v0.2.24` (commit `b9e5e69adae62fe0bf7b53d750145fc2743a44aa`, family tree
+`ea47d6f20f4dbb078c68ca367bc5e371a2eded45`; see
+[contract/PIN.md](contract/PIN.md)). The contract is experimental upstream,
 and fsprims 0.x may change with it. The contract's `write_atomic_exclusive`
 operation and opt-in walk entry identity (`walk_entry_identity`) are not
 offered yet.
@@ -168,7 +167,7 @@ fsprims is a leaf: it depends on no other prim (`scripts/deps-check.sh`).
 | `root/` | Pure-Go twin (`github.com/3leaps/fsprims/root`, `CGO_ENABLED=0`) |
 | `bindings/typescript/fsprims` | `@3leaps/fsprims` Node-API binding |
 | `conformance/` | The conformance claim (`claims.json`), fsprims-authored vectors (`vectors.json`), and runner documentation |
-| `contract/` | Pinned `crucible` `filesystem-access/v0` contract, schemas, and oracle (commit `b7211b82`) |
+| `contract/` | Pinned `crucible` `filesystem-access/v0` contract, schemas, and oracle (`v0.2.24`) |
 | `docs/decisions/` | Design decision records (`DDR-0001`) |
 
 ## Development

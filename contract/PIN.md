@@ -6,7 +6,7 @@ immutable identity, never by branch.
 | Field | Value |
 | --- | --- |
 | Repository | `3leaps/crucible` (public) |
-| Commit | `b7211b82ff1fe22b89321eb1926424948a0ec310` (tag `unreleased`) |
+| Commit | `b9e5e69adae62fe0bf7b53d750145fc2743a44aa` (tag `v0.2.24`) |
 | Family tree `schemas/filesystem-access/v0` | `ea47d6f20f4dbb078c68ca367bc5e371a2eded45` |
 | Status | proposed / experimental (crucible ADR-0020) |
 
@@ -25,10 +25,10 @@ crucible's own relative layout, so the reference interpreter runs unmodified:
 | `scripts/filesystem-access-native-probes.py` | `681445c78e31cea4dba66aa5279de8c24d576032` |
 
 Archive identity, produced by
-`git archive b7211b82ff1fe22b89321eb1926424948a0ec310 <the paths above, in table order> | shasum -a 256`:
+`git archive b9e5e69adae62fe0bf7b53d750145fc2743a44aa <the paths above, in table order> | shasum -a 256`:
 
 ```text
-52f17511bc9fc2d6aa0f4aa9e14bd475e37bd40cf267ce8bd3df0b55865d15b1
+672c832dbe5677f5b7eee7323295e3d96181fb1e26590ecaa2a943ec642d596d
 ```
 
 `INVENTORY.sha256` lists the SHA-256 of every vendored file.

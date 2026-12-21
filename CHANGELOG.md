@@ -25,6 +25,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Pin `crucible v0.2.24` `filesystem-access/v0`.
+- On Windows, the host refuses to rename a directory while a file under it
+  is open. The three step cases that rename an ancestor of a held file are
+  therefore reported there as not natively executable, after the runner
+  confirms the refusal, and are graded in the logical model.
 - An expected-identity mismatch on `open_root` is refused with
   `policy_denied` / `identity_mismatch` (was `io_error`). An identity that
   cannot be obtained is refused with `unsupported_capability`.
