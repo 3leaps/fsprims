@@ -265,7 +265,8 @@ func TestWindowsNoLinksRefusesSymlinksAndJunctionsAsReparsePoints(t *testing.T) 
 		return data, err
 	}
 	list := func(p root.Profile, name string) ([]root.DirEntry, *root.Error) {
-		return root.ReadDirWithEnabled(r, p, name, root.ReadDirOptions{MaxEntries: 16}, all)
+		l, err := root.ReadDirWithEnabled(r, p, name, root.ReadDirOptions{MaxEntries: 16}, all)
+		return l.Entries, err
 	}
 	create := func(p root.Profile, name string) *root.Error {
 		held, err := root.CreateExclusiveWithEnabled(r, p, name, root.CreateOptions{}, all)

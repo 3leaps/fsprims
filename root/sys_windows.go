@@ -47,6 +47,11 @@ const dirBufferWords = 2048
 // mistake cannot impersonate the caller. A non-negative status other than
 // STATUS_SUCCESS still returned a handle and is success.
 func ntCreate(parent windows.Handle, name []uint16, access, disposition, options uint32) (windows.Handle, uint32) {
+	return ntCreateAttributes(parent, name, access, disposition, options, windows.OBJ_CASE_INSENSITIVE)
+}
+
+// ntCreateAttributes is ntCreate with the given OBJECT_ATTRIBUTES flags.
+func ntCreateAttributes(parent windows.Handle, name []uint16, access, disposition, options, attributes uint32) (windows.Handle, uint32) {
 	if len(name) > 0x7FFF {
 		return 0, statusObjectNameInvalid
 	}
@@ -67,7 +72,7 @@ func ntCreate(parent windows.Handle, name []uint16, access, disposition, options
 	oa := windows.OBJECT_ATTRIBUTES{
 		RootDirectory: parent,
 		ObjectName:    &us,
-		Attributes:    windows.OBJ_CASE_INSENSITIVE,
+		Attributes:    attributes,
 		SecurityQoS:   &sqos,
 	}
 	oa.Length = uint32(unsafe.Sizeof(oa))
@@ -91,6 +96,15 @@ func ntCreate(parent windows.Handle, name []uint16, access, disposition, options
 // name reopens parent itself.
 func ntOpen(parent windows.Handle, name string, access, disposition, options uint32) (windows.Handle, uint32) {
 	return ntCreate(parent, utf16.Encode([]rune(name)), access, disposition, options)
+}
+
+// ntOpenExact is ntOpen without OBJ_CASE_INSENSITIVE, for observation opens
+// of an enumerated or requested name. The open does not request a
+// case-insensitive match, but the name may still match case-insensitively: on
+// a default Windows host (obcaseinsensitive = 1) the object manager folds case
+// regardless, as does a case-insensitive directory.
+func ntOpenExact(parent windows.Handle, name string, access, disposition, options uint32) (windows.Handle, uint32) {
+	return ntCreateAttributes(parent, utf16.Encode([]rune(name)), access, disposition, options, 0)
 }
 
 func closeHandle(h windows.Handle) { _ = windows.CloseHandle(h) }
@@ -291,4 +305,25 @@ func queryNormalizedNameLeaf(h windows.Handle) ([]uint16, *Error) {
 		return nil, newError(ErrIo, "FileNormalizedNameInfo query failed")
 	}
 	return leaf, nil
+}
+
+// fileBasicInfo is FILE_BASIC_INFO.
+type fileBasicInfo struct {
+	CreationTime   int64
+	LastAccessTime int64
+	LastWriteTime  int64
+	ChangeTime     int64
+	FileAttributes uint32
+	_              uint32
+}
+
+// lastWriteTime is the FileBasicInfo LastWriteTime of h, converted exactly.
+func lastWriteTime(h windows.Handle) (Mtime, *Error) {
+	var info fileBasicInfo
+	// info is a live local of the stated size.
+	if err := windows.GetFileInformationByHandleEx(h, windows.FileBasicInfo,
+		(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		return Mtime{}, newError(ErrIo, "FileBasicInfo query failed")
+	}
+	return mtimeFromWindowsTicks(info.LastWriteTime), nil
 }

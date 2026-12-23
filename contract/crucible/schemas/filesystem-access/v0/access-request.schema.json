@@ -38,7 +38,15 @@
           "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/capabilities"
         },
         "operation": {
-          "enum": ["open_read", "create_exclusive", "write_atomic_exclusive", "read_dir", "walk"]
+          "enum": [
+            "open_read",
+            "open_regular",
+            "lookup",
+            "create_exclusive",
+            "write_atomic_exclusive",
+            "read_dir",
+            "walk"
+          ]
         },
         "root_handle": {
           "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/handle_ref"
@@ -59,6 +67,10 @@
         "max_entries": { "type": "integer", "minimum": 0, "maximum": 131072 },
         "max_depth": { "type": "integer", "minimum": 1, "maximum": 256 },
         "include_identity": { "type": "boolean" },
+        "metadata": { "type": "boolean" },
+        "expected_directory_identity": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        },
         "max_symlink_hops": { "type": "integer", "minimum": 1, "maximum": 40 }
       },
       "allOf": [
@@ -74,9 +86,17 @@
           "then": {
             "required": ["max_entries"],
             "properties": {
-              "max_entries": { "maximum": 65536 }
+              "max_entries": { "maximum": 131072 }
             },
             "not": { "anyOf": [{ "required": ["max_bytes"] }, { "required": ["max_depth"] }] }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                { "required": ["metadata"] },
+                { "required": ["expected_directory_identity"] }
+              ]
+            }
           }
         },
         {
@@ -93,7 +113,11 @@
           }
         },
         {
-          "if": { "properties": { "operation": { "const": "create_exclusive" } } },
+          "if": {
+            "properties": {
+              "operation": { "enum": ["create_exclusive", "open_regular", "lookup"] }
+            }
+          },
           "then": {
             "not": {
               "anyOf": [

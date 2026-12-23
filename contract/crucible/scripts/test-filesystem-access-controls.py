@@ -17,6 +17,28 @@ import runpy
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "schemas/filesystem-access/v0"
 DIRECTORIES = {"directory", "mount_boundary"}
+DEFAULT_MTIME = {"seconds": "0", "nanoseconds": 0}
+INT64_MIN = -(1 << 63)
+INT64_MAX = (1 << 63) - 1
+
+
+def _validate_mtime(value):
+    require(
+        isinstance(value, dict) and set(value.keys()) == {"seconds", "nanoseconds"},
+        "invalid mtime object",
+    )
+    sec = value["seconds"]
+    nsec = value["nanoseconds"]
+    require(
+        isinstance(sec, str)
+        and re.fullmatch(r"0|-?[1-9][0-9]{0,18}", sec) is not None
+        and INT64_MIN <= int(sec) <= INT64_MAX,
+        "mtime seconds out of canonical int64 range",
+    )
+    require(
+        type(nsec) is int and 0 <= nsec <= 999999999,
+        "mtime nanoseconds out of range",
+    )
 
 
 class Refusal(Exception):
@@ -142,11 +164,89 @@ def recipe_tree(nodes):
             "missing recipe parent",
         )
         item = copy.deepcopy(node)
+        if "mtime" in item:
+            _validate_mtime(item["mtime"])
         if tree[ancestor].get("outside_root"):
             require(item.get("outside_root", True), "in-root node below outside parent")
             item["outside_root"] = True
         tree[path] = item
     return tree
+
+
+def apply_mutations(tree, mutations):
+    for step in mutations:
+        op = step["op"]
+        if op == "rename":
+            src, dst = step["from"], step["to"]
+            require(
+                src in tree and not tree[src].get("outside_root"),
+                "rename source missing",
+            )
+            require(
+                dst != src and not dst.startswith(src + "/"),
+                "rename destination cannot equal or lie beneath source",
+            )
+            require(dst not in tree, "rename destination already exists")
+            dst_parent = parent(dst)
+            require(
+                dst_parent in tree
+                and tree[dst_parent]["kind"] in DIRECTORIES
+                and not tree[dst_parent].get("outside_root"),
+                "rename destination parent missing or outside_root",
+            )
+            prefix = src + "/"
+            moved = [
+                key for key in sorted(tree) if key == src or key.startswith(prefix)
+            ]
+            require(
+                all(not tree[key].get("outside_root") for key in moved),
+                "rename subtree contains outside_root node",
+            )
+            staged = {}
+            for key in moved:
+                node = tree.pop(key)
+                new_key = dst if key == src else dst + key[len(src) :]
+                node["path"] = new_key
+                staged[new_key] = node
+            tree.update(staged)
+        elif op == "mkdir":
+            path = step["path"]
+            require(path not in tree, "mkdir destination already exists")
+            anc = parent(path)
+            require(
+                anc in tree
+                and tree[anc]["kind"] in DIRECTORIES
+                and not tree[anc].get("outside_root"),
+                "mkdir parent missing or outside_root",
+            )
+            item = {"path": path, "kind": "directory"}
+            if "identity" in step:
+                item["identity"] = copy.deepcopy(step["identity"])
+            if "mtime" in step:
+                _validate_mtime(step["mtime"])
+                item["mtime"] = copy.deepcopy(step["mtime"])
+            tree[path] = item
+        elif op == "hardlink":
+            target, path = step["target"], step["path"]
+            require(
+                target in tree
+                and not tree[target].get("outside_root")
+                and tree[target]["kind"] == "regular_file",
+                "hardlink target must be existing in-root regular_file",
+            )
+            require(path not in tree, "hardlink destination already exists")
+            anc = parent(path)
+            require(
+                anc in tree
+                and tree[anc]["kind"] in DIRECTORIES
+                and not tree[anc].get("outside_root"),
+                "hardlink parent missing or outside_root",
+            )
+            linked = copy.deepcopy(tree[target])
+            linked["path"] = path
+            tree[path] = linked
+        else:
+            raise AssertionError(f"unsupported mutation op: {op!r}")
 
 
 def walk(components, tree, profile, capabilities, max_hops):
@@ -183,6 +283,8 @@ def walk(components, tree, profile, capabilities, max_hops):
                 admitted_components(node["target"], profile, link_target=True) + pending
             )
             continue  # Expand relative to the link's containing physical directory.
+        if node["kind"] == "reparse_point":
+            raise Refusal("policy_denied", "reparse_refused")
         if node["kind"] == "fifo":
             raise Refusal("policy_denied", "special_file")
         current = next_path
@@ -214,20 +316,56 @@ def _policy_allows_guarantee(
     filesystem,
     operation,
     *,
+    parent_filesystem=None,
+    entry_filesystems=(),
+    traversed_filesystems=(),
     expected_identity=False,
     include_identity=False,
     walk_entry_identity_claimed=False,
+    metadata=False,
+    read_dir_entry_metadata_claimed=False,
 ):
     """Evaluate composed guarantee eligibility from a (filesystem, operation) table."""
     if policy_map.get((filesystem, operation)) != "allowed":
         return False
     if operation == "open_root" and expected_identity:
         return policy_map.get((filesystem, "stat")) == "allowed"
-    if operation == "walk" and include_identity:
+    if operation in ("open_regular", "lookup"):
+        parent_fs = filesystem if parent_filesystem is None else parent_filesystem
         return (
-            walk_entry_identity_claimed
-            and policy_map.get((filesystem, "stat")) == "allowed"
+            policy_map.get((filesystem, "stat")) == "allowed"
+            and policy_map.get((parent_fs, "stat")) == "allowed"
         )
+    if operation == "read_dir":
+        if expected_identity and policy_map.get((filesystem, "stat")) != "allowed":
+            return False
+        if metadata:
+            return (
+                read_dir_entry_metadata_claimed
+                and policy_map.get((filesystem, "stat")) == "allowed"
+                and all(
+                    policy_map.get((efs, "stat")) == "allowed"
+                    for efs in entry_filesystems
+                )
+            )
+    if operation == "walk":
+        if not all(
+            policy_map.get((tfs, "walk")) == "allowed" for tfs in traversed_filesystems
+        ):
+            return False
+        if include_identity:
+            return (
+                walk_entry_identity_claimed
+                and policy_map.get((filesystem, "stat")) == "allowed"
+                and all(
+                    policy_map.get((tfs, "stat")) == "allowed"
+                    for tfs in traversed_filesystems
+                )
+                and all(
+                    policy_map.get((efs, "stat")) == "allowed"
+                    for efs in entry_filesystems
+                )
+            )
     return True
 
 
@@ -254,13 +392,14 @@ def held_result(case):
         item = table.get(ref)
         if item is None or item["generation"] != generation:
             raise Refusal("io_error")
-        return item["object"]
+        return item
 
     if case["operation"] == "stat":
-        left = lookup(request["handle"], request["lifetime_generation"])
+        left_item = lookup(request["handle"], request["lifetime_generation"])
+        left = left_item["object"]
     else:
-        left = lookup(request["left_handle"], request["left_generation"])
-        right = lookup(request["right_handle"], request["right_generation"])
+        left = lookup(request["left_handle"], request["left_generation"])["object"]
+        right = lookup(request["right_handle"], request["right_generation"])["object"]
     # Reference validity precedes capability selection even in mixed-fault cases.
     requested = request.get("capabilities", {})
     if (
@@ -271,7 +410,21 @@ def held_result(case):
     if case["operation"] in case.get("runtime", {}).get("root_fs_refused_ops", []):
         raise Refusal("unsupported_capability")
     if case["operation"] == "stat":
-        return {"outcome": "accepted", "identity": left}
+        meta = left_item.get("metadata") or {
+            "kind": "regular_file",
+            "byte_length": 0,
+            "mtime": copy.deepcopy(DEFAULT_MTIME),
+        }
+        _validate_mtime(meta["mtime"])
+        res = {
+            "outcome": "accepted",
+            "kind": meta["kind"],
+            "identity": left,
+            "mtime": copy.deepcopy(meta["mtime"]),
+        }
+        if meta["kind"] == "regular_file":
+            res["byte_length"] = meta.get("byte_length", 0)
+        return res
     if left["kind"] != right["kind"]:
         raise Refusal("unsupported_capability")
     return {"outcome": "accepted", "same_object": left == right}
@@ -292,6 +445,12 @@ def resolve(case, state=None):
                     "max_bytes",
                     "max_entries",
                     "max_depth",
+                    "include_identity",
+                    "metadata",
+                    "expected_directory_identity",
+                    "content_length",
+                    "content_digest",
+                    "durability",
                     "max_symlink_hops",
                 )
             ),
@@ -334,15 +493,17 @@ def resolve(case, state=None):
             raise Refusal("policy_denied", "special_file")
         if node["kind"] not in DIRECTORIES:
             raise Refusal("wrong_type")
-        expected_identity = case.get("access_request", {}).get("expected_identity")
-        if (
-            expected_identity is not None
-            and binding.get("identity") != expected_identity
-        ):
-            raise Refusal("io_error")
+        if expected_identity is not None:
+            observed_identity = binding.get("identity")
+            if observed_identity is None:
+                raise Refusal("unsupported_capability")
+            if observed_identity != expected_identity:
+                raise Refusal("policy_denied", "identity_mismatch")
         return {"outcome": "accepted", "resolved_path": root_path}
 
     components = admitted_components(name, profile)
+    if operation == "lookup" and components[-1] in (".", ".."):
+        raise Refusal("invalid_name")
     capabilities = case.get("request", {})
     # This evaluator is a stable-tree model; no flag can upgrade it to a
     # concurrent native resolver or prove a larger operation's atomicity.
@@ -350,11 +511,172 @@ def resolve(case, state=None):
         raise Refusal("unsupported_capability")
     if capabilities.get("no_xdev") and not runtime.get("no_xdev_available", False):
         raise Refusal("unsupported_capability")
-    if operation in runtime.get("root_fs_refused_ops", []):
-        raise Refusal("unsupported_capability")
     mount_fs_refused = _mount_fs_policy(runtime)
     max_hops = case.get("max_symlink_hops", 40)
     require(type(max_hops) is int and 1 <= max_hops <= 40, "invalid hop budget")
+
+    def _dir_identity(dir_path):
+        if dir_path == "":
+            return runtime.get("root_identity")
+        return tree[dir_path].get("identity")
+
+    if operation == "lookup":
+        parent_dir = walk(components[:-1], tree, profile, capabilities, max_hops)
+        if tree[parent_dir]["kind"] not in DIRECTORIES:
+            raise Refusal("wrong_type")
+        if "stat" in _effective_fs_refused_ops(parent_dir, runtime, mount_fs_refused):
+            raise Refusal("unsupported_capability")
+        parent_id = _dir_identity(parent_dir)
+        if parent_id is None:
+            raise Refusal("unsupported_capability")
+        leaf = components[-1]
+        target = join(parent_dir, leaf)
+        if target not in mount_fs_refused and "lookup" in _effective_fs_refused_ops(
+            parent_dir, runtime, mount_fs_refused
+        ):
+            raise Refusal("unsupported_capability")
+        leaf_node = tree.get(target)
+        if leaf_node is None:
+            raise Refusal("not_found")
+        if leaf_node.get("outside_root"):
+            raise Refusal("policy_denied", "escape")
+        if capabilities.get("no_xdev") and leaf_node["kind"] == "mount_boundary":
+            raise Refusal("policy_denied", "cross_device")
+        if leaf_node["kind"] == "symlink" and profile == "no-links/v0":
+            raise Refusal("policy_denied", "link_refused")
+        if leaf_node["kind"] == "reparse_point" and profile == "no-links/v0":
+            raise Refusal("policy_denied", "reparse_refused")
+        leaf_refused = _effective_fs_refused_ops(target, runtime, mount_fs_refused)
+        if "lookup" in leaf_refused or "stat" in leaf_refused:
+            raise Refusal("unsupported_capability")
+        leaf_id = leaf_node.get("identity")
+        if leaf_id is None:
+            raise Refusal("unsupported_capability")
+        raw_kind = leaf_node["kind"]
+        obs_kind = (
+            "directory"
+            if raw_kind == "mount_boundary"
+            else "other"
+            if raw_kind == "fifo"
+            else raw_kind
+        )
+        res = {
+            "outcome": "accepted",
+            "resolved_path": target,
+            "kind": obs_kind,
+            "identity": leaf_id,
+            "mtime": copy.deepcopy(leaf_node.get("mtime", DEFAULT_MTIME)),
+            "parent_identity": parent_id,
+        }
+        if obs_kind == "regular_file":
+            res["byte_length"] = leaf_node.get("byte_length", 0)
+        return res
+
+    if operation == "open_regular":
+        pending, current, hops = list(components), "", 0
+        while True:
+            require(current in tree, "resolver lost held object")
+            if tree[current]["kind"] not in DIRECTORIES:
+                raise Refusal("wrong_type")
+            if tree[current].get("outside_root"):
+                raise Refusal("policy_denied", "escape")
+            if not pending:
+                # Final . or .. landed on a directory rather than a regular file.
+                raise Refusal("wrong_type")
+            if len(pending) > 1 or pending[0] in (".", ".."):
+                component = pending.pop(0)
+                if component == ".":
+                    continue
+                if component == "..":
+                    if current == "":
+                        raise Refusal("policy_denied", "escape")
+                    current = parent(current)
+                    continue
+                next_path = join(current, component)
+                step_node = tree.get(next_path)
+                if step_node is None:
+                    raise Refusal("not_found")
+                if step_node.get("outside_root"):
+                    raise Refusal("policy_denied", "escape")
+                if (
+                    capabilities.get("no_xdev")
+                    and step_node["kind"] == "mount_boundary"
+                ):
+                    raise Refusal("policy_denied", "cross_device")
+                if step_node["kind"] == "symlink":
+                    if profile == "no-links/v0":
+                        raise Refusal("policy_denied", "link_refused")
+                    if hops >= max_hops:
+                        raise Refusal("policy_denied", "hop_limit")
+                    hops += 1
+                    pending = (
+                        admitted_components(
+                            step_node["target"], profile, link_target=True
+                        )
+                        + pending
+                    )
+                    continue
+                if step_node["kind"] == "fifo":
+                    raise Refusal("policy_denied", "special_file")
+                current = next_path
+                continue
+            # Single remaining leaf component relative to held parent `current`.
+            leaf = pending[0]
+            target = join(current, leaf)
+            candidate = tree.get(target)
+            if (
+                profile == "containment/v0"
+                and candidate is not None
+                and not candidate.get("outside_root")
+                and candidate["kind"] == "symlink"
+            ):
+                if hops >= max_hops:
+                    raise Refusal("policy_denied", "hop_limit")
+                hops += 1
+                pending.pop(0)
+                pending = admitted_components(
+                    candidate["target"], profile, link_target=True
+                )
+                continue
+            parent_dir = current
+            parent_refused = _effective_fs_refused_ops(
+                parent_dir, runtime, mount_fs_refused
+            )
+            if "stat" in parent_refused:
+                raise Refusal("unsupported_capability")
+            parent_id = _dir_identity(parent_dir)
+            if parent_id is None:
+                raise Refusal("unsupported_capability")
+            if target not in mount_fs_refused and "open_regular" in parent_refused:
+                raise Refusal("unsupported_capability")
+            if candidate is None:
+                raise Refusal("not_found")
+            if candidate.get("outside_root"):
+                raise Refusal("policy_denied", "escape")
+            if capabilities.get("no_xdev") and candidate["kind"] == "mount_boundary":
+                raise Refusal("policy_denied", "cross_device")
+            if candidate["kind"] == "symlink":
+                raise Refusal("policy_denied", "link_refused")
+            if candidate["kind"] == "reparse_point":
+                raise Refusal("policy_denied", "reparse_refused")
+            leaf_refused = _effective_fs_refused_ops(target, runtime, mount_fs_refused)
+            if "open_regular" in leaf_refused or "stat" in leaf_refused:
+                raise Refusal("unsupported_capability")
+            if candidate["kind"] == "fifo":
+                raise Refusal("policy_denied", "special_file")
+            if candidate["kind"] != "regular_file":
+                raise Refusal("wrong_type")
+            leaf_id = candidate.get("identity")
+            if leaf_id is None:
+                raise Refusal("unsupported_capability")
+            return {
+                "outcome": "accepted",
+                "resolved_path": target,
+                "identity": leaf_id,
+                "byte_length": candidate.get("byte_length", 0),
+                "mtime": copy.deepcopy(candidate.get("mtime", DEFAULT_MTIME)),
+                "parent_identity": parent_id,
+            }
     if operation == "create_exclusive":
         directory = walk(components[:-1], tree, profile, capabilities, max_hops)
         if tree[directory]["kind"] not in DIRECTORIES:
@@ -522,45 +844,24 @@ def resolve(case, state=None):
             res["leftover_path"] = temp_obs_path
         return res
 
-    path = walk(components, tree, profile, capabilities, max_hops)
-    if operation in _effective_fs_refused_ops(path, runtime, mount_fs_refused):
-        raise Refusal("unsupported_capability")
-    node = tree[path]
     if operation == "read_dir":
-        if node["kind"] not in DIRECTORIES:
-            raise Refusal("wrong_type")
-        entries = []
-        for key in sorted(tree):
-            if not key or parent(key) != path or tree[key].get("outside_root"):
-                continue
-            entry_name = key.rsplit("/", 1)[-1]
-            scalar(entry_name)
-            kind = tree[key]["kind"]
-            entries.append(
-                {
-                    "name": entry_name,
-                    "kind": "directory"
-                    if kind == "mount_boundary"
-                    else "other"
-                    if kind == "fifo"
-                    else kind,
-                }
-            )
-            if len(entries) > case.get("max_entries", 65536):
-                raise Refusal("bound_exceeded")
-        return {"outcome": "accepted", "resolved_path": path, "entries": entries}
+        rd_max_entries = case.get("max_entries", 131072)
+        require(
+            type(rd_max_entries) is int and 0 <= rd_max_entries <= 131072,
+            "invalid read_dir max_entries",
+        )
+        metadata_mode = case.get("metadata", False)
+        require(type(metadata_mode) is bool, "invalid read_dir metadata flag")
+        expected_dir_id = case.get("expected_directory_identity")
+        if metadata_mode and not runtime.get(
+            "read_dir_entry_metadata_supported", False
+        ):
+            raise Refusal("unsupported_capability")
     if operation == "walk":
-        if node["kind"] not in DIRECTORIES:
-            raise Refusal("wrong_type")
         max_entries = case["max_entries"]
         max_depth = case["max_depth"]
         include_identity = case.get("include_identity", False)
         require(type(include_identity) is bool, "invalid include_identity")
-        if include_identity:
-            if not runtime.get("walk_entry_identity_supported", False):
-                raise Refusal("unsupported_capability")
-            if "stat" in _effective_fs_refused_ops(path, runtime, mount_fs_refused):
-                raise Refusal("unsupported_capability")
         require(
             type(max_entries) is int and 0 <= max_entries <= 131072,
             "invalid max_entries",
@@ -569,6 +870,66 @@ def resolve(case, state=None):
             type(max_depth) is int and 1 <= max_depth <= 256,
             "invalid max_depth",
         )
+        if include_identity and not runtime.get("walk_entry_identity_supported", False):
+            raise Refusal("unsupported_capability")
+    path = walk(components, tree, profile, capabilities, max_hops)
+    if operation in _effective_fs_refused_ops(path, runtime, mount_fs_refused):
+        raise Refusal("unsupported_capability")
+    node = tree[path]
+    if operation == "read_dir":
+        if node["kind"] not in DIRECTORIES:
+            raise Refusal("wrong_type")
+        dir_id = None
+        if metadata_mode or expected_dir_id is not None:
+            if "stat" in _effective_fs_refused_ops(path, runtime, mount_fs_refused):
+                raise Refusal("unsupported_capability")
+            dir_id = _dir_identity(path)
+            if dir_id is None:
+                raise Refusal("unsupported_capability")
+            if expected_dir_id is not None and dir_id != expected_dir_id:
+                raise Refusal("policy_denied", "identity_mismatch")
+        entries = []
+        for key in sorted(tree):
+            if not key or parent(key) != path or tree[key].get("outside_root"):
+                continue
+            entry_name = key.rsplit("/", 1)[-1]
+            scalar(entry_name)
+            child = tree[key]
+            kind = child["kind"]
+            obs_kind = (
+                "directory"
+                if kind == "mount_boundary"
+                else "other"
+                if kind == "fifo"
+                else kind
+            )
+            entry = {"name": entry_name, "kind": obs_kind}
+            if metadata_mode:
+                if capabilities.get("no_xdev") and kind == "mount_boundary":
+                    raise Refusal("policy_denied", "cross_device")
+                if "stat" in _effective_fs_refused_ops(key, runtime, mount_fs_refused):
+                    raise Refusal("unsupported_capability")
+                child_id = child.get("identity")
+                if child_id is None:
+                    raise Refusal("unsupported_capability")
+                entry["identity"] = child_id
+                entry["mtime"] = copy.deepcopy(child.get("mtime", DEFAULT_MTIME))
+                if obs_kind == "regular_file":
+                    entry["byte_length"] = child.get("byte_length", 0)
+            entries.append(entry)
+            if len(entries) > rd_max_entries:
+                raise Refusal("bound_exceeded")
+        res = {"outcome": "accepted", "resolved_path": path, "entries": entries}
+        if metadata_mode or expected_dir_id is not None:
+            res["directory_identity"] = dir_id
+        return res
+    if operation == "walk":
+        if node["kind"] not in DIRECTORIES:
+            raise Refusal("wrong_type")
+        if include_identity and "stat" in _effective_fs_refused_ops(
+            path, runtime, mount_fs_refused
+        ):
+            raise Refusal("unsupported_capability")
         replace_map = {
             item["path"]: item for item in runtime.get("replace_on_descent", [])
         }
@@ -611,6 +972,16 @@ def resolve(case, state=None):
                 obs_segments = [*prefix_segments, entry_name]
                 if raw_kind in DIRECTORIES:
                     if depth == max_depth:
+                        if (
+                            include_identity
+                            and capabilities.get("no_xdev")
+                            and raw_kind == "mount_boundary"
+                        ):
+                            raise Refusal(
+                                "policy_denied",
+                                "cross_device",
+                                observed_path=obs_segments,
+                            )
                         depth_pruned = True
                         entries.append(
                             build_entry(
@@ -717,7 +1088,48 @@ def same_json(left, right):
 
 
 def check_case(case, evaluator=resolve):
+    if "max_bytes" in case or "byte_length" in case["expected"]:
+        for recipe_node in case["recipe"]:
+            if recipe_node["kind"] == "regular_file":
+                require(
+                    "byte_length" in recipe_node,
+                    case["id"]
+                    + ": regular_file recipe node requires explicit byte_length when case checks max_bytes or expected.byte_length",
+                )
     state = recipe_tree(case["recipe"])
+    runtime = case.get("runtime", {})
+    require(
+        "mutations" not in runtime or "pre_open" in runtime,
+        case["id"] + ": runtime.mutations requires runtime.pre_open",
+    )
+    require(
+        ("pre_open" not in runtime and "mutations" not in runtime)
+        or case["operation"] not in ("open_root", "stat", "same_object"),
+        case["id"]
+        + ": runtime.pre_open and runtime.mutations are restricted to path operations",
+    )
+    pre_open_result = None
+    if "pre_open" in runtime:
+        pre_req = runtime["pre_open"]
+        pre_case = {
+            "id": case["id"] + ":pre_open",
+            "operation": "open_regular",
+            "profile": pre_req["profile"],
+            "name": pre_req["name"],
+            "recipe": [],
+            "runtime": {
+                k: copy.deepcopy(v)
+                for k, v in runtime.items()
+                if k not in ("pre_open", "mutations")
+            },
+        }
+        pre_open_result = resolve(pre_case, state)
+        require(
+            pre_open_result.get("outcome") == "accepted",
+            case["id"] + ": runtime.pre_open did not accept",
+        )
+    if "mutations" in runtime:
+        apply_mutations(state, runtime["mutations"])
     before = copy.deepcopy(state)
     try:
         actual = evaluator(case, state)
@@ -766,6 +1178,22 @@ def check_case(case, evaluator=resolve):
         op_keys = {
             "open_root": {"outcome", "resolved_path"},
             "open_read": {"outcome", "resolved_path", "byte_length"},
+            "open_regular": {
+                "outcome",
+                "resolved_path",
+                "identity",
+                "byte_length",
+                "mtime",
+                "parent_identity",
+            },
+            "lookup": {
+                "outcome",
+                "resolved_path",
+                "kind",
+                "identity",
+                "mtime",
+                "parent_identity",
+            },
             "create_exclusive": {"outcome", "resolved_path", "mutation"},
             "write_atomic_exclusive": {
                 "outcome",
@@ -778,10 +1206,19 @@ def check_case(case, evaluator=resolve):
             },
             "read_dir": {"outcome", "resolved_path", "entries"},
             "walk": {"outcome", "resolved_path", "depth_pruned", "entries"},
-            "stat": {"outcome", "identity"},
+            "stat": {"outcome", "kind", "identity", "mtime"},
             "same_object": {"outcome", "same_object"},
         }
         expected_keys = set(op_keys[case["operation"]])
+        if (
+            case["operation"] in ("lookup", "stat")
+            and actual.get("kind") == "regular_file"
+        ):
+            expected_keys.add("byte_length")
+        if case["operation"] == "read_dir" and (
+            case.get("metadata") or "expected_directory_identity" in case
+        ):
+            expected_keys.add("directory_identity")
         if (
             case["operation"] == "write_atomic_exclusive"
             and actual.get("temporary_cleanup") == "leftover"
@@ -793,8 +1230,24 @@ def check_case(case, evaluator=resolve):
         )
     else:
         raise AssertionError(case["id"] + ": invalid outcome")
+    if "mtime" in expected:
+        _validate_mtime(expected["mtime"])
+    for exp_entry in expected.get("entries", []):
+        if isinstance(exp_entry, dict) and "mtime" in exp_entry:
+            _validate_mtime(exp_entry["mtime"])
     for key, value in expected.items():
         if key == "preserves_nodes":
+            continue
+        if key in ("matches_pre_open_identity", "matches_pre_open_parent_identity"):
+            require(
+                pre_open_result is not None,
+                case["id"] + ": " + key + " requires runtime.pre_open",
+            )
+            field = (
+                "identity" if key == "matches_pre_open_identity" else "parent_identity"
+            )
+            matches = same_json(actual.get(field), pre_open_result[field])
+            require(same_json(matches, value), case["id"] + ": " + key)
             continue
         if key == "entries" and case["operation"] == "walk":
             actual_entries = actual.get("entries")
@@ -1069,7 +1522,7 @@ def controls():
     def walk_partial_on_overflow(value, state):
         changed = copy.deepcopy(value)
         limit = changed["max_entries"]
-        changed["max_entries"] = 65536
+        changed["max_entries"] = 131072
         full = resolve(changed, state)
         full["entries"] = full["entries"][:limit]
         return full
@@ -1123,7 +1576,10 @@ def controls():
             if refusal.category == "unsupported_capability":
                 return {
                     "outcome": "accepted",
+                    "kind": "regular_file",
+                    "byte_length": 0,
                     "identity": {"kind": "unix", "device": "0", "inode": "0"},
+                    "mtime": {"seconds": "0", "nanoseconds": 0},
                 }
             raise
 
@@ -1202,13 +1658,85 @@ def controls():
     # Semantic controls for filesystem_policy (filesystem, operation) uniqueness and composition.
     sample_policy = [
         {"filesystem": "ext4", "operation": "open_root", "disposition": "allowed"},
+        {"filesystem": "ext4", "operation": "open_regular", "disposition": "allowed"},
+        {"filesystem": "ext4", "operation": "lookup", "disposition": "allowed"},
+        {"filesystem": "ext4", "operation": "read_dir", "disposition": "allowed"},
         {"filesystem": "ext4", "operation": "stat", "disposition": "allowed"},
         {"filesystem": "ext4", "operation": "walk", "disposition": "allowed"},
         {"filesystem": "overlayfs", "operation": "open_root", "disposition": "allowed"},
+        {
+            "filesystem": "overlayfs",
+            "operation": "open_regular",
+            "disposition": "allowed",
+        },
+        {"filesystem": "overlayfs", "operation": "lookup", "disposition": "allowed"},
+        {"filesystem": "overlayfs", "operation": "read_dir", "disposition": "allowed"},
         {"filesystem": "overlayfs", "operation": "walk", "disposition": "allowed"},
         {"filesystem": "overlayfs", "operation": "stat", "disposition": "refused"},
     ]
     pmap = _validate_filesystem_policy_table(sample_policy)
+    require(
+        _policy_allows_guarantee(pmap, "ext4", "open_regular"),
+        "open_regular allowed when open_regular + stat allowed on leaf and parent",
+    )
+    require(
+        not _policy_allows_guarantee(
+            pmap, "ext4", "open_regular", parent_filesystem="overlayfs"
+        ),
+        "open_regular refused when parent stat row is refused",
+    )
+    require(
+        not _policy_allows_guarantee(pmap, "overlayfs", "lookup"),
+        "lookup refused when stat row is refused",
+    )
+    require(
+        _policy_allows_guarantee(
+            pmap,
+            "ext4",
+            "read_dir",
+            metadata=True,
+            read_dir_entry_metadata_claimed=True,
+        ),
+        "metadata read_dir allowed when cell claims read_dir_entry_metadata and stat allowed",
+    )
+    require(
+        not _policy_allows_guarantee(
+            pmap,
+            "ext4",
+            "read_dir",
+            metadata=True,
+            read_dir_entry_metadata_claimed=False,
+        ),
+        "metadata read_dir requires read_dir_entry_metadata cell claim",
+    )
+    require(
+        not _policy_allows_guarantee(
+            pmap, "overlayfs", "read_dir", expected_identity=True
+        ),
+        "expected-directory-identity read_dir requires allowed stat row",
+    )
+    require(
+        not _policy_allows_guarantee(
+            pmap,
+            "ext4",
+            "read_dir",
+            metadata=True,
+            read_dir_entry_metadata_claimed=True,
+            entry_filesystems=("overlayfs",),
+        ),
+        "metadata read_dir refused when an entry filesystem refuses stat",
+    )
+    require(
+        not _policy_allows_guarantee(
+            pmap,
+            "ext4",
+            "walk",
+            include_identity=True,
+            walk_entry_identity_claimed=True,
+            traversed_filesystems=("overlayfs",),
+        ),
+        "identity walk refused when a traversed mount refuses stat",
+    )
     require(
         _policy_allows_guarantee(pmap, "overlayfs", "open_root"),
         "plain open_root allowed on overlayfs",
@@ -1375,6 +1903,97 @@ def controls():
         )
     else:
         raise AssertionError("131073 walk overflow accepted")
+
+    # 100,000 exact-fit vs 100,001 overflow and 131,072 ceiling controls for metadata read_dir.
+    rd_100k_tree = {
+        "": {"path": "", "kind": "directory"},
+        "a": {
+            "path": "a",
+            "kind": "directory",
+            "identity": {"kind": "unix", "device": "1", "inode": "500"},
+            "mtime": DEFAULT_MTIME,
+        },
+    }
+    for idx in range(100000):
+        p = f"a/f{idx}"
+        rd_100k_tree[p] = {
+            "path": p,
+            "kind": "regular_file",
+            "byte_length": 1,
+            "identity": {"kind": "unix", "device": "1", "inode": str(1000 + idx)},
+            "mtime": DEFAULT_MTIME,
+        }
+    rd_100k_case = {
+        "id": "read-dir-metadata-100000-boundary",
+        "operation": "read_dir",
+        "profile": "no-links/v0",
+        "name": "a",
+        "max_entries": 100000,
+        "metadata": True,
+        "runtime": {"read_dir_entry_metadata_supported": True},
+        "recipe": [],
+        "expected": {"outcome": "accepted"},
+    }
+    rd_100k_ok = resolve(rd_100k_case, rd_100k_tree)
+    require(
+        rd_100k_ok["outcome"] == "accepted"
+        and len(rd_100k_ok["entries"]) == 100000
+        and rd_100k_ok["directory_identity"]
+        == {"kind": "unix", "device": "1", "inode": "500"},
+        "metadata read_dir 100000 exact-fit failed",
+    )
+    witnesses += 1
+    rd_100k_tree["a/f100000"] = {
+        "path": "a/f100000",
+        "kind": "regular_file",
+        "byte_length": 1,
+        "identity": {"kind": "unix", "device": "1", "inode": "101000"},
+        "mtime": DEFAULT_MTIME,
+    }
+    try:
+        resolve(rd_100k_case, rd_100k_tree)
+    except Refusal as refusal:
+        require(
+            refusal.category == "bound_exceeded" and refusal.reason is None,
+            "metadata read_dir 100001 overflow must refuse whole-result bound_exceeded",
+        )
+        witnesses += 1
+    else:
+        raise AssertionError("metadata read_dir 100001 overflow accepted")
+    for idx in range(100001, 131072):
+        p = f"a/f{idx}"
+        rd_100k_tree[p] = {
+            "path": p,
+            "kind": "regular_file",
+            "byte_length": 1,
+            "identity": {"kind": "unix", "device": "1", "inode": str(1000 + idx)},
+            "mtime": DEFAULT_MTIME,
+        }
+    rd_ceiling_case = {**rd_100k_case, "max_entries": 131072}
+    rd_ceiling_ok = resolve(rd_ceiling_case, rd_100k_tree)
+    require(
+        rd_ceiling_ok["outcome"] == "accepted"
+        and len(rd_ceiling_ok["entries"]) == 131072,
+        "metadata read_dir 131072 ceiling exact-fit failed",
+    )
+    witnesses += 1
+    rd_100k_tree["a/f131072"] = {
+        "path": "a/f131072",
+        "kind": "regular_file",
+        "byte_length": 1,
+        "identity": {"kind": "unix", "device": "1", "inode": "132072"},
+        "mtime": DEFAULT_MTIME,
+    }
+    try:
+        resolve(rd_ceiling_case, rd_100k_tree)
+    except Refusal as refusal:
+        require(
+            refusal.category == "bound_exceeded",
+            "metadata read_dir 131073 overflow must refuse bound_exceeded",
+        )
+        witnesses += 1
+    else:
+        raise AssertionError("metadata read_dir 131073 overflow accepted")
 
     # Reserved/aliasing observed_path entries must never be promoted to admitted inputs.
     obs_reserved = check_case(indexed["walk-observes-reserved-file"])
@@ -1758,6 +2377,229 @@ def controls():
     )
     witnesses += 1
 
+    # Extended controls: mtime int64 range, zero-enumeration preflight timing, and mutation witnesses.
+    for valid_mtime in (
+        {"seconds": "0", "nanoseconds": 0},
+        {"seconds": "-1", "nanoseconds": 999999999},
+        {"seconds": str(INT64_MIN), "nanoseconds": 0},
+        {"seconds": str(INT64_MAX), "nanoseconds": 999999999},
+    ):
+        _validate_mtime(valid_mtime)
+    for bad_mtime in (
+        {"seconds": "-0", "nanoseconds": 0},
+        {"seconds": str(INT64_MAX + 1), "nanoseconds": 0},
+        {"seconds": str(INT64_MIN - 1), "nanoseconds": 0},
+        {"seconds": "0", "nanoseconds": -1},
+        {"seconds": "0", "nanoseconds": 1000000000},
+        {"seconds": 0, "nanoseconds": 0},
+    ):
+        try:
+            _validate_mtime(bad_mtime)
+        except AssertionError:
+            witnesses += 1
+        else:
+            raise AssertionError(f"invalid mtime survived: {bad_mtime!r}")
+
+    class _NoEnumTree(dict):
+        """Trap dict that fails if child enumeration iterates keys."""
+
+        def __iter__(self):
+            raise AssertionError("enumeration occurred before preflight refusal")
+
+    for zero_enum_cid in (
+        "walk-identity-unsupported-on-identity-complete-tree",
+        "read-dir-metadata-unsupported-refuses-whole-listing",
+        "read-dir-expected-identity-mismatch",
+        "read-dir-expected-identity-mismatch-empty",
+        "read-dir-expected-identity-observation-unavailable",
+    ):
+        zcase = indexed[zero_enum_cid]
+        trap_tree = _NoEnumTree(recipe_tree(zcase["recipe"]))
+        try:
+            resolve(zcase, trap_tree)
+        except Refusal as refusal:
+            require(
+                refusal.category == zcase["expected"]["category"],
+                f"{zero_enum_cid}: wrong preflight category",
+            )
+            witnesses += 1
+        else:
+            raise AssertionError(f"{zero_enum_cid}: expected preflight refusal")
+
+    def broken_lookup_follows_final_link(value, state):
+        res = copy.deepcopy(resolve(value, state))
+        res["kind"] = "regular_file"
+        res["byte_length"] = 8
+        res["identity"] = {"kind": "unix", "device": "1", "inode": "91"}
+        return res
+
+    def broken_lookup_accepts_link_under_no_links(value, state):
+        patched = copy.deepcopy(value)
+        patched["profile"] = "containment/v0"
+        return resolve(patched, state)
+
+    def broken_open_regular_reports_link_parent(value, state):
+        res = copy.deepcopy(resolve(value, state))
+        res["parent_identity"] = {"kind": "unix", "device": "1", "inode": "43"}
+        return res
+
+    def broken_read_dir_checks_bound_before_expected_id(value, state):
+        raise Refusal("bound_exceeded")
+
+    def broken_read_dir_omits_dir_id_on_empty_metadata(value, state):
+        res = copy.deepcopy(resolve(value, state))
+        del res["directory_identity"]
+        return res
+
+    def broken_open_root_mismatch_as_io_error(value, state):
+        raise Refusal("io_error")
+
+    def broken_open_root_missing_obs_as_mismatch(value, state):
+        raise Refusal("policy_denied", "identity_mismatch")
+
+    def broken_open_root_missing_obs_before_not_found(value, state):
+        raise Refusal("unsupported_capability")
+
+    def broken_read_dir_missing_obs_as_mismatch(value, state):
+        raise Refusal("policy_denied", "identity_mismatch")
+
+    def broken_read_dir_missing_obs_admitted(value, state):
+        return {"outcome": "accepted", "resolved_path": "a", "entries": []}
+
+    def broken_read_dir_metadata_ignores_no_xdev(value, state):
+        patched = copy.deepcopy(value)
+        patched["request"] = {}
+        return resolve(patched, state)
+
+    def broken_open_regular_follows_link_under_no_links(value, state):
+        patched = copy.deepcopy(value)
+        patched["profile"] = "containment/v0"
+        return resolve(patched, state)
+
+    def broken_open_regular_collapses_escape(value, state):
+        patched = copy.deepcopy(value)
+        patched["name"] = "inside.txt"
+        return resolve(patched, state)
+
+    def broken_lookup_follows_intermediate_link_no_links(value, state):
+        patched = copy.deepcopy(value)
+        patched["profile"] = "containment/v0"
+        return resolve(patched, state)
+
+    def broken_lookup_collapses_parent_escape(value, state):
+        patched = copy.deepcopy(value)
+        patched["name"] = "a/f"
+        return resolve(patched, state)
+
+    def broken_lookup_reuses_pre_open_parent(value, state):
+        res = copy.deepcopy(resolve(value, state))
+        res["parent_identity"] = {"kind": "unix", "device": "1", "inode": "50"}
+        return res
+
+    def broken_read_dir_accepts_empty_on_expected_id_mismatch(value, state):
+        return {
+            "outcome": "accepted",
+            "resolved_path": "a",
+            "entries": [],
+            "directory_identity": {"kind": "unix", "device": "1", "inode": "71"},
+        }
+
+    for cid, broken_fn, label in (
+        (
+            "lookup-final-symlink-observed-not-followed",
+            broken_lookup_follows_final_link,
+            "lookup followed final symlink",
+        ),
+        (
+            "lookup-final-symlink-refused-no-links",
+            broken_lookup_accepts_link_under_no_links,
+            "lookup accepted final symlink under no-links/v0",
+        ),
+        (
+            "open-regular-containment-link-reports-target-parent",
+            broken_open_regular_reports_link_parent,
+            "open_regular reported link parent instead of target parent",
+        ),
+        (
+            "read-dir-expected-identity-mismatch",
+            broken_read_dir_checks_bound_before_expected_id,
+            "read_dir checked max_entries before expected_directory_identity",
+        ),
+        (
+            "read-dir-metadata-empty-carries-directory-identity",
+            broken_read_dir_omits_dir_id_on_empty_metadata,
+            "read_dir metadata empty omitted directory_identity",
+        ),
+        (
+            "root-identity-mismatch",
+            broken_open_root_mismatch_as_io_error,
+            "open_root mismatch returned legacy io_error",
+        ),
+        (
+            "root-expected-identity-observation-unavailable",
+            broken_open_root_missing_obs_as_mismatch,
+            "open_root missing binding identity misclassified as identity_mismatch",
+        ),
+        (
+            "root-missing-path-precedes-observation-unavailable",
+            broken_open_root_missing_obs_before_not_found,
+            "open_root checked missing binding identity before target existence",
+        ),
+        (
+            "read-dir-expected-identity-observation-unavailable",
+            broken_read_dir_missing_obs_as_mismatch,
+            "read_dir missing directory identity misclassified as identity_mismatch",
+        ),
+        (
+            "read-dir-expected-identity-observation-unavailable",
+            broken_read_dir_missing_obs_admitted,
+            "read_dir missing directory identity admitted listing",
+        ),
+        (
+            "read-dir-metadata-no-xdev-refuses-mount-entry",
+            broken_read_dir_metadata_ignores_no_xdev,
+            "read_dir metadata ignored no_xdev on mount entry",
+        ),
+        (
+            "open-regular-nolinks-leaf-symlink-refused",
+            broken_open_regular_follows_link_under_no_links,
+            "open_regular followed leaf symlink under no-links/v0",
+        ),
+        (
+            "open-regular-containment-escape-refused",
+            broken_open_regular_collapses_escape,
+            "open_regular ignored containment escape",
+        ),
+        (
+            "lookup-nolinks-intermediate-symlink-refused",
+            broken_lookup_follows_intermediate_link_no_links,
+            "lookup followed intermediate symlink under no-links/v0",
+        ),
+        (
+            "lookup-containment-parent-escape-refused",
+            broken_lookup_collapses_parent_escape,
+            "lookup ignored containment parent escape",
+        ),
+        (
+            "lookup-parent-swap-hardlink-detected",
+            broken_lookup_reuses_pre_open_parent,
+            "lookup reused stale pre_open parent_identity across parent swap",
+        ),
+        (
+            "read-dir-expected-identity-mismatch-empty",
+            broken_read_dir_accepts_empty_on_expected_id_mismatch,
+            "read_dir accepted empty directory despite expected_directory_identity mismatch",
+        ),
+    ):
+        try:
+            check_case(indexed[cid], broken_fn)
+        except AssertionError:
+            witnesses += 1
+        else:
+            raise AssertionError(
+                f"broken streaming-observation witness survived: {label}"
+            )
+
     for bad in ("CON", "COM¹.txt", "a:stream", "a.", "a ", "a\\b", "a//b", "\ud800"):
         try:
             admitted_components(bad, "containment/v0")
@@ -1772,6 +2614,143 @@ def controls():
             pass
         else:
             raise AssertionError("non-JSON input accepted")
+
+    # Windows reparse_point lookup controls (evaluated in-memory so portable cases.json
+    # recipes remain materializable on Unix native runners without OS skips).
+    win_parent_id = {
+        "kind": "windows",
+        "volume_serial": "00000000000000AA",
+        "file_id_128": "00000000000000000000000000000001",
+    }
+    win_reparse_id = {
+        "kind": "windows",
+        "volume_serial": "00000000000000AA",
+        "file_id_128": "00000000000000000000000000000002",
+    }
+    reparse_tree = {
+        "": {"path": "", "kind": "directory"},
+        "a": {
+            "path": "a",
+            "kind": "directory",
+            "identity": win_parent_id,
+            "mtime": DEFAULT_MTIME,
+        },
+        "a/rp": {
+            "path": "a/rp",
+            "kind": "reparse_point",
+            "identity": win_reparse_id,
+            "mtime": DEFAULT_MTIME,
+        },
+    }
+    try:
+        resolve(
+            {
+                "id": "lookup-final-reparse-refused-no-links",
+                "operation": "lookup",
+                "profile": "no-links/v0",
+                "name": "a/rp",
+                "recipe": [],
+                "expected": {
+                    "outcome": "refused",
+                    "category": "policy_denied",
+                    "reason": "reparse_refused",
+                },
+            },
+            reparse_tree,
+        )
+    except Refusal as refusal:
+        require(
+            refusal.category == "policy_denied" and refusal.reason == "reparse_refused",
+            "no-links lookup on final reparse_point must yield policy_denied/reparse_refused",
+        )
+        witnesses += 1
+    else:
+        raise AssertionError("no-links lookup accepted final reparse_point")
+    reparse_obs = resolve(
+        {
+            "id": "lookup-final-reparse-observed-containment",
+            "operation": "lookup",
+            "profile": "containment/v0",
+            "name": "a/rp",
+            "recipe": [],
+            "expected": {"outcome": "accepted"},
+        },
+        reparse_tree,
+    )
+    require(
+        reparse_obs["outcome"] == "accepted"
+        and reparse_obs["kind"] == "reparse_point"
+        and "byte_length" not in reparse_obs
+        and same_json(reparse_obs["identity"], win_reparse_id)
+        and same_json(reparse_obs["parent_identity"], win_parent_id),
+        "containment lookup on final reparse_point must observe reparse_point without byte_length",
+    )
+    witnesses += 1
+
+    # Negative controls: runtime.mutations must reject outside_root parents and sources.
+    for bad_mut, label in (
+        ([{"op": "mkdir", "path": "outside/sub"}], "mkdir below outside_root"),
+        (
+            [{"op": "rename", "from": "d", "to": "outside/moved"}],
+            "rename into outside_root",
+        ),
+        (
+            [{"op": "hardlink", "target": "d/leaf", "path": "outside/leaf"}],
+            "hardlink into outside_root",
+        ),
+        (
+            [{"op": "rename", "from": "outside", "to": "moved"}],
+            "rename from outside_root",
+        ),
+        (
+            [{"op": "rename", "from": "d", "to": "d/sub"}],
+            "rename beneath source",
+        ),
+    ):
+        outside_tree = recipe_tree(
+            [
+                {"path": "outside", "kind": "directory", "outside_root": True},
+                {"path": "d", "kind": "directory"},
+                {"path": "d/leaf", "kind": "regular_file", "byte_length": 4},
+            ]
+        )
+        outside_before = copy.deepcopy(outside_tree)
+        try:
+            apply_mutations(outside_tree, bad_mut)
+        except AssertionError:
+            require(
+                outside_tree == outside_before,
+                f"apply_mutations mutated tree before rejecting {label}",
+            )
+            witnesses += 1
+        else:
+            raise AssertionError(f"apply_mutations accepted {label}")
+
+    # Removing runtime.root_bindings[0].identity from root-identity-mismatch must not
+    # satisfy the policy_denied/identity_mismatch expectation.
+    stripped_root_mismatch = copy.deepcopy(indexed["root-identity-mismatch"])
+    del stripped_root_mismatch["runtime"]["root_bindings"][0]["identity"]
+    try:
+        check_case(stripped_root_mismatch)
+    except AssertionError:
+        witnesses += 1
+    else:
+        raise AssertionError(
+            "root-identity-mismatch without observed binding identity satisfied identity_mismatch"
+        )
+
+    # Removing recipe[0].identity from read-dir-expected-identity-mismatch must not
+    # satisfy the policy_denied/identity_mismatch expectation.
+    stripped_rd_mismatch = copy.deepcopy(indexed["read-dir-expected-identity-mismatch"])
+    del stripped_rd_mismatch["recipe"][0]["identity"]
+    try:
+        check_case(stripped_rd_mismatch)
+    except AssertionError:
+        witnesses += 1
+    else:
+        raise AssertionError(
+            "read-dir-expected-identity-mismatch without observed directory identity satisfied identity_mismatch"
+        )
     print(
         f"[ok] filesystem-access logical controls: {len(corpus['cases'])} cases, {witnesses} mutation witnesses"
     )

@@ -75,16 +75,16 @@ use std::rc::Rc;
 
 use fsprims_core::{
     admitted_components, validate_observed_entry_name, AdversaryLevel, BackendId, Capabilities,
-    CapabilityCell, DirEntry, EnforcementMode, Error, ErrorKind, FileKind, ObjectId,
-    ObservationPoint, Operation, PolicyReason, Profile, RequestCapabilities, Result, Stat,
-    WalkDescent, WalkEntry,
+    CapabilityCell, DirEntry, DirListing, EnforcementMode, EntryMetadata, Error, ErrorKind,
+    FileKind, Lookup, Mtime, ObjectId, ObservationPoint, Operation, PolicyReason, Profile,
+    RequestCapabilities, Result, Stat, WalkDescent, WalkEntry,
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_ID_BOTH_DIR_INFO;
 
 use crate::fstype::{FsType, Guarantee};
 use crate::{
-    next_generation, CreateOptions, HeldFile, ReadDirOptions, ReadOptions, RootOptions, Walk,
-    WalkOptions,
+    next_generation, CreateOptions, HeldFile, LookupOptions, OpenRegularOptions, ReadDirOptions,
+    ReadOptions, RootOptions, Walk, WalkOptions,
 };
 
 const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
@@ -118,17 +118,26 @@ const MECHANISM_OPEN_ROOT: &str = "device-namespace and pipe spellings refused b
 const MECHANISM_OPEN_READ: &str =
     "NtCreateFile(FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT) handle stack; \
      leaf NtCreateFile(FILE_NON_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT); FileAttributeTagInfo";
+const MECHANISM_OPEN_REGULAR: &str =
+    "NtCreateFile(FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT) handle stack; \
+     leaf NtCreateFile(FILE_NON_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT); FileAttributeTagInfo; \
+     no read";
+const MECHANISM_LOOKUP: &str =
+    "NtCreateFile(FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT) parent stack; final \
+     NtCreateFile(FILE_READ_ATTRIBUTES, FILE_OPEN_REPARSE_POINT) from the held parent; \
+     FileIdInfo, FileBasicInfo; closed";
 const MECHANISM_CREATE: &str =
     "NtCreateFile(FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT) handle stack; \
      leaf NtCreateFile(FILE_CREATE|FILE_NON_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT)";
 const MECHANISM_READ_DIR: &str =
     "NtCreateFile(FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT) handle stack; \
-     GetFileInformationByHandleEx(FileIdBothDirectoryInfo), reparse tag from EaSize";
+     FileIdBothDirectoryInfo, reparse tag from EaSize; metadata: per-entry \
+     NtCreateFile(FILE_READ_ATTRIBUTES, FILE_OPEN_REPARSE_POINT) + FileIdInfo, FileBasicInfo";
 const MECHANISM_WALK: &str =
     "NtCreateFile(FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT) handle stack; each descended dir \
      opened the same way from its parent's held handle; FileIdBothDirectoryInfo, reparse tag from EaSize";
 const MECHANISM_STAT: &str =
-    "GetFileInformationByHandleEx(FileIdInfo, FileStandardInfo) on the held handle";
+    "GetFileInformationByHandleEx(FileIdInfo, FileStandardInfo, FileBasicInfo) on the held handle";
 const MECHANISM_SAME_OBJECT: &str =
     "FileIdInfo (volume serial, 128-bit file id) captured from held handles";
 
@@ -189,6 +198,7 @@ impl OsHeldFile {
             kind: self.kind,
             identity: id,
             byte_length,
+            mtime: Mtime::from_windows_ticks(ffi::last_write_time(&self.file)?),
         })
     }
 }
@@ -217,8 +227,8 @@ impl OsRoot {
         };
         if let (Some(expected), Some(identity)) = (&opts.expected_identity, &identity) {
             if expected != identity {
-                return Err(Error::new(
-                    ErrorKind::Io,
+                return Err(Error::policy_denied(
+                    PolicyReason::IdentityMismatch,
                     "opened root identity did not match expected_identity",
                 ));
             }
@@ -248,6 +258,7 @@ impl OsRoot {
             kind: FileKind::Directory,
             identity: id,
             byte_length: None,
+            mtime: Mtime::from_windows_ticks(ffi::last_write_time(&self.handle)?),
         })
     }
 
@@ -264,6 +275,16 @@ impl OsRoot {
                     Operation::OpenRead,
                     ObservationPoint::FinalOpen,
                     MECHANISM_OPEN_READ,
+                ),
+                (
+                    Operation::OpenRegular,
+                    ObservationPoint::FinalOpen,
+                    MECHANISM_OPEN_REGULAR,
+                ),
+                (
+                    Operation::Lookup,
+                    ObservationPoint::FinalObservation,
+                    MECHANISM_LOOKUP,
                 ),
                 (
                     Operation::CreateExclusive,
@@ -296,9 +317,10 @@ impl OsRoot {
                 let allowed = self.fstype.allows(Guarantee::Resolve)
                     && match operation {
                         Operation::CreateExclusive => self.fstype.allows(Guarantee::Create),
-                        Operation::Stat | Operation::SameObject => {
-                            self.fstype.allows(Guarantee::Identity)
-                        }
+                        Operation::Stat
+                        | Operation::SameObject
+                        | Operation::OpenRegular
+                        | Operation::Lookup => self.fstype.allows(Guarantee::Identity),
                         Operation::Walk => self.fstype.allows(Guarantee::Walk),
                         _ => true,
                     };
@@ -318,6 +340,8 @@ impl OsRoot {
                     kernel_mechanism: mechanism.to_owned(),
                     evidence_refs: vec!["evidence:ddr-0001-capprobe".to_owned()],
                     no_xdev: false,
+                    read_dir_entry_metadata: operation == Operation::ReadDir
+                        && self.fstype.allows(Guarantee::Identity),
                 });
             }
         }
@@ -369,7 +393,58 @@ impl OsRoot {
         validate_hop_budget(opts.max_symlink_hops)?;
         crate::validate_byte_bound(opts.max_bytes)?;
         self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
+        let (h, _) = self.open_regular_leaf(components, profile, opts.max_symlink_hops)?;
+        let id = self.identity_of(&h)?;
+        let mut file = File::from(h);
+        let bytes = read_bounded(&mut file, opts.max_bytes)?;
+        let held = HeldFile::new(OsHeldFile {
+            file,
+            identity: id,
+            kind: FileKind::RegularFile,
+            fstype: self.fstype.clone(),
+        });
+        Ok((bytes, held))
+    }
 
+    /// `open_regular`: the `open_read` leaf sequence with no read, plus the
+    /// identity of the held parent handle the leaf was opened from. The root
+    /// volume's type governs every object reached, so identity is required
+    /// of it before resolution.
+    pub(crate) fn open_regular(
+        &self,
+        profile: Profile,
+        name: &str,
+        opts: &OpenRegularOptions,
+        enabled: &[Profile],
+    ) -> Result<(OsHeldFile, ObjectId)> {
+        let components = admitted_components(name, profile, false)?;
+        validate_hop_budget(opts.max_symlink_hops)?;
+        self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
+        self.fstype.require(Guarantee::Identity)?;
+        let (h, parent_identity) =
+            self.open_regular_leaf(components, profile, opts.max_symlink_hops)?;
+        let identity = ffi::file_id(&h)?;
+        let held = OsHeldFile {
+            file: File::from(h),
+            identity: Some(identity),
+            kind: FileKind::RegularFile,
+            fstype: self.fstype.clone(),
+        };
+        Ok((held, parent_identity))
+    }
+
+    /// Resolve `components` and open the final regular file
+    /// (`FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT`, type-checked on
+    /// the handle). Nothing is read. Returns the handle and the identity of
+    /// the held parent it was opened from (read only where identity is allowed;
+    /// otherwise the root's placeholder is never exposed: callers that need
+    /// it require identity first).
+    fn open_regular_leaf(
+        &self,
+        components: Vec<&str>,
+        profile: Profile,
+        max_hops: u8,
+    ) -> Result<(OwnedHandle, ObjectId)> {
         let mut stack = self.walk_stack()?;
         let mut pending: VecDeque<String> = components
             .into_iter()
@@ -385,7 +460,7 @@ impl OsRoot {
                     &component,
                     profile,
                     &mut hops,
-                    opts.max_symlink_hops,
+                    max_hops,
                 )?;
                 if pending.is_empty() {
                     return Err(Error::new(
@@ -417,19 +492,20 @@ impl OsRoot {
             };
             match observed {
                 Observed::NonDirectory(h) => {
-                    let id = self.identity_of(&h)?;
-                    let mut file = File::from(h);
-                    let bytes = read_bounded(&mut file, opts.max_bytes)?;
-                    let held = HeldFile::new(OsHeldFile {
-                        file,
-                        identity: id,
-                        kind: FileKind::RegularFile,
-                        fstype: self.fstype.clone(),
-                    });
-                    return Ok((bytes, held));
+                    let parent_identity = if self.fstype.allows(Guarantee::Identity) {
+                        ffi::file_id(current_dir)?
+                    } else {
+                        // Unused: open_read does not report it, and
+                        // open_regular refuses this type before resolving.
+                        ObjectId::Windows {
+                            volume_serial: 0,
+                            file_id_128: [0; 16],
+                        }
+                    };
+                    return Ok((h, parent_identity));
                 }
                 Observed::Symlink(h) => {
-                    follow_symlink(&h, profile, &mut pending, &mut hops, opts.max_symlink_hops)?;
+                    follow_symlink(&h, profile, &mut pending, &mut hops, max_hops)?;
                 }
                 Observed::Directory(_) => {
                     return Err(Error::new(
@@ -446,6 +522,62 @@ impl OsRoot {
             ErrorKind::WrongType,
             "resolved object is a directory, not a regular file",
         ))
+    }
+
+    /// `lookup`: resolve every component but the last like `read_dir`, then
+    /// open the last relative to the held parent with `FILE_OPEN_REPARSE_POINT`
+    /// and attribute-only access, query it, and close it.
+    pub(crate) fn lookup(
+        &self,
+        profile: Profile,
+        name: &str,
+        opts: &LookupOptions,
+        enabled: &[Profile],
+    ) -> Result<Lookup> {
+        let components = admitted_components(name, profile, false)?;
+        let (leaf, parent_parts) = components
+            .split_last()
+            .expect("admitted_components never returns an empty slice");
+        if *leaf == "." || *leaf == ".." {
+            return Err(Error::new(
+                ErrorKind::InvalidName,
+                "lookup refuses a final dot or dot-dot component",
+            ));
+        }
+        validate_hop_budget(opts.max_symlink_hops)?;
+        self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
+        self.fstype.require(Guarantee::Identity)?;
+
+        let mut stack = self.walk_stack()?;
+        let mut pending: VecDeque<String> = parent_parts.iter().map(|s| (*s).to_owned()).collect();
+        let mut hops: u8 = 0;
+        while let Some(component) = pending.pop_front() {
+            step_directory(
+                &mut stack,
+                &mut pending,
+                &component,
+                profile,
+                &mut hops,
+                opts.max_symlink_hops,
+            )?;
+        }
+        let parent = stack.last().expect("root handle stays on stack");
+        let parent_identity = ffi::file_id(parent)?;
+        let h = classify_open_exact(parent, leaf)?;
+        let meta = observe_metadata(&h)?;
+        if profile == Profile::NoLinks
+            && matches!(meta.kind, FileKind::Symlink | FileKind::ReparsePoint)
+        {
+            // Under no-links/v0 every reparse point is refused as reparse_refused.
+            return Err(reparse_refused());
+        }
+        Ok(Lookup {
+            kind: meta.kind,
+            identity: meta.identity,
+            mtime: meta.mtime,
+            byte_length: meta.byte_length,
+            parent_identity,
+        })
     }
 
     pub(crate) fn create_exclusive(
@@ -518,11 +650,14 @@ impl OsRoot {
         name: &str,
         opts: &ReadDirOptions,
         enabled: &[Profile],
-    ) -> Result<Vec<DirEntry>> {
+    ) -> Result<DirListing> {
         let components = admitted_components(name, profile, false)?;
         validate_hop_budget(opts.max_symlink_hops)?;
         crate::validate_entry_bound(opts.max_entries)?;
         self.check_traversal_capabilities(profile, enabled, opts.capabilities)?;
+        if opts.wants_directory_identity() {
+            self.fstype.require(Guarantee::Identity)?;
+        }
 
         let mut stack = self.walk_stack()?;
         let mut pending: VecDeque<String> = components
@@ -551,20 +686,77 @@ impl OsRoot {
             ffi::OPT_DIRECTORY | ffi::OPT_OPEN_REPARSE_POINT,
         )
         .map_err(map_ntstatus)?;
+        // The identity of the handle that is enumerated, read before
+        // enumeration and compared with the expectation there.
+        let directory_identity = if opts.wants_directory_identity() {
+            let id = ffi::file_id(&scan_handle)?;
+            if let Some(expected) = &opts.expected_directory_identity {
+                if *expected != id {
+                    return Err(Error::policy_denied(
+                        PolicyReason::IdentityMismatch,
+                        "listed directory identity did not match expected_directory_identity",
+                    ));
+                }
+            }
+            Some(id)
+        } else {
+            None
+        };
 
         let mut entries = Vec::new();
-        for_each_dir_entry(&scan_handle, |name, kind, _| {
-            entries.push(DirEntry { name, kind });
-            if entries.len() > opts.max_entries {
+        for_each_dir_entry(&scan_handle, |name, kind, listed_id| {
+            if entries.len() >= opts.max_entries {
                 return Err(Error::new(
                     ErrorKind::BoundExceeded,
                     "directory entry count exceeds max_entries",
                 ));
             }
+            // Entry identity is never taken from the listing: each entry is
+            // opened attribute-only with FILE_OPEN_REPARSE_POINT relative to
+            // the held directory and queried as `stat` would query it.
+            let (kind, metadata) = if opts.metadata {
+                let h = classify_open_exact(target_dir, &name).map_err(|e| {
+                    if e.kind() == ErrorKind::NotFound {
+                        Error::new(
+                            ErrorKind::Io,
+                            "a listed entry vanished before its metadata was read",
+                        )
+                    } else {
+                        e
+                    }
+                })?;
+                let meta = observe_metadata(&h)?;
+                // The listing's file id is a consistency check, never the
+                // identity reported.
+                if !enumerated_id_consistent(listed_id, &meta.identity) {
+                    return Err(Error::new(
+                        ErrorKind::Io,
+                        "a listed entry changed before its metadata was read",
+                    ));
+                }
+                (
+                    meta.kind,
+                    Some(EntryMetadata {
+                        identity: meta.identity,
+                        mtime: meta.mtime,
+                        byte_length: meta.byte_length,
+                    }),
+                )
+            } else {
+                (kind, None)
+            };
+            entries.push(DirEntry {
+                name,
+                kind,
+                metadata,
+            });
             Ok(())
         })?;
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(entries)
+        Ok(DirListing {
+            entries,
+            directory_identity,
+        })
     }
 
     pub(crate) fn walk(
@@ -885,12 +1077,71 @@ fn observe(h: OwnedHandle) -> Result<Observed> {
     }
 }
 
+/// Metadata read from a `FILE_OPEN_REPARSE_POINT` handle, as `stat` reports it.
+struct HandleMetadata {
+    kind: FileKind,
+    identity: ObjectId,
+    mtime: Mtime,
+    byte_length: Option<u64>,
+}
+
+/// Kind, identity (`FileIdInfo`), `mtime` (`FileBasicInfo.LastWriteTime`)
+/// and, for a regular file, size of the object `h` names itself.
+fn observe_metadata(h: &OwnedHandle) -> Result<HandleMetadata> {
+    let kind = if ffi::is_disk_handle(h) {
+        let (attrs, tag) = ffi::tag_info(h)?;
+        if (attrs & ffi::ATTRIBUTE_REPARSE_POINT) != 0 {
+            if tag == IO_REPARSE_TAG_SYMLINK {
+                FileKind::Symlink
+            } else {
+                FileKind::ReparsePoint
+            }
+        } else if (attrs & ffi::ATTRIBUTE_DEVICE) != 0 {
+            FileKind::Other
+        } else if (attrs & ffi::ATTRIBUTE_DIRECTORY) != 0 {
+            FileKind::Directory
+        } else {
+            FileKind::RegularFile
+        }
+    } else {
+        FileKind::Other
+    };
+    let byte_length = if kind == FileKind::RegularFile {
+        Some(ffi::file_size(h)?)
+    } else {
+        None
+    };
+    Ok(HandleMetadata {
+        kind,
+        identity: ffi::file_id(h)?,
+        mtime: Mtime::from_windows_ticks(ffi::last_write_time(h)?),
+        byte_length,
+    })
+}
+
 /// Attribute-only, no-follow open used to classify an object a typed open refused.
 ///
 /// `FILE_READ_ATTRIBUTES | SYNCHRONIZE` carries no data access, so it neither
 /// waits on oplocks nor conflicts with share modes.
 fn classify_open(parent: &OwnedHandle, name: &str) -> Result<OwnedHandle> {
     ffi::nt_open(
+        parent,
+        name,
+        ffi::READ_ATTRIBUTES,
+        ffi::DISP_OPEN,
+        ffi::OPT_OPEN_REPARSE_POINT,
+    )
+    .map_err(map_ntstatus)
+}
+
+/// [`classify_open`] without `OBJ_CASE_INSENSITIVE`: the observation open of
+/// `lookup` and metadata `read_dir`. This does not guarantee an exact-name
+/// match: on a default Windows host (`obcaseinsensitive` = 1) the object
+/// manager folds case regardless. For metadata `read_dir`, the comparison of
+/// the observed identity with the enumeration's file id is what detects a
+/// different object.
+fn classify_open_exact(parent: &OwnedHandle, name: &str) -> Result<OwnedHandle> {
+    ffi::nt_open_exact(
         parent,
         name,
         ffi::READ_ATTRIBUTES,
@@ -1225,6 +1476,13 @@ fn leaf_names_child(parent: &OwnedHandle, child: &OwnedHandle, name: &str) -> Op
         Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => Some(false),
         Err(_) => None,
     }
+}
+
+/// Whether the 64-bit file id a directory listing reported for an entry
+/// agrees with the identity read from a handle opened on it. A listing id of
+/// zero, or an identity with no 64-bit form, is not compared.
+fn enumerated_id_consistent(listed: u64, id: &ObjectId) -> bool {
+    short_file_id(id).is_none_or(|short| listed == 0 || listed == short)
 }
 
 /// The 64-bit file id a directory listing reports for `id`: its low eight
@@ -1659,13 +1917,14 @@ mod ffi {
     };
     use windows_sys::Win32::Security::{SecurityIdentification, SECURITY_QUALITY_OF_SERVICE};
     use windows_sys::Win32::Storage::FileSystem::{
-        FileAttributeTagInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo,
-        FileNormalizedNameInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFileType,
-        GetFullPathNameW, GetVolumeInformationByHandleW, FILE_ATTRIBUTE_DEVICE,
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_ATTRIBUTE_TAG_INFO, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_128, FILE_ID_INFO,
-        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_TYPE_DISK, SYNCHRONIZE,
+        FileAttributeTagInfo, FileBasicInfo, FileIdBothDirectoryInfo,
+        FileIdBothDirectoryRestartInfo, FileIdInfo, FileNormalizedNameInfo, FileStandardInfo,
+        GetFileInformationByHandleEx, GetFileType, GetFullPathNameW, GetVolumeInformationByHandleW,
+        FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_ID_128, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE,
+        FILE_TYPE_DISK, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK, IO_STATUS_BLOCK_0};
 
@@ -1706,6 +1965,25 @@ mod ffi {
         disposition: u32,
         options: u32,
     ) -> std::result::Result<OwnedHandle, NTSTATUS> {
+        nt_create_attributes(
+            root,
+            name,
+            access,
+            disposition,
+            options,
+            OBJ_CASE_INSENSITIVE,
+        )
+    }
+
+    /// [`nt_create`] with the given `OBJECT_ATTRIBUTES` flags.
+    fn nt_create_attributes(
+        root: Option<&OwnedHandle>,
+        name: &[u16],
+        access: u32,
+        disposition: u32,
+        options: u32,
+        attributes: u32,
+    ) -> std::result::Result<OwnedHandle, NTSTATUS> {
         let bytes = name
             .len()
             .checked_mul(2)
@@ -1730,7 +2008,7 @@ mod ffi {
             Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
             RootDirectory: root.map_or(null_mut(), raw),
             ObjectName: &us,
-            Attributes: OBJ_CASE_INSENSITIVE,
+            Attributes: attributes,
             SecurityDescriptor: null(),
             SecurityQualityOfService: &sqos,
         };
@@ -1775,6 +2053,22 @@ mod ffi {
     ) -> std::result::Result<OwnedHandle, NTSTATUS> {
         let wide: Vec<u16> = name.encode_utf16().collect();
         nt_create(Some(parent), &wide, access, disposition, options)
+    }
+
+    /// [`nt_open`] without `OBJ_CASE_INSENSITIVE`, for observation opens of
+    /// an enumerated or requested name. The open does not request a
+    /// case-insensitive match, but the name may still match case-insensitively:
+    /// on a default Windows host (`obcaseinsensitive` = 1) the object manager
+    /// folds case regardless, as does a case-insensitive directory.
+    pub(super) fn nt_open_exact(
+        parent: &OwnedHandle,
+        name: &str,
+        access: u32,
+        disposition: u32,
+        options: u32,
+    ) -> std::result::Result<OwnedHandle, NTSTATUS> {
+        let wide: Vec<u16> = name.encode_utf16().collect();
+        nt_create_attributes(Some(parent), &wide, access, disposition, options, 0)
     }
 
     /// `GetFullPathNameW` of a NUL-terminated spelling, without the trailing NUL.
@@ -1925,6 +2219,25 @@ mod ffi {
         }
         u64::try_from(standard.EndOfFile)
             .map_err(|_| Error::new(ErrorKind::Io, "negative EndOfFile from FileStandardInfo"))
+    }
+
+    /// `FileBasicInfo.LastWriteTime`: signed 100 ns ticks since 1601-01-01.
+    pub(super) fn last_write_time(h: &impl AsRawHandle) -> Result<i64> {
+        // SAFETY: `FILE_BASIC_INFO` is plain data; all-zero is a valid value.
+        let mut basic: FILE_BASIC_INFO = unsafe { zeroed() };
+        // SAFETY: `basic` is a writable `FILE_BASIC_INFO` of the stated size.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                raw(h),
+                FileBasicInfo,
+                (&raw mut basic).cast::<c_void>(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(Error::new(ErrorKind::Io, "FileBasicInfo query failed"));
+        }
+        Ok(basic.LastWriteTime)
     }
 
     pub(super) fn fs_name(h: &impl AsRawHandle) -> Result<String> {
@@ -2395,6 +2708,22 @@ mod tests {
         wide[15] = 1;
         assert_eq!(short_file_id(&id(wide)), None);
         assert_eq!(short_file_id(&id([0; 16])), None);
+    }
+
+    #[test]
+    fn enumerated_id_is_a_consistency_check() {
+        let id = |bytes: [u8; 16]| ObjectId::Windows {
+            volume_serial: 7,
+            file_id_128: bytes,
+        };
+        let mut ntfs = [0u8; 16];
+        ntfs[..8].copy_from_slice(&0x2a_u64.to_le_bytes());
+        assert!(enumerated_id_consistent(0x2a, &id(ntfs)));
+        assert!(!enumerated_id_consistent(0x2b, &id(ntfs)));
+        assert!(enumerated_id_consistent(0, &id(ntfs)));
+        let mut wide = ntfs;
+        wide[15] = 1;
+        assert!(enumerated_id_consistent(0x2b, &id(wide)));
     }
 
     #[test]

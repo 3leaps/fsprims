@@ -15,21 +15,30 @@
 //!
 //! - [`Root::open`] / [`Root::open_with`]: trusted root acquisition (`open_root`);
 //! - [`Root::open_read`] / [`Root::open_read_with`]: bounded regular-file read (`open_read`);
+//! - [`Root::open_regular`] / [`Root::open_regular_with`]: a held regular-file handle,
+//!   returned before any byte is read (`open_regular`); [`BoundedReader`] reads
+//!   through it under a caller-owned byte bound;
+//! - [`Root::lookup`] / [`Root::lookup_with`]: root-relative no-follow observation of
+//!   a final component, with the parent identity actually used (`lookup`);
 //! - [`Root::create_exclusive`] / [`Root::create_exclusive_with`]: exclusive regular-file creation (`create_exclusive`);
-//! - [`Root::read_dir`] / [`Root::read_dir_with`]: bounded non-recursive directory listing (`read_dir`);
+//! - [`Root::read_dir`] / [`Root::read_dir_with`] / [`Root::read_dir_listing`]: bounded
+//!   non-recursive directory listing, with optional per-entry metadata and an
+//!   expected-directory identity check (`read_dir`);
 //! - [`Root::walk`] / [`Root::walk_with`]: bounded no-follow recursive directory walk (`walk`);
 //! - [`Root::stat`], [`HeldFile::stat`], and [`same_object`]: held-handle identity and metadata (`stat`, `same_object`).
 
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use fsprims_core::{
     admitted_components, validate_observed_entry_name, AdversaryLevel, BackendId, Capabilities,
-    CapabilityCell, DirEntry, EnforcementMode, Error, ErrorKind, FileKind, ObjectId,
-    ObservationPoint, Operation, PolicyReason, Profile, RequestCapabilities, Result, Stat,
-    WalkDescent, WalkEntry, DEFAULT_MAX_SYMLINK_HOPS, MAX_NAME_BYTES, MAX_READ_BYTES,
-    MAX_READ_DIR_ENTRIES, MAX_SYMLINK_HOPS, MAX_WALK_DEPTH, MAX_WALK_ENTRIES,
+    CapabilityCell, DirEntry, DirListing, EnforcementMode, EntryMetadata, Error, ErrorKind,
+    FileKind, Lookup, Mtime, ObjectId, ObservationPoint, Operation, PolicyReason, Profile,
+    RequestCapabilities, Result, Stat, WalkDescent, WalkEntry, DEFAULT_MAX_SYMLINK_HOPS,
+    MAX_NAME_BYTES, MAX_READ_BYTES, MAX_READ_DIR_ENTRIES, MAX_SYMLINK_HOPS, MAX_WALK_DEPTH,
+    MAX_WALK_ENTRIES,
 };
 
 mod fstype;
@@ -77,7 +86,7 @@ pub(crate) fn validate_entry_bound(max_entries: usize) -> Result<()> {
     } else {
         Err(Error::new(
             ErrorKind::InvalidName,
-            "max_entries must be between 0 and 65536",
+            "max_entries exceeds the read_dir maximum (MAX_READ_DIR_ENTRIES)",
         ))
     }
 }
@@ -154,6 +163,44 @@ impl ReadOptions {
     }
 }
 
+/// Options for [`Root::open_regular_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenRegularOptions {
+    /// Symlink hop budget under [`Profile::Containment`] (`1..=40`, default `40`).
+    pub max_symlink_hops: u8,
+    /// Optional capability constraints for this operation.
+    pub capabilities: RequestCapabilities,
+}
+
+impl Default for OpenRegularOptions {
+    fn default() -> Self {
+        Self {
+            max_symlink_hops: DEFAULT_MAX_SYMLINK_HOPS,
+            capabilities: RequestCapabilities::default(),
+        }
+    }
+}
+
+/// Options for [`Root::lookup_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LookupOptions {
+    /// Symlink hop budget for intermediate components under
+    /// [`Profile::Containment`] (`1..=40`, default `40`). The final component
+    /// is never followed and consumes no hop.
+    pub max_symlink_hops: u8,
+    /// Optional capability constraints for this operation.
+    pub capabilities: RequestCapabilities,
+}
+
+impl Default for LookupOptions {
+    fn default() -> Self {
+        Self {
+            max_symlink_hops: DEFAULT_MAX_SYMLINK_HOPS,
+            capabilities: RequestCapabilities::default(),
+        }
+    }
+}
+
 /// Options for [`Root::create_exclusive_with`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreateOptions {
@@ -181,6 +228,14 @@ pub struct ReadDirOptions {
     pub max_symlink_hops: u8,
     /// Optional capability constraints for this operation.
     pub capabilities: RequestCapabilities,
+    /// Report each entry's no-follow identity, `mtime` and (regular files)
+    /// byte length, and the enumerated directory's identity. An entry whose
+    /// metadata cannot be observed refuses the whole listing.
+    pub metadata: bool,
+    /// Compare this identity with the held directory handle before
+    /// enumeration; a mismatch refuses with [`PolicyReason::IdentityMismatch`]
+    /// and no entries, even for an empty directory.
+    pub expected_directory_identity: Option<ObjectId>,
 }
 
 impl ReadDirOptions {
@@ -193,7 +248,14 @@ impl ReadDirOptions {
                 no_xdev: false,
                 adversary: AdversaryLevel::StableTree,
             },
+            metadata: false,
+            expected_directory_identity: None,
         }
+    }
+
+    /// Whether the listing reports `directory_identity` (and so needs identity).
+    pub(crate) const fn wants_directory_identity(&self) -> bool {
+        self.metadata || self.expected_directory_identity.is_some()
     }
 }
 
@@ -254,11 +316,13 @@ pub struct Walk {
     pub depth_pruned: bool,
 }
 
-/// An open regular-file handle returned by [`Root::open_read_with`] or [`Root::create_exclusive`].
+/// An open regular-file handle returned by [`Root::open_read_with`],
+/// [`Root::open_regular_with`] or [`Root::create_exclusive`].
 #[derive(Debug)]
 pub struct HeldFile {
     inner: OsHeldFile,
     lifetime_generation: u64,
+    parent_identity: Option<ObjectId>,
 }
 
 impl HeldFile {
@@ -266,7 +330,32 @@ impl HeldFile {
         Self {
             inner,
             lifetime_generation: next_generation(),
+            parent_identity: None,
         }
+    }
+
+    pub(crate) fn with_parent_identity(inner: OsHeldFile, parent_identity: ObjectId) -> Self {
+        Self {
+            parent_identity: Some(parent_identity),
+            ..Self::new(inner)
+        }
+    }
+
+    /// For a handle from [`Root::open_regular_with`]: the identity of the held
+    /// directory handle the file was opened from, as of open.
+    ///
+    /// It is an observation (F6): the parent handle is not retained, so it does
+    /// not track a later rename or replacement of the parent. Compare it with a
+    /// fresh [`Root::lookup`] of the same name to detect one. `None` for
+    /// handles from other operations.
+    pub const fn parent_identity(&self) -> Option<ObjectId> {
+        self.parent_identity
+    }
+
+    /// A reader over this handle that refuses, rather than truncates, past
+    /// `max_bytes` (see [`BoundedReader`]).
+    pub fn bounded_reader(&self, max_bytes: u64) -> BoundedReader<&File> {
+        BoundedReader::new(self.as_file(), max_bytes)
     }
 
     /// The raw object identity captured when this handle was acquired.
@@ -335,6 +424,128 @@ impl HeldFile {
             ));
         }
         self.inner.stat()
+    }
+}
+
+/// A held regular file from [`Root::open_regular_with`], returned before any
+/// byte is read.
+///
+/// Reads through [`OpenedRegular::file`] are not bounded by the contract; the
+/// caller owns the byte bound ([`HeldFile::bounded_reader`]).
+#[derive(Debug)]
+pub struct OpenedRegular {
+    /// The held regular-file handle (blocking mode, positioned at offset 0).
+    pub file: HeldFile,
+    /// Kind, identity, byte length and `mtime` queried from the opened handle.
+    pub stat: Stat,
+    /// Identity of the held directory handle the file was opened from, as of
+    /// open (also [`HeldFile::parent_identity`]). Under
+    /// [`Profile::Containment`] a final symlink is followed, so this is the
+    /// directory holding the resolved target.
+    pub parent_identity: ObjectId,
+}
+
+/// A reader that passes through at most `max_bytes` and then refuses.
+///
+/// It never reports end of input early: once `max_bytes` have been read, the
+/// next read probes the underlying reader for one more byte and fails with
+/// [`std::io::ErrorKind::FileTooLarge`], carrying an fsprims [`Error`] of kind
+/// [`ErrorKind::BoundExceeded`], if one is there. The refusal is sticky: every
+/// later non-empty read fails the same way. The bytes already returned are a
+/// prefix; a caller that needs all-or-nothing must buffer until the
+/// read reaches the end without error. An inner reader that reports more
+/// bytes than it was asked for fails the read with
+/// [`std::io::ErrorKind::InvalidData`].
+#[derive(Debug)]
+pub struct BoundedReader<R> {
+    inner: R,
+    max_bytes: u64,
+    consumed: u64,
+    exceeded: bool,
+}
+
+impl<R: Read> BoundedReader<R> {
+    /// Wrap `inner`, allowing at most `max_bytes` through.
+    pub const fn new(inner: R, max_bytes: u64) -> Self {
+        Self {
+            inner,
+            max_bytes,
+            consumed: 0,
+            exceeded: false,
+        }
+    }
+
+    /// Bytes returned so far.
+    pub const fn consumed(&self) -> u64 {
+        self.consumed
+    }
+
+    /// The bound.
+    pub const fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
+    /// Return the wrapped reader.
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+
+    fn invalid_count() -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "inner reader returned more bytes than requested",
+        )
+    }
+
+    /// The refusal a read past the bound returns.
+    pub fn bound_exceeded() -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            Error::new(ErrorKind::BoundExceeded, "read exceeds max_bytes"),
+        )
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.exceeded {
+            return Err(Self::bound_exceeded());
+        }
+        let remaining = self
+            .max_bytes
+            .checked_sub(self.consumed)
+            .ok_or_else(Self::invalid_count)?;
+        if remaining == 0 {
+            let mut probe = [0u8; 1];
+            return loop {
+                match self.inner.read(&mut probe) {
+                    Ok(0) => break Ok(0),
+                    Ok(_) => {
+                        self.exceeded = true;
+                        break Err(Self::bound_exceeded());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => break Err(e),
+                }
+            };
+        }
+        let want = usize::try_from(remaining).map_or(buf.len(), |r| r.min(buf.len()));
+        let n = self.inner.read(&mut buf[..want])?;
+        // A reader that reports more bytes than the buffer it was given is
+        // broken; std's `Take` asserts the same. Refuse rather than count
+        // past the bound.
+        if n > want {
+            return Err(Self::invalid_count());
+        }
+        self.consumed = self
+            .consumed
+            .checked_add(n as u64)
+            .filter(|&c| c <= self.max_bytes)
+            .ok_or_else(Self::invalid_count)?;
+        Ok(n)
     }
 }
 
@@ -471,6 +682,71 @@ impl Root {
             .open_read(profile, name, opts, SUPPORTED_PROFILES)
     }
 
+    /// Resolve `name` under `profile` and open a regular file without reading
+    /// it (`open_regular`).
+    ///
+    /// The leaf is opened exactly as [`Root::open_read`] opens it (no-follow,
+    /// non-blocking, then type-checked on the handle and set to blocking),
+    /// but no byte is read and no byte bound applies: the caller owns it.
+    pub fn open_regular(&self, profile: Profile, name: &str) -> Result<OpenedRegular> {
+        self.open_regular_with(profile, name, &OpenRegularOptions::default())
+    }
+
+    /// Open a regular file without reading it, with explicit [`OpenRegularOptions`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Root::open_read`] up to the open (`wrong_type` for a directory,
+    /// `policy_denied` / `special_file` for a FIFO, socket or device, link
+    /// and containment refusals), and [`ErrorKind::UnsupportedCapability`]
+    /// where identity is refused on the leaf's or the parent's filesystem.
+    pub fn open_regular_with(
+        &self,
+        profile: Profile,
+        name: &str,
+        opts: &OpenRegularOptions,
+    ) -> Result<OpenedRegular> {
+        let (inner, parent_identity) =
+            self.inner
+                .open_regular(profile, name, opts, SUPPORTED_PROFILES)?;
+        let file = HeldFile::with_parent_identity(inner, parent_identity);
+        let stat = file.stat()?;
+        Ok(OpenedRegular {
+            file,
+            stat,
+            parent_identity,
+        })
+    }
+
+    /// Observe `name` without following its final component (`lookup`).
+    ///
+    /// The parent is resolved under `profile` from the held root (never by
+    /// re-opening the root or any component by path), then the final
+    /// component is observed relative to that held parent handle. Files,
+    /// directories, links and special objects are all observed; a final
+    /// symlink is refused under [`Profile::NoLinks`] and reported as itself
+    /// under [`Profile::Containment`].
+    pub fn lookup(&self, profile: Profile, name: &str) -> Result<Lookup> {
+        self.lookup_with(profile, name, &LookupOptions::default())
+    }
+
+    /// Observe `name` with explicit [`LookupOptions`]. See [`Root::lookup`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidName`] for a final `.` or `..`; the resolution
+    /// refusals of [`Root::read_dir`] for the parent; [`ErrorKind::NotFound`]
+    /// for an absent final entry; [`ErrorKind::UnsupportedCapability`] where
+    /// identity is refused on the parent's or the entry's filesystem.
+    pub fn lookup_with(
+        &self,
+        profile: Profile,
+        name: &str,
+        opts: &LookupOptions,
+    ) -> Result<Lookup> {
+        self.inner.lookup(profile, name, opts, SUPPORTED_PROFILES)
+    }
+
     /// Resolve the parent of `name` under `profile` and exclusively create a new regular file at the leaf.
     ///
     /// Never creates missing parent directories, and never follows or mutates an existing leaf entry
@@ -501,12 +777,35 @@ impl Root {
     }
 
     /// Enumerate immediate directory entries with explicit [`ReadDirOptions`].
+    ///
+    /// Use [`Root::read_dir_listing`] to also receive the enumerated
+    /// directory's identity.
     pub fn read_dir_with(
         &self,
         profile: Profile,
         name: &str,
         opts: &ReadDirOptions,
     ) -> Result<Vec<DirEntry>> {
+        self.read_dir_listing(profile, name, opts)
+            .map(|listing| listing.entries)
+    }
+
+    /// Enumerate immediate directory entries, returning the entries and, when
+    /// `metadata` or `expected_directory_identity` is requested, the identity
+    /// of the directory handle held during enumeration.
+    ///
+    /// # Errors
+    ///
+    /// As [`Root::read_dir`], plus: [`PolicyReason::IdentityMismatch`] when
+    /// `expected_directory_identity` differs from the held directory (checked
+    /// before enumeration); [`ErrorKind::UnsupportedCapability`] where
+    /// identity is refused on the directory's or any entry's filesystem.
+    pub fn read_dir_listing(
+        &self,
+        profile: Profile,
+        name: &str,
+        opts: &ReadDirOptions,
+    ) -> Result<DirListing> {
         self.inner.read_dir(profile, name, opts, SUPPORTED_PROFILES)
     }
 
@@ -665,10 +964,12 @@ mod tests {
                 DirEntry {
                     name: "hello.txt".to_owned(),
                     kind: FileKind::RegularFile,
+                    metadata: None,
                 },
                 DirEntry {
                     name: "new.txt".to_owned(),
                     kind: FileKind::RegularFile,
+                    metadata: None,
                 },
             ]
         );

@@ -136,8 +136,8 @@ func openRootSys(path string, opts RootOptions) (rootSys, ObjectId, *Error) {
 		if err := fstype.require(guaranteeIdentity); err != nil {
 			return rootSys{}, ObjectId{}, err
 		}
-		if *opts.ExpectedIdentity != id {
-			return rootSys{}, ObjectId{}, newError(ErrIo, "opened root identity did not match expected_identity")
+		if err := checkIdentityMatch(opts.ExpectedIdentity, id); err != nil {
+			return rootSys{}, ObjectId{}, err
 		}
 	}
 	kept = true
@@ -168,27 +168,27 @@ func classifyRootOpenError(path string, openErr error) *Error {
 }
 
 // stat inspects the held root descriptor.
-func (s rootSys) stat() (ObjectId, *Error) {
+func (s rootSys) stat() (statInfo, *Error) {
 	if err := s.fstype.require(guaranteeIdentity); err != nil {
-		return ObjectId{}, err
+		return statInfo{}, err
 	}
-	var id ObjectId
+	var info statInfo
 	err := withFd(s.dir, func(fd int) *Error {
 		var st unix.Stat_t
 		if err := fstat(fd, &st); err != nil {
 			return mapErrno(err)
 		}
-		id = statObjectID(&st)
-		return nil
+		got, err := statInfoOf(&st)
+		info = got
+		return err
 	})
-	return id, err
+	return info, err
 }
 
-// heldStat reads the identity and size of a held file from its live
+// heldStat reads the identity, size and mtime of a held file from its live
 // descriptor, after classifying the filesystem type of that descriptor.
-func heldStat(f *os.File) (ObjectId, uint64, *Error) {
-	var id ObjectId
-	var size uint64
+func heldStat(f *os.File) (statInfo, *Error) {
+	var info statInfo
 	err := withFd(f, func(fd int) *Error {
 		if err := detectFsTypeOf(fd, nil).require(guaranteeIdentity); err != nil {
 			return err
@@ -197,14 +197,19 @@ func heldStat(f *os.File) (ObjectId, uint64, *Error) {
 		if err := fstat(fd, &st); err != nil {
 			return mapErrno(err)
 		}
-		if st.Size < 0 {
-			return newError(ErrIo, "negative file size from fstat")
-		}
-		id = statObjectID(&st)
-		size = uint64(st.Size)
-		return nil
+		got, err := statInfoOf(&st)
+		info = got
+		return err
 	})
-	return id, size, err
+	return info, err
+}
+
+// statInfoOf is the identity, size and mtime of a stat result.
+func statInfoOf(st *unix.Stat_t) (statInfo, *Error) {
+	if st.Size < 0 {
+		return statInfo{}, newError(ErrIo, "negative file size from fstat")
+	}
+	return statInfo{id: statObjectID(st), size: uint64(st.Size), mtime: mtimeOf(st)}, nil
 }
 
 // rootStack starts a resolution stack with a duplicate of the root
@@ -223,12 +228,52 @@ func (s rootSys) rootStack() ([]frame, *Error) {
 }
 
 func (s rootSys) openRead(profile Profile, name string, components []string, maxHops int, maxBytes uint64) ([]byte, *os.File, ObjectId, fsType, *Error) {
-	if err := s.fstype.require(guaranteeResolve); err != nil {
+	fd, st, leafType, _, err := s.openLeaf(profile, components, maxHops, false)
+	if err != nil {
 		return nil, nil, ObjectId{}, fsType{}, err
+	}
+	f := os.NewFile(uintptr(fd), name)
+	data, rerr := readBounded(f, maxBytes)
+	if rerr != nil {
+		_ = f.Close()
+		return nil, nil, ObjectId{}, fsType{}, rerr
+	}
+	return data, f, statObjectID(&st), leafType, nil
+}
+
+// openRegular is open_regular: the open_read leaf sequence with no read. The
+// parent's and the leaf's filesystem types must both allow identity.
+func (s rootSys) openRegular(profile Profile, name string, components []string, maxHops int) (*os.File, statInfo, ObjectId, fsType, *Error) {
+	fd, st, leafType, parentID, err := s.openLeaf(profile, components, maxHops, true)
+	if err != nil {
+		return nil, statInfo{}, ObjectId{}, fsType{}, err
+	}
+	info, ierr := statInfoOf(&st)
+	if ierr != nil {
+		_ = unix.Close(fd)
+		return nil, statInfo{}, ObjectId{}, fsType{}, ierr
+	}
+	return os.NewFile(uintptr(fd), name), info, parentID, leafType, nil
+}
+
+// openLeaf resolves components to a regular file under profile and opens it
+// with leafReadFlags relative to the held directory that holds it, then
+// admits the opened descriptor (admitOpenedLeaf). It returns the owned
+// descriptor, its fstat, its filesystem type, and the identity of the held
+// parent it was opened from. With identity set, the parent's type must allow
+// identity before the leaf is opened, and the leaf's type after, except that
+// a final symbolic link under containment/v0 is followed first: the
+// requirement then applies to the parent and leaf of its target.
+func (s rootSys) openLeaf(profile Profile, components []string, maxHops int, identity bool) (int, unix.Stat_t, fsType, ObjectId, *Error) {
+	fail := func(err *Error) (int, unix.Stat_t, fsType, ObjectId, *Error) {
+		return -1, unix.Stat_t{}, fsType{}, ObjectId{}, err
+	}
+	if err := s.fstype.require(guaranteeResolve); err != nil {
+		return fail(err)
 	}
 	stack, serr := s.rootStack()
 	if serr != nil {
-		return nil, nil, ObjectId{}, fsType{}, serr
+		return fail(serr)
 	}
 	// The closure reads stack at return, so frames pushed during the walk are closed too.
 	defer func() { closeFrames(stack) }()
@@ -241,52 +286,79 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 
 		if len(pending) > 0 || component == "." || component == ".." {
 			if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-				return nil, nil, ObjectId{}, fsType{}, err
+				return fail(err)
 			}
 			if len(pending) == 0 {
-				return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+				return fail(newError(ErrWrongType, "resolved object is a directory, not a regular file"))
 			}
 			continue
 		}
 
-		current := stack[len(stack)-1].fd
-		fd, err := openat(current, component, leafReadFlags, 0)
+		parent := stack[len(stack)-1]
+		if identity && !parent.fstype.allowed(guaranteeIdentity) {
+			// The parent identity is part of the result: refused before the
+			// leaf is opened, unless the leaf is a link containment/v0
+			// follows elsewhere.
+			var lst unix.Stat_t
+			isLink := profile == ProfileContainment &&
+				fstatat(parent.fd, component, &lst, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+				fileTypeOf(&lst) == typeSymlink
+			if !isLink {
+				return fail(parent.fstype.require(guaranteeIdentity))
+			}
+		}
+		if leafOpenHook != nil {
+			leafOpenHook(parent.fd, component)
+		}
+		fd, err := openat(parent.fd, component, leafReadFlags, 0)
 		if err == nil {
-			return readOpenedLeaf(fd, name, maxBytes)
+			st, leafType, aerr := admitOpenedLeaf(fd, identity)
+			if aerr != nil {
+				return fail(aerr)
+			}
+			if identity {
+				// The entry may have been replaced by a regular file since it
+				// was seen as a link.
+				if perr := parent.fstype.require(guaranteeIdentity); perr != nil {
+					_ = unix.Close(fd)
+					return fail(perr)
+				}
+			}
+			return fd, st, leafType, parent.id, nil
 		}
 		if errnoOf(err) == unix.ENOENT {
-			return nil, nil, ObjectId{}, fsType{}, newError(ErrNotFound, "file not found")
+			return fail(newError(ErrNotFound, "file not found"))
 		}
 		// Any other leaf-open failure is classified by a no-follow stat of the
 		// entry: a socket gives ENXIO (Linux) or EOPNOTSUPP (macOS), not a
 		// type-specific errno.
-		if cerr := classifyOpenFailure(current, component, err, profile, &pending, &hops, maxHops, false); cerr != nil {
-			return nil, nil, ObjectId{}, fsType{}, cerr
+		if cerr := classifyOpenFailure(parent.fd, component, err, profile, &pending, &hops, maxHops, false); cerr != nil {
+			return fail(cerr)
 		}
 	}
-	return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+	return fail(newError(ErrWrongType, "resolved object is a directory, not a regular file"))
 }
 
-// readOpenedLeaf inspects a leaf opened by openRead and, if it is a regular
-// file on a filesystem type that allows reading, reads it within maxBytes.
-// The descriptor is owned: it is closed unless returned as the held file.
-func readOpenedLeaf(fd int, name string, maxBytes uint64) ([]byte, *os.File, ObjectId, fsType, *Error) {
+// admitOpenedLeaf inspects a leaf opened by openLeaf: it must be a regular
+// file on a filesystem type that allows reading (and identity, when asked),
+// and its O_NONBLOCK is then cleared. The descriptor is closed on refusal.
+func admitOpenedLeaf(fd int, identity bool) (unix.Stat_t, fsType, *Error) {
+	fail := func(err *Error) (unix.Stat_t, fsType, *Error) {
+		_ = unix.Close(fd)
+		return unix.Stat_t{}, fsType{}, err
+	}
 	var st unix.Stat_t
 	if err := fstat(fd, &st); err != nil {
-		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, fsType{}, mapErrno(err)
+		return fail(mapErrno(err))
 	}
 	switch ft := fileTypeOf(&st); {
 	case ft == typeRegular:
 	case ft == typeDirectory:
-		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "expected regular file, found directory")
+		return fail(newError(ErrWrongType, "expected regular file, found directory"))
 	case ft == typeSymlink:
-		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, fsType{}, newPolicyError(ReasonLinkRefused, "symbolic link refused")
+		return fail(newPolicyError(ReasonLinkRefused, "symbolic link refused"))
 	default:
-		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, fsType{}, newPolicyError(ReasonSpecialFile, "special file refused")
+		return fail(newPolicyError(ReasonSpecialFile, "special file refused"))
 	}
 	// The leaf can be a file mount from another filesystem, and an overlayfs
 	// file can report its layer's device: read the type from the leaf's own
@@ -294,20 +366,17 @@ func readOpenedLeaf(fd int, name string, maxBytes uint64) ([]byte, *os.File, Obj
 	id := statObjectID(&st)
 	leafType := detectFsTypeOf(fd, &id)
 	if err := leafType.require(guaranteeResolve); err != nil {
-		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, fsType{}, err
+		return fail(err)
+	}
+	if identity {
+		if err := leafType.require(guaranteeIdentity); err != nil {
+			return fail(err)
+		}
 	}
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, unix.O_RDONLY); err != nil {
-		_ = unix.Close(fd)
-		return nil, nil, ObjectId{}, fsType{}, newError(ErrIo, "failed to clear O_NONBLOCK on regular file")
+		return fail(newError(ErrIo, "failed to clear O_NONBLOCK on regular file"))
 	}
-	f := os.NewFile(uintptr(fd), name)
-	data, rerr := readBounded(f, maxBytes)
-	if rerr != nil {
-		_ = f.Close()
-		return nil, nil, ObjectId{}, fsType{}, rerr
-	}
-	return data, f, id, leafType, nil
+	return st, leafType, nil
 }
 
 func (s rootSys) createExclusive(profile Profile, name string, components []string, maxHops int) (*os.File, ObjectId, fsType, *Error) {
@@ -411,13 +480,13 @@ func classifyCreateFailure(parentFd int, leaf string, err error) *Error {
 	return newError(ErrUnknownMutationOutcome, "exclusive create failed and the entry may have been created")
 }
 
-func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxEntries int) ([]DirEntry, *Error) {
+func (s rootSys) readDir(profile Profile, components []string, maxHops int, req readDirRequest) ([]DirEntry, *ObjectId, *Error) {
 	if err := s.fstype.require(guaranteeResolve); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	stack, serr := s.rootStack()
 	if serr != nil {
-		return nil, serr
+		return nil, nil, serr
 	}
 	defer func() { closeFrames(stack) }()
 	pending := append([]string(nil), components...)
@@ -427,11 +496,25 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxE
 		component := pending[0]
 		pending = pending[1:]
 		if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	target := stack[len(stack)-1].fd
+	held := stack[len(stack)-1]
+	var dirID *ObjectId
+	if req.wantsIdentity() {
+		// The identity of the held directory handle, checked before anything
+		// is enumerated; unobtainable identity is never a mismatch.
+		if err := held.fstype.require(guaranteeIdentity); err != nil {
+			return nil, nil, err
+		}
+		if err := checkIdentityMatch(req.expected, held.id); err != nil {
+			return nil, nil, err
+		}
+		id := held.id
+		dirID = &id
+	}
+	target := held.fd
 	entries := make([]DirEntry, 0)
 	err := forEachDirent(target, func(raw []byte, ft fileType) *Error {
 		if !utf8.Valid(raw) {
@@ -441,6 +524,28 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxE
 		if obsErr := ValidateObservedEntryName(entryName); obsErr != nil {
 			return obsErr
 		}
+		if req.metadata {
+			if len(entries) >= req.maxEntries {
+				return newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
+			}
+			if readDirMetadataHook != nil {
+				readDirMetadataHook(entryName)
+			}
+			e, merr := observeEntry(held, entryName)
+			if merr != nil {
+				// The listing is refused whole: not_found would suggest the
+				// listed directory is missing.
+				if merr.Kind == ErrNotFound {
+					return newError(ErrIo, "a listed entry vanished before its metadata was read")
+				}
+				return merr
+			}
+			entries = append(entries, DirEntry{Name: entryName, Kind: e.kind, Identity: &e.info.id, Mtime: &e.info.mtime})
+			if e.kind == KindRegularFile {
+				entries[len(entries)-1].ByteLength = &e.info.size
+			}
+			return nil
+		}
 		// An entry whose type the directory does not report is typed by
 		// fstatat(AT_SYMLINK_NOFOLLOW) relative to the listed directory; one
 		// that is gone by then is not_found.
@@ -449,15 +554,122 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxE
 			return terr
 		}
 		entries = append(entries, DirEntry{Name: entryName, Kind: entryKindOf(ft)})
-		if len(entries) > maxEntries {
+		if len(entries) > req.maxEntries {
 			return newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return entries, nil
+	return entries, dirID, nil
+}
+
+// observedEntry is a no-follow observation of one entry of a held directory.
+type observedEntry struct {
+	kind FileKind
+	info statInfo
+}
+
+// observeEntry observes name in the held directory without following it:
+// fstatat(AT_SYMLINK_NOFOLLOW) relative to the held descriptor, then the
+// entry's filesystem type must allow identity. An entry gone by then is
+// not_found (read_dir refuses the listing with io_error).
+func observeEntry(parent frame, name string) (observedEntry, *Error) {
+	var st unix.Stat_t
+	if err := fstatat(parent.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return observedEntry{}, mapErrno(err)
+	}
+	info, err := statInfoOf(&st)
+	if err != nil {
+		return observedEntry{}, err
+	}
+	ft := fileTypeOf(&st)
+	if err := entryFsType(parent, name, info.id, ft).require(guaranteeIdentity); err != nil {
+		return observedEntry{}, err
+	}
+	return observedEntry{kind: entryKindOf(ft), info: info}, nil
+}
+
+// entryFsType is the filesystem type of an entry observed without following
+// in the held directory parent. An entry on the parent's device is on the
+// parent's filesystem. One on another device is a mount point (or a Linux
+// file mount): it is opened no-follow, without data access where the host
+// allows, and its type read from that handle, accepted only when the handle is
+// the observed object. Anything else is the unknown type.
+func entryFsType(parent frame, name string, id ObjectId, ft fileType) fsType {
+	if fsTypeHook != nil {
+		if t, ok := fsTypeHook(id); ok {
+			return t
+		}
+	}
+	if id.Device == parent.id.Device {
+		return parent.fstype
+	}
+	fd, ok := openEntryProbe(parent.fd, name, ft)
+	if !ok {
+		return unknownFsType()
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if fstat(fd, &st) != nil || statObjectID(&st) != id {
+		return unknownFsType()
+	}
+	return fsTypeBelow(parent.id, parent.fstype, id, fd)
+}
+
+// lookup is the lookup operation: the parent of the final component is
+// resolved like a read_dir directory, then the final component is observed
+// without following relative to that held parent.
+func (s rootSys) lookup(profile Profile, components []string, maxHops int) (LookupResult, *Error) {
+	if err := s.fstype.require(guaranteeResolve); err != nil {
+		return LookupResult{}, err
+	}
+	stack, serr := s.rootStack()
+	if serr != nil {
+		return LookupResult{}, serr
+	}
+	defer func() { closeFrames(stack) }()
+	pending := append([]string(nil), components[:len(components)-1]...)
+	hops := 0
+	for len(pending) > 0 {
+		component := pending[0]
+		pending = pending[1:]
+		if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
+			return LookupResult{}, err
+		}
+	}
+	parent := stack[len(stack)-1]
+	// The parent identity is part of the result: refused before the leaf is
+	// observed.
+	if err := parent.fstype.require(guaranteeIdentity); err != nil {
+		return LookupResult{}, err
+	}
+	leaf := components[len(components)-1]
+	var st unix.Stat_t
+	if err := fstatat(parent.fd, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return LookupResult{}, mapErrno(err)
+	}
+	ft := fileTypeOf(&st)
+	if ft == typeSymlink && profile == ProfileNoLinks {
+		return LookupResult{}, newPolicyError(ReasonLinkRefused, "symbolic link refused under no-links/v0")
+	}
+	info, err := statInfoOf(&st)
+	if err != nil {
+		return LookupResult{}, err
+	}
+	leafType := entryFsType(parent, leaf, info.id, ft)
+	if err := leafType.require(guaranteeResolve); err != nil {
+		return LookupResult{}, err
+	}
+	if err := leafType.require(guaranteeIdentity); err != nil {
+		return LookupResult{}, err
+	}
+	res := LookupResult{Kind: entryKindOf(ft), Identity: info.id, Mtime: info.mtime, ParentIdentity: parent.id}
+	if ft == typeRegular {
+		res.ByteLength = info.size
+	}
+	return res, nil
 }
 
 // stepDirectory resolves one directory component from the top of stack: "."
@@ -647,6 +859,10 @@ func fileTypeOf(st *unix.Stat_t) fileType {
 func (t fileType) isSpecial() bool {
 	return t == typeFifo || t == typeSocket || t == typeCharDevice || t == typeBlockDevice
 }
+
+// leafOpenHook, when set by a test, runs before the open_regular leaf open
+// with the held parent and the leaf name. Nil outside tests.
+var leafOpenHook func(parentFd int, name string)
 
 // fsTypeHook, when set by a test, classifies the object with a given identity
 // as a given filesystem type, as a mount of that type would be. Nil outside

@@ -69,6 +69,9 @@
         },
         "identity": {
           "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        },
+        "mtime": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/mtime"
         }
       },
       "allOf": [
@@ -119,7 +122,8 @@
             "reparse_refused",
             "special_file",
             "cross_device",
-            "hop_limit"
+            "hop_limit",
+            "identity_mismatch"
           ]
         },
         "resolved_path": {
@@ -162,7 +166,25 @@
         "same_object": {
           "type": "boolean"
         },
+        "kind": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/entry_kind"
+        },
         "identity": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        },
+        "mtime": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/mtime"
+        },
+        "parent_identity": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        },
+        "matches_pre_open_identity": {
+          "type": "boolean"
+        },
+        "matches_pre_open_parent_identity": {
+          "type": "boolean"
+        },
+        "directory_identity": {
           "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
         },
         "depth_pruned": {
@@ -185,9 +207,59 @@
                     "minLength": 1
                   },
                   "kind": {
-                    "enum": ["directory", "regular_file", "symlink", "reparse_point", "other"]
+                    "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/entry_kind"
+                  },
+                  "identity": {
+                    "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+                  },
+                  "byte_length": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "mtime": {
+                    "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/mtime"
                   }
-                }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "anyOf": [
+                        {
+                          "required": ["identity"]
+                        },
+                        {
+                          "required": ["mtime"]
+                        },
+                        {
+                          "required": ["byte_length"]
+                        }
+                      ]
+                    },
+                    "then": {
+                      "required": ["identity", "mtime"],
+                      "allOf": [
+                        {
+                          "if": {
+                            "properties": {
+                              "kind": {
+                                "const": "regular_file"
+                              }
+                            }
+                          },
+                          "then": {
+                            "required": ["byte_length"]
+                          },
+                          "else": {
+                            "not": {
+                              "required": ["byte_length"]
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
               },
               {
                 "type": "object",
@@ -282,6 +354,25 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": ["matches_pre_open_identity"]
+              },
+              {
+                "required": ["matches_pre_open_parent_identity"]
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "outcome": {
+                "const": "accepted"
+              }
+            }
+          }
         }
       ]
     },
@@ -324,6 +415,12 @@
             },
             "walk_entry_identity_supported": {
               "type": "boolean"
+            },
+            "read_dir_entry_metadata_supported": {
+              "type": "boolean"
+            },
+            "root_identity": {
+              "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
             },
             "root_fs_refused_ops": {
               "type": "array",
@@ -478,6 +575,43 @@
                   },
                   "object": {
                     "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+                  },
+                  "metadata": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "mtime"],
+                    "properties": {
+                      "kind": {
+                        "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/entry_kind"
+                      },
+                      "byte_length": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "mtime": {
+                        "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/mtime"
+                      }
+                    },
+                    "allOf": [
+                      {
+                        "if": {
+                          "properties": {
+                            "kind": {
+                              "const": "regular_file"
+                            }
+                          }
+                        },
+                        "then": {
+                          "required": ["byte_length"]
+                        },
+                        "else": {
+                          "not": {
+                            "required": ["byte_length"]
+                          }
+                        }
+                      }
+                    ]
                   }
                 }
               }
@@ -507,6 +641,79 @@
                     "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
                   }
                 }
+              }
+            },
+            "pre_open": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "profile"],
+              "properties": {
+                "name": {
+                  "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/raw_name"
+                },
+                "profile": {
+                  "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/profile"
+                }
+              }
+            },
+            "mutations": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["op", "from", "to"],
+                    "properties": {
+                      "op": {
+                        "const": "rename"
+                      },
+                      "from": {
+                        "$ref": "#/$defs/recipe_name"
+                      },
+                      "to": {
+                        "$ref": "#/$defs/recipe_name"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["op", "path"],
+                    "properties": {
+                      "op": {
+                        "const": "mkdir"
+                      },
+                      "path": {
+                        "$ref": "#/$defs/recipe_name"
+                      },
+                      "identity": {
+                        "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+                      },
+                      "mtime": {
+                        "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/mtime"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["op", "target", "path"],
+                    "properties": {
+                      "op": {
+                        "const": "hardlink"
+                      },
+                      "target": {
+                        "$ref": "#/$defs/recipe_name"
+                      },
+                      "path": {
+                        "$ref": "#/$defs/recipe_name"
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -540,6 +747,12 @@
         "include_identity": {
           "type": "boolean"
         },
+        "metadata": {
+          "type": "boolean"
+        },
+        "expected_directory_identity": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        },
         "max_symlink_hops": {
           "type": "integer",
           "minimum": 1,
@@ -558,7 +771,15 @@
           "if": {
             "properties": {
               "operation": {
-                "enum": ["open_read", "create_exclusive", "write_atomic_exclusive", "read_dir", "walk"]
+                "enum": [
+                  "open_read",
+                  "open_regular",
+                  "lookup",
+                  "create_exclusive",
+                  "write_atomic_exclusive",
+                  "read_dir",
+                  "walk"
+                ]
               }
             }
           },
@@ -584,7 +805,64 @@
                   "required": ["max_depth"]
                 },
                 {
+                  "required": ["metadata"]
+                },
+                {
+                  "required": ["expected_directory_identity"]
+                },
+                {
+                  "required": ["include_identity"]
+                },
+                {
+                  "required": ["content_length"]
+                },
+                {
+                  "required": ["content_digest"]
+                },
+                {
+                  "required": ["durability"]
+                },
+                {
                   "required": ["max_symlink_hops"]
+                },
+                {
+                  "required": ["runtime"],
+                  "properties": {
+                    "runtime": {
+                      "anyOf": [
+                        {
+                          "required": ["pre_open"]
+                        },
+                        {
+                          "required": ["mutations"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "enum": ["open_regular", "lookup", "create_exclusive"]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["max_bytes"]
+                },
+                {
+                  "required": ["max_entries"]
+                },
+                {
+                  "required": ["max_depth"]
                 }
               ]
             }
@@ -601,8 +879,128 @@
           "then": {
             "properties": {
               "max_entries": {
-                "maximum": 65536
+                "maximum": 131072
+              },
+              "expected": {
+                "properties": {
+                  "entries": {
+                    "items": {
+                      "required": ["name", "kind"]
+                    }
+                  }
+                }
               }
+            },
+            "not": {
+              "required": ["max_bytes"]
+            },
+            "allOf": [
+              {
+                "if": {
+                  "required": ["metadata"],
+                  "properties": {
+                    "metadata": {
+                      "const": true
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "expected": {
+                      "properties": {
+                        "entries": {
+                          "items": {
+                            "required": ["identity", "mtime"]
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "expected": {
+                      "properties": {
+                        "entries": {
+                          "items": {
+                            "not": {
+                              "anyOf": [
+                                {
+                                  "required": ["identity"]
+                                },
+                                {
+                                  "required": ["mtime"]
+                                },
+                                {
+                                  "required": ["byte_length"]
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "expected": {
+                      "properties": {
+                        "outcome": {
+                          "const": "accepted"
+                        }
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "if": {
+                    "anyOf": [
+                      {
+                        "required": ["metadata"],
+                        "properties": {
+                          "metadata": {
+                            "const": true
+                          }
+                        }
+                      },
+                      {
+                        "required": ["expected_directory_identity"]
+                      }
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "expected": {
+                        "required": ["directory_identity"]
+                      }
+                    }
+                  },
+                  "else": {
+                    "properties": {
+                      "expected": {
+                        "not": {
+                          "required": ["directory_identity"]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["metadata"]
+                },
+                {
+                  "required": ["expected_directory_identity"]
+                }
+              ]
             }
           }
         },
@@ -619,6 +1017,15 @@
             "properties": {
               "max_entries": {
                 "maximum": 131072
+              },
+              "expected": {
+                "properties": {
+                  "entries": {
+                    "items": {
+                      "required": ["observed_path", "kind", "depth", "descent"]
+                    }
+                  }
+                }
               }
             },
             "not": {
@@ -784,48 +1191,6 @@
           "if": {
             "properties": {
               "operation": {
-                "const": "write_atomic_exclusive"
-              }
-            }
-          },
-          "then": {
-            "required": ["max_bytes", "content_length"],
-            "properties": {
-              "max_bytes": {
-                "maximum": 67108864
-              }
-            },
-            "not": {
-              "anyOf": [
-                {
-                  "required": ["max_entries"]
-                },
-                {
-                  "required": ["max_depth"]
-                }
-              ]
-            }
-          },
-          "else": {
-            "not": {
-              "anyOf": [
-                {
-                  "required": ["content_length"]
-                },
-                {
-                  "required": ["content_digest"]
-                },
-                {
-                  "required": ["durability"]
-                }
-              ]
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "operation": {
                 "const": "open_root"
               }
             }
@@ -835,6 +1200,47 @@
             "properties": {
               "runtime": {
                 "required": ["root_bindings"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "expected": {
+                "anyOf": [
+                  {
+                    "required": ["matches_pre_open_identity"]
+                  },
+                  {
+                    "required": ["matches_pre_open_parent_identity"]
+                  }
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": ["runtime"],
+            "properties": {
+              "runtime": {
+                "required": ["pre_open"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["runtime"],
+            "properties": {
+              "runtime": {
+                "required": ["mutations"]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "runtime": {
+                "required": ["pre_open"]
               }
             }
           }

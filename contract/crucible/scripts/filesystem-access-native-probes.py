@@ -279,6 +279,121 @@ def run_native_probes() -> int:
         )
         probes += 1
 
+        # Stepwise parent-swap-via-hardlink probe: hold an open regular-file fd
+        # alongside its open-time parent identity, rename the parent directory,
+        # recreate the original directory name, hard-link the same regular file
+        # into the new directory, and confirm a handle-relative no-follow leaf
+        # observation sees the same leaf (st_dev, st_ino) under a different
+        # parent directory (st_dev, st_ino).
+        swap_dir = root / "swap-d"
+        swap_dir.mkdir()
+        swap_leaf = swap_dir / "leaf"
+        swap_leaf.write_bytes(b"swap\n")
+        dir_flags = os.O_RDONLY | _required_flags(_DIRECTORY_FLAG_NAMES)
+        leaf_flags = os.O_RDONLY | _required_flags(_LEAF_FLAG_NAMES)
+        root_fd = os.open(root, dir_flags)
+        try:
+            open_parent_fd = os.open("swap-d", dir_flags, dir_fd=root_fd)
+            try:
+                open_parent_st = os.fstat(open_parent_fd)
+                held_leaf_fd = os.open("leaf", leaf_flags, dir_fd=open_parent_fd)
+            finally:
+                os.close(open_parent_fd)
+            try:
+                held_leaf_st = os.fstat(held_leaf_fd)
+                if not stat.S_ISREG(held_leaf_st.st_mode):
+                    raise ProbeFailure("swap probe leaf was not a regular file")
+                os.rename("swap-d", "swap-old", src_dir_fd=root_fd, dst_dir_fd=root_fd)
+                os.mkdir("swap-d", dir_fd=root_fd)
+                os.link(
+                    "swap-old/leaf",
+                    "swap-d/leaf",
+                    src_dir_fd=root_fd,
+                    dst_dir_fd=root_fd,
+                    follow_symlinks=False,
+                )
+                lookup_parent_fd = os.open("swap-d", dir_flags, dir_fd=root_fd)
+                try:
+                    lookup_parent_st = os.fstat(lookup_parent_fd)
+                    lookup_leaf_st = os.stat(
+                        "leaf", dir_fd=lookup_parent_fd, follow_symlinks=False
+                    )
+                finally:
+                    os.close(lookup_parent_fd)
+                held_id = (held_leaf_st.st_dev, held_leaf_st.st_ino)
+                lookup_id = (lookup_leaf_st.st_dev, lookup_leaf_st.st_ino)
+                open_parent_id = (open_parent_st.st_dev, open_parent_st.st_ino)
+                lookup_parent_id = (lookup_parent_st.st_dev, lookup_parent_st.st_ino)
+                if held_id != lookup_id:
+                    raise ProbeFailure(
+                        f"hardlinked leaf identity differed: {held_id!r} vs {lookup_id!r}"
+                    )
+                if open_parent_id == lookup_parent_id:
+                    raise ProbeFailure(
+                        f"swapped parent directory shared identity: {open_parent_id!r}"
+                    )
+            finally:
+                os.close(held_leaf_fd)
+        finally:
+            os.close(root_fd)
+        probes += 1
+
+        # Stepwise parent-rename probe: hold an open regular-file fd alongside
+        # its open-time parent identity, rename the parent directory to a new
+        # in-root name, verify lookup of the old name fails with ENOENT, and
+        # confirm lookup of the new name reports the same leaf and parent
+        # (st_dev, st_ino) pairs.
+        ren_dir = root / "ren-a"
+        ren_dir.mkdir()
+        ren_leaf = ren_dir / "leaf"
+        ren_leaf.write_bytes(b"ren\n")
+        root_fd = os.open(root, dir_flags)
+        try:
+            open_parent_fd = os.open("ren-a", dir_flags, dir_fd=root_fd)
+            try:
+                open_parent_st = os.fstat(open_parent_fd)
+                held_leaf_fd = os.open("leaf", leaf_flags, dir_fd=open_parent_fd)
+            finally:
+                os.close(open_parent_fd)
+            try:
+                held_leaf_st = os.fstat(held_leaf_fd)
+                os.rename("ren-a", "ren-z", src_dir_fd=root_fd, dst_dir_fd=root_fd)
+                try:
+                    stale_fd = os.open("ren-a", dir_flags, dir_fd=root_fd)
+                except OSError as error:
+                    if error.errno != errno.ENOENT:
+                        raise ProbeFailure(
+                            f"renamed parent old-name lookup returned unexpected errno={error.errno}"
+                        ) from error
+                else:
+                    os.close(stale_fd)
+                    raise ProbeFailure(
+                        "renamed parent old-name lookup unexpectedly opened"
+                    )
+                moved_parent_fd = os.open("ren-z", dir_flags, dir_fd=root_fd)
+                try:
+                    moved_parent_st = os.fstat(moved_parent_fd)
+                    moved_leaf_st = os.stat(
+                        "leaf", dir_fd=moved_parent_fd, follow_symlinks=False
+                    )
+                finally:
+                    os.close(moved_parent_fd)
+                if (held_leaf_st.st_dev, held_leaf_st.st_ino) != (
+                    moved_leaf_st.st_dev,
+                    moved_leaf_st.st_ino,
+                ):
+                    raise ProbeFailure("renamed parent changed leaf identity")
+                if (open_parent_st.st_dev, open_parent_st.st_ino) != (
+                    moved_parent_st.st_dev,
+                    moved_parent_st.st_ino,
+                ):
+                    raise ProbeFailure("renamed parent changed directory identity")
+            finally:
+                os.close(held_leaf_fd)
+        finally:
+            os.close(root_fd)
+        probes += 1
+
     print(
         f"OK: {probes} native Unix availability probes passed on "
         f"{platform.system()} {platform.release()}"

@@ -136,6 +136,13 @@ impl FsType {
         self.fuse
     }
 
+    /// Test seam: a type named `name` that allows every guarantee, or every
+    /// guarantee but identity (as overlayfs does).
+    #[cfg(all(test, unix))]
+    pub(crate) fn for_test(name: &str, identity: bool) -> Self {
+        Self::new(name, if identity { ALL } else { NO_IDENTITY })
+    }
+
     /// A failed type or locality query: refused, named `unknown`.
     pub(crate) fn unknown() -> Self {
         Self::new("unknown", NONE)

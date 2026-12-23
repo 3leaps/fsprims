@@ -14,9 +14,9 @@ use std::sync::{Mutex, OnceLock};
 
 use fsprims_root::{
     admitted_components, same_object_with, validate_observed_entry_name, AdversaryLevel,
-    CreateOptions, Error, ErrorKind, HeldFile, ObjectId, Profile, ReadDirOptions, ReadOptions,
-    RequestCapabilities, Root, RootOptions, Walk, WalkOptions, DEFAULT_MAX_SYMLINK_HOPS,
-    MAX_READ_BYTES, MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
+    CreateOptions, Error, ErrorKind, HeldFile, Mtime, ObjectId, Profile, ReadDirOptions,
+    ReadOptions, RequestCapabilities, Root, RootOptions, Stat, Walk, WalkOptions,
+    DEFAULT_MAX_SYMLINK_HOPS, MAX_READ_BYTES, MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
 };
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
@@ -368,14 +368,57 @@ pub struct ReadDirOutcome {
     pub error: Option<NativeError>,
 }
 
+/// Native last-modification time (`F6`): whole seconds since the Unix epoch
+/// as a decimal string (negative before it), and nanoseconds past them.
+#[napi(object)]
+pub struct NativeMtime {
+    pub seconds: String,
+    pub nanoseconds: u32,
+}
+
+impl NativeMtime {
+    fn from_core(m: Mtime) -> Self {
+        Self {
+            seconds: m.seconds.to_string(),
+            nanoseconds: m.nanoseconds,
+        }
+    }
+}
+
 /// Outcome of `stat_root_native` and `stat_file_native`.
 #[napi(object)]
 pub struct StatOutcome {
     pub ok: bool,
     pub kind: Option<String>,
     pub identity: Option<NativeObjectId>,
+    /// Size in bytes, for and only for a regular file.
     pub size: Option<f64>,
+    pub mtime: Option<NativeMtime>,
     pub error: Option<NativeError>,
+}
+
+impl StatOutcome {
+    fn accepted(st: &Stat) -> Self {
+        Self {
+            ok: true,
+            kind: Some(st.kind.id().to_owned()),
+            identity: Some(NativeObjectId::from_core(&st.identity)),
+            size: st.byte_length.map(|n| n as f64),
+            mtime: Some(NativeMtime::from_core(st.mtime)),
+            error: None,
+        }
+    }
+
+    fn refused(error: NativeError) -> Self {
+        Self {
+            ok: false,
+            kind: None,
+            identity: None,
+            size: None,
+            mtime: None,
+            error: Some(error),
+        }
+    }
 }
 
 /// Outcome of `same_object_native`.
@@ -545,41 +588,15 @@ pub fn stat_root_native(
 ) -> StatOutcome {
     let table = root_table().lock().unwrap();
     let Some(root) = table.get(&handle_id) else {
-        return StatOutcome {
-            ok: false,
-            kind: None,
-            identity: None,
-            size: None,
-            error: Some(NativeError::io("stale or closed root handle")),
-        };
+        return StatOutcome::refused(NativeError::io("stale or closed root handle"));
     };
     let capabilities = match parse_capabilities(caps) {
         Ok(c) => c,
-        Err(e) => {
-            return StatOutcome {
-                ok: false,
-                kind: None,
-                identity: None,
-                size: None,
-                error: Some(e),
-            }
-        }
+        Err(e) => return StatOutcome::refused(e),
     };
     match root.stat_with(generation_from_js(generation), capabilities) {
-        Ok(st) => StatOutcome {
-            ok: true,
-            kind: Some(st.kind.id().to_owned()),
-            identity: Some(NativeObjectId::from_core(&st.identity)),
-            size: st.byte_length.map(|n| n as f64),
-            error: None,
-        },
-        Err(err) => StatOutcome {
-            ok: false,
-            kind: None,
-            identity: None,
-            size: None,
-            error: Some(NativeError::from_core(&err)),
-        },
+        Ok(st) => StatOutcome::accepted(&st),
+        Err(err) => StatOutcome::refused(NativeError::from_core(&err)),
     }
 }
 
@@ -902,6 +919,7 @@ pub fn read_dir_native(
                 max_entries,
                 max_symlink_hops,
                 capabilities,
+                ..ReadDirOptions::new(max_entries)
             },
         )
     };
@@ -1007,41 +1025,15 @@ pub fn stat_file_native(
 ) -> StatOutcome {
     let table = file_table().lock().unwrap();
     let Some(held) = table.get(&file_id) else {
-        return StatOutcome {
-            ok: false,
-            kind: None,
-            identity: None,
-            size: None,
-            error: Some(NativeError::io("stale or closed file handle")),
-        };
+        return StatOutcome::refused(NativeError::io("stale or closed file handle"));
     };
     let capabilities = match parse_capabilities(caps) {
         Ok(c) => c,
-        Err(e) => {
-            return StatOutcome {
-                ok: false,
-                kind: None,
-                identity: None,
-                size: None,
-                error: Some(e),
-            }
-        }
+        Err(e) => return StatOutcome::refused(e),
     };
     match held.stat_with(generation_from_js(generation), capabilities) {
-        Ok(st) => StatOutcome {
-            ok: true,
-            kind: Some(st.kind.id().to_owned()),
-            identity: Some(NativeObjectId::from_core(&st.identity)),
-            size: st.byte_length.map(|n| n as f64),
-            error: None,
-        },
-        Err(err) => StatOutcome {
-            ok: false,
-            kind: None,
-            identity: None,
-            size: None,
-            error: Some(NativeError::from_core(&err)),
-        },
+        Ok(st) => StatOutcome::accepted(&st),
+        Err(err) => StatOutcome::refused(NativeError::from_core(&err)),
     }
 }
 

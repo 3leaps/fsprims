@@ -36,7 +36,14 @@ mutation, under either profile.
 - `create_exclusive`: create a regular file exclusively inside an admitted parent without following or mutating an existing leaf;
 - `read_dir`: list immediate entries of a resolved directory without following entry links, with an entry bound (`max_entries`);
 - `walk`: enumerate the tree below a resolved directory, with an entry bound (`max_entries`, counting every entry) and a depth bound (`max_depth`). Each directory is opened from its parent's held handle without following links; links and reparse points are reported, never descended. Directories at `max_depth` are reported without descent. A failure anywhere refuses the whole walk, and the error carries the observed path where the contract allows one. A start whose stored spelling cannot be verified with the caller's permissions is refused with `unsupported_capability`: on Linux and other non-macOS Unix systems, below a directory that can be searched but not listed, only ASCII names in a case-exact directory resolve;
-- `stat` and `same_object`: inspect metadata and compare raw platform object identities on held handles.
+- `stat` and `same_object`: inspect metadata and compare raw platform object identities on held handles. `stat` reports the kind, the native modification time (`seconds`, `nanoseconds`) and, for a regular file, the byte length;
+- `open_regular` (Rust and Go): open a regular file relative to the held root and return the held handle before any byte is read, with its `stat` and the identity of the directory it was opened from. The caller owns the byte bound; a bounded reader over the handle refuses on overflow rather than truncating;
+- `lookup` (Rust and Go): observe a file or directory relative to the held root without following its final component, and report its kind, identity, modification time, byte length (regular files) and the identity of the parent directory actually used. It is an observation: an equal identity between two observations is `stable_tree` evidence only;
+- `read_dir` metadata mode (Rust and Go): with `metadata`, each entry adds its no-follow identity, modification time and byte length, and the result adds the identity of the directory enumerated. An `expected_directory_identity` is checked against the held directory before enumeration.
+
+An expected identity that does not match (`open_root`, `read_dir`) is refused
+with `policy_denied` / `identity_mismatch`. TypeScript does not offer
+`open_regular`, `lookup` or `read_dir` metadata mode in this release.
 
 The names `atomic`, `lock` and `trust` are reserved for later
 operation families and are not built.
@@ -99,6 +106,10 @@ detected type. A root on such a type still opens; its capability report lists
 no cell for an operation the type refuses. The Go tree applies this policy
 too; a Go refusal names the type in its error text and in `Error.Filesystem()`.
 
+`open_regular`, `lookup` and `read_dir` metadata mode report identities, so
+they follow the identity column below: a type that refuses identity refuses
+them whole with `unsupported_capability`.
+
 | Filesystem type | `open_read`, `read_dir` | `walk` | `create_exclusive` | `stat`, `same_object`, expected-identity `open_root` |
 | --------------- | ----------------------- | ------ | ------------------ | ---------------------------------------------------- |
 | APFS, ext4, NTFS | allowed | allowed | allowed | allowed |
@@ -137,7 +148,8 @@ ext2 and ext3 report the same type as ext4 and are treated alike.
 ### Contract
 
 fsprims implements `filesystem-access/v0`, pinned to `3leaps/crucible`
-`v0.2.23` (schema tree `1ec0d9ab1a6da4f3b893a41a29f92b9d014f598e`; see
+`v0.2.24` (commit `b9e5e69adae62fe0bf7b53d750145fc2743a44aa`, family tree
+`ea47d6f20f4dbb078c68ca367bc5e371a2eded45`; see
 [contract/PIN.md](contract/PIN.md)). The contract is experimental upstream,
 and fsprims 0.x may change with it. The contract's `write_atomic_exclusive`
 operation and opt-in walk entry identity (`walk_entry_identity`) are not
@@ -155,7 +167,7 @@ fsprims is a leaf: it depends on no other prim (`scripts/deps-check.sh`).
 | `root/` | Pure-Go twin (`github.com/3leaps/fsprims/root`, `CGO_ENABLED=0`) |
 | `bindings/typescript/fsprims` | `@3leaps/fsprims` Node-API binding |
 | `conformance/` | The conformance claim (`claims.json`), fsprims-authored vectors (`vectors.json`), and runner documentation |
-| `contract/` | Pinned `crucible v0.2.23` `filesystem-access/v0` contract, schemas, and oracle |
+| `contract/` | Pinned `crucible` `filesystem-access/v0` contract, schemas, and oracle (`v0.2.24`) |
 | `docs/decisions/` | Design decision records (`DDR-0001`) |
 
 ## Development

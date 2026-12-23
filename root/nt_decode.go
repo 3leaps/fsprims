@@ -486,6 +486,15 @@ func remoteFromDeviceInfo(deviceType, characteristics uint32) bool {
 	return false
 }
 
+// enumeratedIDConsistent reports whether the 64-bit file id a directory
+// listing reported for an entry agrees with the 128-bit id read from a
+// handle opened on that entry. It is a consistency check only: a listing id
+// of zero, or a 128-bit id with no 64-bit form, is not compared.
+func enumeratedIDConsistent(listed uint64, id [16]byte) bool {
+	short, ok := shortFileID(id)
+	return !ok || listed == 0 || listed == short
+}
+
 // shortFileID is the 64-bit file id a directory listing reports for the
 // 128-bit file id id: its low eight bytes, when the upper eight are zero and
 // the id is not zero.

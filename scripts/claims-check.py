@@ -22,14 +22,17 @@ fsprims implementation:
   mutation, and every vector meets its own expectation. The reference model
   never offers walk entry identity, whatever a case's runtime says;
 - per tree: `trees` lists the profiles a tree enforces when it differs from
-  `profiles`, and the operations it does not offer yet; an entry's per-tree
-  grade (keyed by the tree name) replaces `grade` for that tree. Under that
-  tree's reference model every case meets its per-tree grade, a per-tree
-  `refused` is used only where that tree refuses the request, a per-tree
-  `not_claimed` is the grade for, and only for, a case of an operation that
-  tree does not offer, and every vector meets its expectation unchanged.
-  Every tree (Rust, TypeScript and Go) currently enforces the claim itself,
-  so `trees` is empty and no entry carries a per-tree grade.
+  `profiles`, the operations it does not offer yet, and the request features
+  it does not offer yet (`read_dir_entry_metadata`: a `read_dir` with
+  `metadata`; `read_dir_expected_directory_identity`: a `read_dir` with
+  `expected_directory_identity`); an entry's per-tree grade (keyed by the
+  tree name) replaces `grade` for that tree. Under that tree's reference
+  model every case meets its per-tree grade, a per-tree `refused` is used
+  only where that tree refuses the request, a per-tree `not_claimed` is the
+  grade for, and only for, a case of an operation or feature that tree does
+  not offer, and every vector meets its expectation unchanged. Rust and Go
+  enforce the whole claim; TypeScript does not offer `open_regular`,
+  `lookup`, or the two `read_dir` features yet.
 
 Standard library only. The vendored interpreter is loaded without running its
 own controls (`make contract-oracle` runs those).
@@ -53,7 +56,7 @@ PIN = ROOT / "contract" / "PIN.md"
 CLAIMS = ROOT / "conformance" / "claims.json"
 VECTORS = ROOT / "conformance" / "vectors.json"
 
-PATH_OPS = {"open_read", "create_exclusive", "read_dir", "walk"}
+PATH_OPS = {"open_read", "open_regular", "lookup", "create_exclusive", "read_dir", "walk"}
 # Operations this release does not offer; their cases are graded not_claimed.
 UNCLAIMED_OPS = {"write_atomic_exclusive"}
 HELD_OR_ROOT_OPS = {"open_root", "stat", "same_object"}
@@ -63,9 +66,24 @@ CLAIMED_CAPABILITIES = {
     "no_xdev": "unsupported_capability",
     "walk_entry_identity": "unsupported_capability",
 }
-# Trees whose enforced profiles or offered operations differ from the claim,
-# with the claim they make. Every tree enforces both profiles and offers walk.
-TREES: dict[str, dict] = {}
+# Trees whose enforced profiles, offered operations or offered request
+# features differ from the claim, with the claim they make. Every tree
+# enforces both profiles and offers walk.
+TREES: dict[str, dict] = {
+    "typescript": {
+        "operations": {"lookup": "not_claimed", "open_regular": "not_claimed"},
+        "features": {
+            "read_dir_entry_metadata": "not_claimed",
+            "read_dir_expected_directory_identity": "not_claimed",
+        },
+    },
+}
+# Request features a tree can decline, and the cases that use them.
+FEATURES = {
+    "read_dir_entry_metadata": lambda case: case["operation"] == "read_dir" and case.get("metadata") is True,
+    "read_dir_expected_directory_identity": lambda case: case["operation"] == "read_dir"
+    and "expected_directory_identity" in case,
+}
 VECTOR_ID = re.compile(r"^fsprims-[a-z0-9-]{1,88}$")
 
 
@@ -196,13 +214,21 @@ def main() -> int:
         return reference
 
     reference = make_reference(supported)
-    tree_refs = {
-        name: (
-            {p for p, status in spec["profiles"].items() if status == "supported"},
-            make_reference({p for p, status in spec["profiles"].items() if status == "supported"}),
-        )
+    for name, spec in TREES.items():
+        if set(spec) - {"profiles", "operations", "features"} or set(spec.get("features", {})) - set(FEATURES):
+            fail(f"trees.{name} has unknown fields or features")
+    tree_profiles = {
+        name: {p for p, status in spec.get("profiles", profiles).items() if status == "supported"}
         for name, spec in TREES.items()
     }
+    tree_refs = {name: (enforced, make_reference(enforced)) for name, enforced in tree_profiles.items()}
+
+    def tree_declines(name: str, case: dict) -> bool:
+        """Whether tree `name` does not offer the case's operation or a feature it uses."""
+        spec = TREES[name]
+        return case["operation"] in spec.get("operations", {}) or any(
+            FEATURES[f](case) for f in spec.get("features", {})
+        )
 
     by_id = {c["id"]: c for c in corpus}
     if len(by_id) != len(corpus):
@@ -246,9 +272,8 @@ def main() -> int:
         counts[grade] += 1
         for name, (enforced, tree_ref) in tree_refs.items():
             tree_grade = entry.get(name)
-            tree_unclaimed = set(TREES[name].get("operations", {}))
-            if (tree_grade == "not_claimed") != (op in tree_unclaimed):
-                fail(f"{cid}: a {name} not_claimed grade is for, and only for, an operation {name} does not offer")
+            if (tree_grade == "not_claimed") != tree_declines(name, case):
+                fail(f"{cid}: a {name} not_claimed grade is for, and only for, an operation or feature {name} does not offer")
             if tree_grade == "not_claimed":
                 if grade == "not_claimed":
                     fail(f"{cid}: a {name} not_claimed grade only overrides a claimed grade")
@@ -286,10 +311,8 @@ def main() -> int:
         seen.add(vid)
         if case.get("profile") not in supported:
             fail(f"{vid}: unknown profile")
-        if case.get("operation") in UNCLAIMED_OPS or any(
-            case.get("operation") in spec.get("operations", {}) for spec in TREES.values()
-        ):
-            fail(f"{vid}: a vector cannot exercise an operation a tree does not claim")
+        if case.get("operation") in UNCLAIMED_OPS or any(tree_declines(name, case) for name in TREES):
+            fail(f"{vid}: a vector cannot exercise an operation or feature a tree does not claim")
         check_expectation_complete(case)
         check_case(copy.deepcopy(case), reference)
         for _, tree_ref in tree_refs.values():

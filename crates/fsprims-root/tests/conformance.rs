@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -13,8 +13,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fsprims_root::{
     admitted_components, same_object_with, validate_observed_entry_name, AdversaryLevel,
-    CapabilityCell, CreateOptions, Error, ErrorKind, HeldFile, ObjectId, PolicyReason, Profile,
-    ReadDirOptions, ReadOptions, RequestCapabilities, Root, RootOptions, Walk, WalkEntry,
+    CapabilityCell, CreateOptions, DirListing, Error, ErrorKind, HeldFile, Lookup, LookupOptions,
+    Mtime, ObjectId, OpenRegularOptions, OpenedRegular, Operation, PolicyReason, Profile,
+    ReadDirOptions, ReadOptions, RequestCapabilities, Root, RootOptions, Stat, Walk, WalkEntry,
     WalkOptions, DEFAULT_MAX_SYMLINK_HOPS, MAX_READ_DIR_ENTRIES, SUPPORTED_PROFILES,
 };
 
@@ -262,6 +263,8 @@ struct RecipeNode {
     byte_length: Option<u64>,
     /// The recipe's symbolic stat identity, reported by an `include_identity` walk.
     identity: Option<JsonVal>,
+    /// The recipe's native `mtime` (`{seconds, nanoseconds}`).
+    mtime: Option<JsonVal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -286,6 +289,54 @@ struct EvalOutcome {
     /// Symbolic identities an `include_identity` walk reported, by
     /// observed path (the logical model only; fsprims offers none).
     walk_identities: Option<Vec<(Vec<String>, JsonVal)>>,
+    /// `lookup` / `stat` kind.
+    kind: Option<String>,
+    /// `mtime` as its wire object.
+    mtime: Option<JsonVal>,
+    /// Symbolic `parent_identity` (the logical model).
+    parent_identity: Option<JsonVal>,
+    /// Symbolic `directory_identity` (the logical model).
+    directory_identity: Option<JsonVal>,
+    /// Metadata-listing fields per entry name: `mtime`, `byte_length`, and
+    /// (the logical model) `identity`.
+    entry_meta: Option<BTreeMap<String, BTreeMap<String, JsonVal>>>,
+    matches_pre_open_identity: Option<bool>,
+    matches_pre_open_parent_identity: Option<bool>,
+}
+
+/// The default `mtime` of a recipe node that states none.
+fn default_mtime() -> JsonVal {
+    mtime_json(0, 0)
+}
+
+fn mtime_json(seconds: i64, nanoseconds: u32) -> JsonVal {
+    JsonVal::Obj(BTreeMap::from([
+        ("seconds".to_owned(), JsonVal::Str(seconds.to_string())),
+        (
+            "nanoseconds".to_owned(),
+            JsonVal::Int(u64::from(nanoseconds)),
+        ),
+    ]))
+}
+
+/// `(seconds, nanoseconds)` of a wire `mtime`.
+fn mtime_parts(v: &JsonVal) -> (i64, u32) {
+    let seconds = str_field(v, "seconds")
+        .parse::<i64>()
+        .expect("mtime seconds is a decimal int64");
+    let nanos = v
+        .get("nanoseconds")
+        .and_then(JsonVal::as_u64)
+        .expect("mtime nanoseconds");
+    (seconds, u32::try_from(nanos).expect("nanoseconds < 10^9"))
+}
+
+fn obs_kind(raw: &str) -> &str {
+    match raw {
+        "mount_boundary" => "directory",
+        "fifo" => "other",
+        other => other,
+    }
 }
 
 type WalkRow = (Vec<String>, String, u32, String);
@@ -345,6 +396,7 @@ fn build_recipe_tree(case: &JsonVal) -> BTreeMap<String, RecipeNode> {
             outside_root: false,
             byte_length: None,
             identity: None,
+            mtime: None,
         },
     );
     for raw in case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]) {
@@ -373,6 +425,7 @@ fn build_recipe_tree(case: &JsonVal) -> BTreeMap<String, RecipeNode> {
                 outside_root,
                 byte_length,
                 identity: raw.get("identity").cloned(),
+                mtime: raw.get("mtime").cloned(),
             },
         );
     }
@@ -479,12 +532,12 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
                 let name = str_field(h, "handle").to_owned();
                 let gen = h.get("generation").and_then(JsonVal::as_u64).unwrap();
                 let obj = h.get("object").unwrap().clone();
-                table.insert(name, (gen, obj));
+                table.insert(name, (gen, obj, h.get("metadata").cloned()));
             }
         }
         let lookup = |r: &str, g: u64| -> std::result::Result<JsonVal, Error> {
             match table.get(r) {
-                Some((live_gen, obj)) if *live_gen == g => Ok(obj.clone()),
+                Some((live_gen, obj, _)) if *live_gen == g => Ok(obj.clone()),
                 _ => Err(Error::new(ErrorKind::Io, "stale handle")),
             }
         };
@@ -510,8 +563,29 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
             if fs_type.root.contains(op) {
                 return fs_type_refusal();
             }
+            // A handle that states no metadata is an empty regular file at
+            // the epoch, as in the vendored interpreter.
+            let meta = table[h].2.clone();
+            let kind = meta
+                .as_ref()
+                .map_or("regular_file", |m| str_field(m, "kind"))
+                .to_owned();
+            let byte_length = (kind == "regular_file").then(|| {
+                meta.as_ref()
+                    .and_then(|m| m.get("byte_length"))
+                    .and_then(JsonVal::as_u64)
+                    .unwrap_or(0)
+            });
             return EvalOutcome {
                 identity: Some(left),
+                mtime: Some(
+                    meta.as_ref()
+                        .and_then(|m| m.get("mtime"))
+                        .cloned()
+                        .unwrap_or_else(default_mtime),
+                ),
+                byte_length,
+                kind: Some(kind),
                 ..EvalOutcome::accepted()
             };
         }
@@ -590,8 +664,22 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
             return EvalOutcome::from_error(&Error::new(ErrorKind::WrongType, "not a directory"));
         }
         if let Some(exp_id) = req.get("expected_identity") {
-            if binding.get("identity") != Some(exp_id) {
-                return EvalOutcome::from_error(&Error::new(ErrorKind::Io, "identity mismatch"));
+            // The binding's identity is the only observation; without one the
+            // admission fails closed rather than reporting a mismatch.
+            match binding.get("identity") {
+                None => {
+                    return EvalOutcome::from_error(&Error::new(
+                        ErrorKind::UnsupportedCapability,
+                        "no observed root identity",
+                    ))
+                }
+                Some(id) if id != exp_id => {
+                    return EvalOutcome::from_error(&Error::policy_denied(
+                        PolicyReason::IdentityMismatch,
+                        "identity mismatch",
+                    ))
+                }
+                Some(_) => {}
             }
         }
         return EvalOutcome {
@@ -605,6 +693,9 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
         Ok(c) => c.into_iter().map(str::to_owned).collect(),
         Err(e) => return EvalOutcome::from_error(&e),
     };
+    if op == "lookup" && matches!(components.last().map(String::as_str), Some("." | "..")) {
+        return EvalOutcome::from_error(&Error::new(ErrorKind::InvalidName, "final dot"));
+    }
     let caps = parse_caps(case.get("request"));
     if caps.adversary == AdversaryLevel::ConcurrentRenameResistant {
         return EvalOutcome::from_error(&Error::new(
@@ -623,9 +714,39 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
             "no_xdev unavailable",
         ));
     }
-    if fs_type.root.contains(op) {
+    // open_regular and lookup are graded on the filesystems of the objects
+    // they reach, not on the root's.
+    if op != "open_regular" && op != "lookup" && fs_type.root.contains(op) {
         return fs_type_refusal();
     }
+    let runtime_flag = |key: &str| {
+        case.get("runtime")
+            .and_then(|r| r.get(key))
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(false)
+    };
+    // Capability selection precedes resolution.
+    let metadata = case.get("metadata").and_then(JsonVal::as_bool) == Some(true);
+    if op == "read_dir" && metadata && !runtime_flag("read_dir_entry_metadata_supported") {
+        return fs_type_refusal();
+    }
+    if op == "walk"
+        && case.get("include_identity").and_then(JsonVal::as_bool) == Some(true)
+        && !runtime_flag("walk_entry_identity_supported")
+    {
+        return fs_type_refusal();
+    }
+    let root_identity = case
+        .get("runtime")
+        .and_then(|r| r.get("root_identity"))
+        .cloned();
+    let dir_identity = |tree: &BTreeMap<String, RecipeNode>, path: &str| -> Option<JsonVal> {
+        if path.is_empty() {
+            root_identity.clone()
+        } else {
+            tree[path].identity.clone()
+        }
+    };
     let max_hops = case
         .get("max_symlink_hops")
         .and_then(JsonVal::as_u64)
@@ -698,6 +819,199 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
         Ok(current)
     };
 
+    if op == "lookup" {
+        let (leaf, parent_parts) = components.split_last().unwrap();
+        let parent = match walk(parent_parts, tree) {
+            Ok(p) => p,
+            Err(e) => return EvalOutcome::from_error(&e),
+        };
+        if !is_dir_kind(&tree[&parent].kind) {
+            return EvalOutcome::from_error(&Error::new(ErrorKind::WrongType, "not a directory"));
+        }
+        if fs_type.effective(&parent).contains("stat") {
+            return fs_type_refusal();
+        }
+        let Some(parent_id) = dir_identity(tree, &parent) else {
+            return fs_type_refusal();
+        };
+        let target = join_path(&parent, leaf);
+        if !fs_type.mounts.contains_key(&target) && fs_type.effective(&parent).contains("lookup") {
+            return fs_type_refusal();
+        }
+        let Some(node) = tree.get(&target) else {
+            return EvalOutcome::from_error(&Error::new(ErrorKind::NotFound, "not found"));
+        };
+        if node.outside_root {
+            return EvalOutcome::from_error(&Error::policy_denied(PolicyReason::Escape, "outside"));
+        }
+        if caps.no_xdev && node.kind == "mount_boundary" {
+            return EvalOutcome::from_error(&Error::policy_denied(
+                PolicyReason::CrossDevice,
+                "mount boundary",
+            ));
+        }
+        if prof == Profile::NoLinks && node.kind == "symlink" {
+            return EvalOutcome::from_error(&Error::policy_denied(
+                PolicyReason::LinkRefused,
+                "symlink refused",
+            ));
+        }
+        if prof == Profile::NoLinks && node.kind == "reparse_point" {
+            return EvalOutcome::from_error(&Error::policy_denied(
+                PolicyReason::ReparseRefused,
+                "reparse refused",
+            ));
+        }
+        let leaf_refused = fs_type.effective(&target);
+        if leaf_refused.contains("lookup") || leaf_refused.contains("stat") {
+            return fs_type_refusal();
+        }
+        let Some(id) = node.identity.clone() else {
+            return fs_type_refusal();
+        };
+        let kind = obs_kind(&node.kind).to_owned();
+        return EvalOutcome {
+            resolved_path: Some(target.clone()),
+            byte_length: (kind == "regular_file").then(|| node.byte_length.unwrap_or(0)),
+            kind: Some(kind),
+            identity: Some(id),
+            mtime: Some(node.mtime.clone().unwrap_or_else(default_mtime)),
+            parent_identity: Some(parent_id),
+            ..EvalOutcome::accepted()
+        };
+    }
+
+    if op == "open_regular" {
+        let refuse = |e: Error| EvalOutcome::from_error(&e);
+        let mut pending: Vec<String> = components.clone();
+        let mut current = String::new();
+        let mut hops = 0u8;
+        loop {
+            let cur = &tree[&current];
+            if !is_dir_kind(&cur.kind) {
+                return refuse(Error::new(ErrorKind::WrongType, "not a directory"));
+            }
+            if cur.outside_root {
+                return refuse(Error::policy_denied(PolicyReason::Escape, "escaped"));
+            }
+            if pending.is_empty() {
+                return refuse(Error::new(ErrorKind::WrongType, "final dot is a directory"));
+            }
+            if pending.len() > 1 || pending[0] == "." || pending[0] == ".." {
+                let comp = pending.remove(0);
+                if comp == "." {
+                    continue;
+                }
+                if comp == ".." {
+                    if current.is_empty() {
+                        return refuse(Error::policy_denied(PolicyReason::Escape, "escaped root"));
+                    }
+                    current = parent_path(&current).to_owned();
+                    continue;
+                }
+                let next = join_path(&current, &comp);
+                let Some(node) = tree.get(&next) else {
+                    return refuse(Error::new(ErrorKind::NotFound, "not found"));
+                };
+                if node.outside_root {
+                    return refuse(Error::policy_denied(PolicyReason::Escape, "outside root"));
+                }
+                if caps.no_xdev && node.kind == "mount_boundary" {
+                    return refuse(Error::policy_denied(PolicyReason::CrossDevice, "mount"));
+                }
+                if node.kind == "symlink" {
+                    if prof == Profile::NoLinks {
+                        return refuse(Error::policy_denied(PolicyReason::LinkRefused, "link"));
+                    }
+                    if hops >= max_hops {
+                        return refuse(Error::policy_denied(PolicyReason::HopLimit, "hops"));
+                    }
+                    hops += 1;
+                    let mut target_parts: Vec<String> =
+                        match admitted_components(node.target.as_deref().unwrap_or(""), prof, true)
+                        {
+                            Ok(p) => p.into_iter().map(str::to_owned).collect(),
+                            Err(e) => return refuse(e),
+                        };
+                    target_parts.extend(pending);
+                    pending = target_parts;
+                    continue;
+                }
+                if node.kind == "fifo" {
+                    return refuse(Error::policy_denied(PolicyReason::SpecialFile, "fifo"));
+                }
+                current = next;
+                continue;
+            }
+            let leaf = pending[0].clone();
+            let target = join_path(&current, &leaf);
+            let candidate = tree.get(&target);
+            if let Some(link) = candidate
+                .filter(|c| prof == Profile::Containment && !c.outside_root && c.kind == "symlink")
+            {
+                if hops >= max_hops {
+                    return refuse(Error::policy_denied(PolicyReason::HopLimit, "hops"));
+                }
+                hops += 1;
+                pending =
+                    match admitted_components(link.target.as_deref().unwrap_or(""), prof, true) {
+                        Ok(p) => p.into_iter().map(str::to_owned).collect(),
+                        Err(e) => return refuse(e),
+                    };
+                continue;
+            }
+            let parent_refused = fs_type.effective(&current);
+            if parent_refused.contains("stat") {
+                return fs_type_refusal();
+            }
+            let Some(parent_id) = dir_identity(tree, &current) else {
+                return fs_type_refusal();
+            };
+            if !fs_type.mounts.contains_key(&target) && parent_refused.contains("open_regular") {
+                return fs_type_refusal();
+            }
+            let Some(node) = candidate else {
+                return refuse(Error::new(ErrorKind::NotFound, "not found"));
+            };
+            if node.outside_root {
+                return refuse(Error::policy_denied(PolicyReason::Escape, "outside root"));
+            }
+            if caps.no_xdev && node.kind == "mount_boundary" {
+                return refuse(Error::policy_denied(PolicyReason::CrossDevice, "mount"));
+            }
+            if node.kind == "symlink" {
+                return refuse(Error::policy_denied(PolicyReason::LinkRefused, "link"));
+            }
+            if node.kind == "reparse_point" {
+                return refuse(Error::policy_denied(
+                    PolicyReason::ReparseRefused,
+                    "reparse",
+                ));
+            }
+            let leaf_refused = fs_type.effective(&target);
+            if leaf_refused.contains("open_regular") || leaf_refused.contains("stat") {
+                return fs_type_refusal();
+            }
+            if node.kind == "fifo" {
+                return refuse(Error::policy_denied(PolicyReason::SpecialFile, "fifo"));
+            }
+            if node.kind != "regular_file" {
+                return refuse(Error::new(ErrorKind::WrongType, "not a regular file"));
+            }
+            let Some(id) = node.identity.clone() else {
+                return fs_type_refusal();
+            };
+            return EvalOutcome {
+                resolved_path: Some(target.clone()),
+                identity: Some(id),
+                byte_length: Some(node.byte_length.unwrap_or(0)),
+                mtime: Some(node.mtime.clone().unwrap_or_else(default_mtime)),
+                parent_identity: Some(parent_id),
+                ..EvalOutcome::accepted()
+            };
+        }
+    }
+
     if op == "create_exclusive" {
         let (leaf, parent_parts) = components.split_last().unwrap();
         let dir_path = match walk(parent_parts, tree) {
@@ -724,6 +1038,7 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
                 outside_root: false,
                 byte_length: None,
                 identity: None,
+                mtime: None,
             },
         );
         if case
@@ -759,12 +1074,30 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
         if !is_dir_kind(&node.kind) {
             return EvalOutcome::from_error(&Error::new(ErrorKind::WrongType, "not a directory"));
         }
+        let expected_dir = case.get("expected_directory_identity");
+        let mut directory_identity = None;
+        if metadata || expected_dir.is_some() {
+            if fs_type.effective(&resolved).contains("stat") {
+                return fs_type_refusal();
+            }
+            let Some(id) = dir_identity(tree, &resolved) else {
+                return fs_type_refusal();
+            };
+            if expected_dir.is_some_and(|want| *want != id) {
+                return EvalOutcome::from_error(&Error::policy_denied(
+                    PolicyReason::IdentityMismatch,
+                    "directory identity mismatch",
+                ));
+            }
+            directory_identity = Some(id);
+        }
         let max_entries = case
             .get("max_entries")
             .and_then(JsonVal::as_u64)
             .map(|n| n as usize)
             .unwrap_or(MAX_READ_DIR_ENTRIES);
         let mut entries = Vec::new();
+        let mut entry_meta = BTreeMap::new();
         for (k, v) in tree.iter() {
             if k.is_empty() || parent_path(k) != resolved || v.outside_root {
                 continue;
@@ -773,11 +1106,35 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
             if let Err(e) = validate_observed_entry_name(entry_name) {
                 return EvalOutcome::from_error(&e);
             }
-            let kind = match v.kind.as_str() {
-                "mount_boundary" => "directory",
-                "fifo" => "other",
-                other => other,
-            };
+            let kind = obs_kind(&v.kind);
+            if metadata {
+                if caps.no_xdev && v.kind == "mount_boundary" {
+                    return EvalOutcome::from_error(&Error::policy_denied(
+                        PolicyReason::CrossDevice,
+                        "mount boundary",
+                    ));
+                }
+                if fs_type.effective(k).contains("stat") {
+                    return fs_type_refusal();
+                }
+                let Some(id) = v.identity.clone() else {
+                    return fs_type_refusal();
+                };
+                let mut fields = BTreeMap::from([
+                    ("identity".to_owned(), id),
+                    (
+                        "mtime".to_owned(),
+                        v.mtime.clone().unwrap_or_else(default_mtime),
+                    ),
+                ]);
+                if kind == "regular_file" {
+                    fields.insert(
+                        "byte_length".to_owned(),
+                        JsonVal::Int(v.byte_length.unwrap_or(0)),
+                    );
+                }
+                entry_meta.insert(entry_name.to_owned(), fields);
+            }
             entries.push((entry_name.to_owned(), kind.to_owned()));
             if entries.len() > max_entries {
                 return EvalOutcome::from_error(&Error::new(
@@ -789,6 +1146,8 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
         return EvalOutcome {
             resolved_path: Some(resolved),
             entries: Some(entries),
+            entry_meta: metadata.then_some(entry_meta),
+            directory_identity,
             ..EvalOutcome::accepted()
         };
     }
@@ -812,6 +1171,124 @@ fn evaluate_logical_case(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>
         byte_length: Some(length),
         ..EvalOutcome::accepted()
     }
+}
+
+/// Apply `runtime.mutations` to the logical tree (rename, mkdir, hardlink).
+fn apply_logical_mutations(case: &JsonVal, tree: &mut BTreeMap<String, RecipeNode>) {
+    let steps = case
+        .get("runtime")
+        .and_then(|r| r.get("mutations"))
+        .and_then(JsonVal::as_arr)
+        .unwrap_or(&[]);
+    for step in steps {
+        match str_field(step, "op") {
+            "rename" => {
+                let (from, to) = (str_field(step, "from"), str_field(step, "to"));
+                assert!(
+                    tree.contains_key(from) && !tree.contains_key(to),
+                    "bad rename"
+                );
+                let prefix = format!("{from}/");
+                let moved: Vec<String> = tree
+                    .keys()
+                    .filter(|k| *k == from || k.starts_with(&prefix))
+                    .cloned()
+                    .collect();
+                for k in moved {
+                    let mut node = tree.remove(&k).unwrap();
+                    let new_key = format!("{to}{}", &k[from.len()..]);
+                    node.path.clone_from(&new_key);
+                    tree.insert(new_key, node);
+                }
+            }
+            "mkdir" => {
+                let path = str_field(step, "path").to_owned();
+                assert!(!tree.contains_key(&path), "mkdir destination exists");
+                tree.insert(
+                    path.clone(),
+                    RecipeNode {
+                        path,
+                        kind: "directory".to_owned(),
+                        target: None,
+                        outside_root: false,
+                        byte_length: None,
+                        identity: step.get("identity").cloned(),
+                        mtime: step.get("mtime").cloned(),
+                    },
+                );
+            }
+            "hardlink" => {
+                let target = str_field(step, "target");
+                let path = str_field(step, "path").to_owned();
+                let mut linked = tree[target].clone();
+                assert_eq!(linked.kind, "regular_file", "hardlink target");
+                linked.path.clone_from(&path);
+                assert!(
+                    tree.insert(path, linked).is_none(),
+                    "hardlink destination exists"
+                );
+            }
+            other => panic!("unknown mutation {other}"),
+        }
+    }
+}
+
+/// The `runtime.pre_open` request as an `open_regular` case on the same runtime.
+fn pre_open_case(case: &JsonVal) -> Option<JsonVal> {
+    let runtime = case.get("runtime")?;
+    let pre = runtime.get("pre_open")?;
+    let JsonVal::Obj(rt) = runtime else {
+        panic!("runtime is not an object")
+    };
+    let rt: BTreeMap<String, JsonVal> = rt
+        .iter()
+        .filter(|(k, _)| *k != "pre_open" && *k != "mutations")
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    Some(JsonVal::Obj(BTreeMap::from([
+        (
+            "id".to_owned(),
+            JsonVal::Str(format!("{}:pre_open", str_field(case, "id"))),
+        ),
+        (
+            "operation".to_owned(),
+            JsonVal::Str("open_regular".to_owned()),
+        ),
+        ("profile".to_owned(), pre.get("profile").unwrap().clone()),
+        ("name".to_owned(), pre.get("name").unwrap().clone()),
+        ("recipe".to_owned(), JsonVal::Arr(Vec::new())),
+        ("runtime".to_owned(), JsonVal::Obj(rt)),
+    ])))
+}
+
+/// Run `case` in the logical model: its `pre_open`, its mutations, then the
+/// operation, with the pre-open comparisons attached. Returns the outcome and
+/// the tree as it stood before the operation.
+fn evaluate_logical_stepwise(
+    case: &JsonVal,
+    tree: &mut BTreeMap<String, RecipeNode>,
+) -> (EvalOutcome, BTreeMap<String, RecipeNode>) {
+    let pre = pre_open_case(case).map(|pre_case| {
+        let r = evaluate_logical_case(&pre_case, tree);
+        assert_eq!(
+            r.outcome,
+            "accepted",
+            "{}: pre_open refused",
+            str_field(case, "id")
+        );
+        r
+    });
+    apply_logical_mutations(case, tree);
+    let before = tree.clone();
+    let mut actual = evaluate_logical_case(case, tree);
+    if let Some(pre) = pre {
+        if actual.outcome == "accepted" {
+            actual.matches_pre_open_identity = Some(actual.identity == pre.identity);
+            actual.matches_pre_open_parent_identity =
+                Some(actual.parent_identity == pre.parent_identity);
+        }
+    }
+    (actual, before)
 }
 
 /// The contract's `walk` over the recipe tree from the resolved start
@@ -944,6 +1421,15 @@ fn evaluate_logical_walk(
                 if kind != "directory" {
                     self.record(k, kind, depth, "not_applicable")?;
                 } else if depth == self.max_depth {
+                    // Reading a pruned mount point's identity crosses into
+                    // the mounted root.
+                    if self.include_identity && self.no_xdev && v.kind == "mount_boundary" {
+                        return Err(Error::policy_denied(
+                            PolicyReason::CrossDevice,
+                            "mount boundary",
+                        )
+                        .with_observed_path(split(k)));
+                    }
                     self.depth_pruned = true;
                     self.record(k, kind, depth, "not_descended_depth_limit")?;
                 } else {
@@ -974,15 +1460,9 @@ fn evaluate_logical_walk(
         None => false,
         Some(v) => v.as_bool().expect("include_identity must be a boolean"),
     };
-    if include_identity {
-        let supported = case
-            .get("runtime")
-            .and_then(|r| r.get("walk_entry_identity_supported"))
-            .and_then(JsonVal::as_bool)
-            .unwrap_or(false);
-        if !supported || fs_type.effective(resolved).contains("stat") {
-            return fs_type_refusal();
-        }
+    // An unsupported identity walk was refused before resolution.
+    if include_identity && fs_type.effective(resolved).contains("stat") {
+        return fs_type_refusal();
     }
     let mut walker = Walker {
         tree,
@@ -1214,6 +1694,51 @@ fn compare_outcome(g: &mut Grade, exp: &JsonVal, actual: &EvalOutcome, logical: 
                 );
             }
         }
+        for (key, got) in [
+            ("parent_identity", &actual.parent_identity),
+            ("directory_identity", &actual.directory_identity),
+        ] {
+            if exp.get(key) != got.as_ref() {
+                g.fail(key, format!("{got:?}, want {:?}", exp.get(key)));
+            }
+        }
+    }
+    if let Some(kind) = exp.get("kind").and_then(JsonVal::as_str) {
+        if actual.kind.as_deref() != Some(kind) {
+            g.fail("kind", format!("{:?}, want {kind}", actual.kind));
+        }
+    }
+    if let Some(m) = exp.get("mtime") {
+        if actual.mtime.as_ref() != Some(m) {
+            g.fail("mtime", format!("{:?}, want {m:?}", actual.mtime));
+        }
+    }
+    // A lookup or stat of anything but a regular file states no byte length.
+    if exp_outcome == "accepted"
+        && exp.get("byte_length").is_none()
+        && actual.kind.is_some()
+        && actual.byte_length.is_some()
+    {
+        g.fail(
+            "byte_length",
+            format!("{:?} reported for {:?}", actual.byte_length, actual.kind),
+        );
+    }
+    for (key, got) in [
+        (
+            "matches_pre_open_identity",
+            actual.matches_pre_open_identity,
+        ),
+        (
+            "matches_pre_open_parent_identity",
+            actual.matches_pre_open_parent_identity,
+        ),
+    ] {
+        if let Some(want) = exp.get(key).and_then(JsonVal::as_bool) {
+            if got != Some(want) {
+                g.fail(key, format!("{got:?}, want {want}"));
+            }
+        }
     }
     if let Some(bl) = exp.get("byte_length").and_then(JsonVal::as_u64) {
         if actual.byte_length != Some(bl) {
@@ -1251,6 +1776,42 @@ fn compare_outcome(g: &mut Grade, exp: &JsonVal, actual: &EvalOutcome, logical: 
                 "entries",
                 format!("{:?}, want {want:?} (any order)", actual.entries),
             );
+        }
+        // Metadata listings: every entry carries exactly its stated fields;
+        // the native grader checks identities against the host instead.
+        let with_meta = exp_entries.iter().any(|e| e.get("mtime").is_some());
+        if with_meta || actual.entry_meta.is_some() {
+            let want: BTreeMap<String, BTreeMap<String, JsonVal>> = exp_entries
+                .iter()
+                .map(|e| {
+                    let fields = e
+                        .as_obj()
+                        .unwrap()
+                        .iter()
+                        .filter(|(k, _)| {
+                            matches!(k.as_str(), "mtime" | "byte_length")
+                                || (logical && k.as_str() == "identity")
+                        })
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    (str_field(e, "name").to_owned(), fields)
+                })
+                .collect();
+            let got = actual.entry_meta.as_ref().map(|m| {
+                m.iter()
+                    .map(|(name, fields)| {
+                        let fields = fields
+                            .iter()
+                            .filter(|(k, _)| logical || k.as_str() != "identity")
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect::<BTreeMap<_, _>>();
+                        (name.clone(), fields)
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            });
+            if got.as_ref() != Some(&want) {
+                g.fail("entry_metadata", format!("{got:?}, want {want:?}"));
+            }
         }
     }
     if let Some(exp_same) = exp.get("same_object").and_then(JsonVal::as_bool) {
@@ -1293,8 +1854,7 @@ fn conformance_logical_corpus() {
             continue;
         }
         let mut state = build_recipe_tree(case);
-        let before = state.clone();
-        let actual = evaluate_logical_case(case, &mut state);
+        let (actual, before) = evaluate_logical_stepwise(case, &mut state);
         let mut g = Grade::new(id);
         compare_outcome(&mut g, case.get("expected").unwrap(), &actual, true);
         assert!(g.ok(), "{g}");
@@ -1619,10 +2179,13 @@ const SKIP_FAULT_INJECTION: &str =
     "no post-create fault injection seam is reachable from integration tests";
 const SKIP_UNMAPPED_REF: &str = "open_root takes a path; resolving a root_ref binding is the caller's, so an unmapped reference has no native form";
 const SKIP_FIFO_WINDOWS: &str = "Windows has no FIFOs";
+const SKIP_WINDOWS_HELD_DESCENDANT_RENAME: &str = "Windows refuses to rename a directory while a file under it is open, whatever the share mode, so a pre_open handle cannot be held across a rename of its ancestor; the runner confirms the host refuses that rename";
 const SKIP_NUL_LINK_TARGET: &str = "a symbolic link target cannot contain NUL";
 const SKIP_WALK_REPLACE: &str = "replacing a directory between its observation and its descent needs a hook inside walk; the unit test walk_descent_into_replaced_directory_is_refused covers it";
 const SKIP_CLOSED_HANDLE: &str = "a HeldFile closes only when dropped or consumed, so a closed handle cannot be passed to same_object or stat";
 const SKIP_FS_TYPE_INJECTION: &str = "a filesystem-type refusal needs a filesystem of that type; the fsprims-root fstype_policy tests and the filesystem-type fault-seam unit tests cover it natively";
+const SKIP_OBSERVATION_UNAVAILABLE: &str = "a real local directory always exposes its handle identity, so an absent observed identity is a logical-evaluator control; fsprims has no unavailable-identity fault seam";
+const SKIP_METADATA_DECLARED_UNSUPPORTED: &str = "the case declares read_dir entry metadata unsupported, but fsprims supports it on this host, so the refusal is a logical-evaluator control";
 const SKIP_NO_WALK_IDENTITY: &str =
     "the API offers no walk entry identity, so no native request can ask for it";
 
@@ -1683,6 +2246,35 @@ fn native_skip_reason(case: &JsonVal) -> Option<&'static str> {
     if op == "open_root" && root_binding(case).is_none() {
         return Some(SKIP_UNMAPPED_REF);
     }
+    let tree = build_recipe_tree(case);
+    if op == "open_root" {
+        let binding = root_binding(case).unwrap();
+        let req = case.get("access_request").unwrap();
+        if req.get("expected_identity").is_some()
+            && binding.get("identity").is_none()
+            && tree.contains_key(str_field(binding, "path"))
+        {
+            return Some(SKIP_OBSERVATION_UNAVAILABLE);
+        }
+    }
+    if op == "read_dir" {
+        if case.get("expected_directory_identity").is_some()
+            && tree
+                .get(str_field(case, "name"))
+                .is_some_and(|n| n.identity.is_none())
+        {
+            return Some(SKIP_OBSERVATION_UNAVAILABLE);
+        }
+        if case.get("metadata").and_then(JsonVal::as_bool) == Some(true)
+            && case
+                .get("runtime")
+                .and_then(|r| r.get("read_dir_entry_metadata_supported"))
+                .and_then(JsonVal::as_bool)
+                != Some(true)
+        {
+            return Some(SKIP_METADATA_DECLARED_UNSUPPORTED);
+        }
+    }
     if op == "stat" || op == "same_object" {
         let live = live_handle_refs(case);
         let req = case.get("access_request").unwrap();
@@ -1694,6 +2286,12 @@ fn native_skip_reason(case: &JsonVal) -> Option<&'static str> {
             }
         }
     }
+    if cfg!(windows)
+        && held_descendant_rename(case).is_some()
+        && host_refuses_held_descendant_rename(case)
+    {
+        return Some(SKIP_WINDOWS_HELD_DESCENDANT_RENAME);
+    }
     for raw in case.get("recipe").and_then(JsonVal::as_arr).unwrap_or(&[]) {
         let kind = str_field(raw, "kind");
         if kind == "fifo" && cfg!(windows) {
@@ -1704,6 +2302,52 @@ fn native_skip_reason(case: &JsonVal) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// The first `runtime.mutations` rename whose source is a proper ancestor
+/// directory of the case's `runtime.pre_open` object, as `(from, to)`.
+fn held_descendant_rename(case: &JsonVal) -> Option<(String, String)> {
+    let runtime = case.get("runtime")?;
+    let held = str_field(runtime.get("pre_open")?, "name");
+    runtime
+        .get("mutations")
+        .and_then(JsonVal::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|m| str_field(m, "op") == "rename")
+        .map(|m| {
+            (
+                str_field(m, "from").to_owned(),
+                str_field(m, "to").to_owned(),
+            )
+        })
+        .find(|(from, _)| held.starts_with(&format!("{from}/")))
+}
+
+/// Whether this host refuses the case's ancestor rename while its
+/// `pre_open` handle is held (filesystem-access.md: the runner attempts the
+/// rename, and runs the case natively if it succeeds). Only an access-denied
+/// refusal counts; any other failure is a runner fault.
+fn host_refuses_held_descendant_rename(case: &JsonVal) -> bool {
+    let id = str_field(case, "id");
+    let (from, to) = held_descendant_rename(case).expect("an ancestor rename");
+    let guard = TempDirGuard::new(id);
+    let root_dir = materialize_recipe(case, &guard.path);
+    let root = Root::open(&root_dir).expect("open root_dir");
+    let pre = case.get("runtime").and_then(|r| r.get("pre_open")).unwrap();
+    let held = root
+        .open_regular(
+            parse_profile(str_field(pre, "profile")),
+            str_field(pre, "name"),
+        )
+        .unwrap_or_else(|e| panic!("{id}: pre_open: {e}"));
+    let refused = match fs::rename(root_dir.join(&from), root_dir.join(&to)) {
+        Ok(()) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => true,
+        Err(e) => panic!("{id}: ancestor rename failed for another reason: {e}"),
+    };
+    drop(held);
+    refused
 }
 
 /// The exact set of claimed vendored jobs (`<grade>/<case id>`) not executed
@@ -1761,6 +2405,50 @@ fn expected_claim_skips() -> BTreeMap<String, &'static str> {
             "refused/walk-identity-cross-mount-reports-mounted-root",
             SKIP_NO_WALK_IDENTITY,
         ),
+        (
+            "as_vendored/root-expected-identity-observation-unavailable",
+            SKIP_OBSERVATION_UNAVAILABLE,
+        ),
+        (
+            "as_vendored/read-dir-expected-identity-observation-unavailable",
+            SKIP_OBSERVATION_UNAVAILABLE,
+        ),
+        (
+            "as_vendored/read-dir-metadata-unsupported-refuses-whole-listing",
+            SKIP_METADATA_DECLARED_UNSUPPORTED,
+        ),
+        (
+            "as_vendored/open-regular-fs-type-stat-refused",
+            SKIP_FS_TYPE_INJECTION,
+        ),
+        (
+            "as_vendored/read-dir-metadata-mount-stat-refused",
+            SKIP_FS_TYPE_INJECTION,
+        ),
+        (
+            "as_vendored/open-regular-stat-refused-precedes-leaf-probe",
+            SKIP_FS_TYPE_INJECTION,
+        ),
+        (
+            "as_vendored/open-regular-submount-overrides-root-refusal",
+            SKIP_FS_TYPE_INJECTION,
+        ),
+        (
+            "as_vendored/walk-identity-unsupported-on-identity-complete-tree",
+            SKIP_NO_WALK_IDENTITY,
+        ),
+        (
+            "refused/walk-identity-supported-on-identity-complete-tree",
+            SKIP_NO_WALK_IDENTITY,
+        ),
+        (
+            "as_vendored/walk-identity-unsupported-precedes-missing-start",
+            SKIP_NO_WALK_IDENTITY,
+        ),
+        (
+            "refused/walk-identity-pruned-mount-no-xdev-refused",
+            SKIP_NO_WALK_IDENTITY,
+        ),
     ];
     let windows: &[(&str, &str)] = &[
         ("as_vendored/malformed-link-target", SKIP_NUL_LINK_TARGET),
@@ -1772,12 +2460,29 @@ fn expected_claim_skips() -> BTreeMap<String, &'static str> {
             "as_vendored/same-object-reopened-refused",
             SKIP_CLOSED_HANDLE,
         ),
+        (
+            "as_vendored/lookup-parent-swap-hardlink-detected",
+            SKIP_WINDOWS_HELD_DESCENDANT_RENAME,
+        ),
+        (
+            "as_vendored/lookup-parent-renamed-old-name-not-found",
+            SKIP_WINDOWS_HELD_DESCENDANT_RENAME,
+        ),
+        (
+            "as_vendored/lookup-parent-renamed-new-name-reports-parent",
+            SKIP_WINDOWS_HELD_DESCENDANT_RENAME,
+        ),
         ("as_vendored/fifo-root", SKIP_FIFO_WINDOWS),
         ("as_vendored/fifo-leaf-containment", SKIP_FIFO_WINDOWS),
         ("as_vendored/fifo-component", SKIP_FIFO_WINDOWS),
         ("as_vendored/read-dir-observes-fifo", SKIP_FIFO_WINDOWS),
         ("as_vendored/walk-dir-replaced-by-link", SKIP_WALK_REPLACE),
         ("as_vendored/walk-observes-fifo", SKIP_FIFO_WINDOWS),
+        ("as_vendored/open-handle-fifo-refused", SKIP_FIFO_WINDOWS),
+        (
+            "as_vendored/lookup-final-fifo-observed-as-other",
+            SKIP_FIFO_WINDOWS,
+        ),
         (
             "as_vendored/fs-type-root-unrecognized-refuses-open-read",
             SKIP_FS_TYPE_INJECTION,
@@ -1817,6 +2522,50 @@ fn expected_claim_skips() -> BTreeMap<String, &'static str> {
         ("refused/walk-identity-opt-in-nested", SKIP_NO_WALK_IDENTITY),
         (
             "refused/walk-identity-cross-mount-reports-mounted-root",
+            SKIP_NO_WALK_IDENTITY,
+        ),
+        (
+            "as_vendored/root-expected-identity-observation-unavailable",
+            SKIP_OBSERVATION_UNAVAILABLE,
+        ),
+        (
+            "as_vendored/read-dir-expected-identity-observation-unavailable",
+            SKIP_OBSERVATION_UNAVAILABLE,
+        ),
+        (
+            "as_vendored/read-dir-metadata-unsupported-refuses-whole-listing",
+            SKIP_METADATA_DECLARED_UNSUPPORTED,
+        ),
+        (
+            "as_vendored/open-regular-fs-type-stat-refused",
+            SKIP_FS_TYPE_INJECTION,
+        ),
+        (
+            "as_vendored/read-dir-metadata-mount-stat-refused",
+            SKIP_FS_TYPE_INJECTION,
+        ),
+        (
+            "as_vendored/open-regular-stat-refused-precedes-leaf-probe",
+            SKIP_FS_TYPE_INJECTION,
+        ),
+        (
+            "as_vendored/open-regular-submount-overrides-root-refusal",
+            SKIP_FS_TYPE_INJECTION,
+        ),
+        (
+            "as_vendored/walk-identity-unsupported-on-identity-complete-tree",
+            SKIP_NO_WALK_IDENTITY,
+        ),
+        (
+            "refused/walk-identity-supported-on-identity-complete-tree",
+            SKIP_NO_WALK_IDENTITY,
+        ),
+        (
+            "as_vendored/walk-identity-unsupported-precedes-missing-start",
+            SKIP_NO_WALK_IDENTITY,
+        ),
+        (
+            "refused/walk-identity-pruned-mount-no-xdev-refused",
             SKIP_NO_WALK_IDENTITY,
         ),
     ];
@@ -2053,9 +2802,10 @@ fn compare_snapshots(g: &mut Grade, before: &Snapshot, after: &Snapshot, added: 
     );
 }
 
-/// Identity of the object at `p` from an lstat that does not go through
-/// fsprims (Unix device and inode). `None` on Windows, where the grader relies
-/// on file contents instead.
+/// Identity of the object at `p` observed without going through fsprims and
+/// without following a link: lstat device and inode on Unix; on Windows the
+/// `FileIdInfo` of an attribute-only open with `FILE_FLAG_OPEN_REPARSE_POINT`
+/// and `FILE_FLAG_BACKUP_SEMANTICS` (see [`win_identity`]).
 #[cfg(unix)]
 fn independent_identity(p: &Path) -> Option<std::io::Result<ObjectId>> {
     use std::os::unix::fs::MetadataExt;
@@ -2066,8 +2816,63 @@ fn independent_identity(p: &Path) -> Option<std::io::Result<ObjectId>> {
 }
 
 #[cfg(windows)]
-fn independent_identity(_: &Path) -> Option<std::io::Result<ObjectId>> {
-    None
+fn independent_identity(p: &Path) -> Option<std::io::Result<ObjectId>> {
+    Some(win_identity::of(p))
+}
+
+/// An independent Windows identity observation: `CreateFileW` (through std's
+/// `OpenOptions`) with `FILE_READ_ATTRIBUTES` only, `FILE_FLAG_OPEN_REPARSE_POINT`
+/// (a link or other reparse point is observed as itself) and
+/// `FILE_FLAG_BACKUP_SEMANTICS` (so a directory opens), then
+/// `GetFileInformationByHandleEx(FileIdInfo)`: the volume serial and the full
+/// 128-bit file id.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win_identity {
+    use std::ffi::c_void;
+    use std::fs::OpenOptions;
+    use std::mem::size_of;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    use fsprims_root::ObjectId;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_128, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    pub(super) fn of(p: &Path) -> std::io::Result<ObjectId> {
+        let f = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(p)?;
+        let mut info = FILE_ID_INFO {
+            VolumeSerialNumber: 0,
+            FileId: FILE_ID_128 {
+                Identifier: [0; 16],
+            },
+        };
+        // SAFETY: `f` is an open handle for the call and `info` is a writable
+        // `FILE_ID_INFO` of the stated size.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                f.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast::<c_void>(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(ObjectId::Windows {
+            volume_serial: info.VolumeSerialNumber,
+            file_id_128: info.FileId.Identifier,
+        })
+    }
 }
 
 fn check_identity_at(g: &mut Grade, check: &'static str, p: &Path, id: Option<ObjectId>) {
@@ -2083,6 +2888,169 @@ fn check_identity_at(g: &mut Grade, check: &'static str, p: &Path, id: Option<Ob
         ),
         Some(Ok(_)) => {}
     }
+}
+
+fn native_mtime(m: Mtime) -> JsonVal {
+    mtime_json(m.seconds, m.nanoseconds)
+}
+
+/// Set the modification time of the object at `p` itself (a link is not
+/// followed), to a wire `mtime`.
+#[cfg(unix)]
+fn set_mtime(p: &Path, m: &JsonVal) {
+    use rustix::fs::{utimensat, AtFlags, Timespec, Timestamps, CWD};
+    let (seconds, nanos) = mtime_parts(m);
+    let t = Timespec {
+        tv_sec: seconds,
+        tv_nsec: nanos.into(),
+    };
+    utimensat(
+        CWD,
+        p,
+        &Timestamps {
+            last_access: t,
+            last_modification: t,
+        },
+        AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .unwrap_or_else(|e| panic!("set mtime of {}: {e}", p.display()));
+}
+
+#[cfg(windows)]
+fn set_mtime(p: &Path, m: &JsonVal) {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let (seconds, nanos) = mtime_parts(m);
+    let offset = std::time::Duration::new(seconds.unsigned_abs(), 0);
+    let at = if seconds >= 0 {
+        UNIX_EPOCH + offset
+    } else {
+        UNIX_EPOCH - offset
+    } + std::time::Duration::from_nanos(u64::from(nanos));
+    let f = fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(p)
+        .unwrap_or_else(|e| panic!("open {} to set mtime: {e}", p.display()));
+    f.set_modified(at)
+        .unwrap_or_else(|e| panic!("set mtime of {}: {e}", p.display()));
+}
+
+/// Set every stated `mtime` under `base`, deepest paths first, so setting a
+/// directory's time comes after anything created in it.
+fn apply_mtimes(base: &Path, stated: &[(String, JsonVal)]) {
+    let mut order: Vec<&(String, JsonVal)> = stated.iter().collect();
+    order.sort_by_key(|(p, _)| std::cmp::Reverse(p.matches('/').count()));
+    for (rel, m) in order {
+        set_mtime(&base.join(rel), m);
+    }
+}
+
+/// The recipe's stated mtimes for in-root nodes.
+fn recipe_mtimes(case: &JsonVal) -> Vec<(String, JsonVal)> {
+    let tree = build_recipe_tree(case);
+    tree.values()
+        .filter(|n| !n.outside_root)
+        .filter_map(|n| Some((n.path.clone(), n.mtime.clone()?)))
+        .collect()
+}
+
+/// The host's own record of `p`'s modification time (std, no-follow), as a
+/// wire `mtime`.
+fn host_mtime(p: &Path) -> std::io::Result<JsonVal> {
+    let t = fs::symlink_metadata(p)?.modified()?;
+    Ok(match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => mtime_json(i64::try_from(d.as_secs()).unwrap(), d.subsec_nanos()),
+        Err(before) => {
+            let d = before.duration();
+            let (mut secs, mut nanos) = (-i64::try_from(d.as_secs()).unwrap(), d.subsec_nanos());
+            if nanos > 0 {
+                secs -= 1;
+                nanos = 1_000_000_000 - nanos;
+            }
+            mtime_json(secs, nanos)
+        }
+    })
+}
+
+fn check_mtime_at(g: &mut Grade, p: &Path, got: &JsonVal) {
+    match host_mtime(p) {
+        Ok(want) if &want == got => {}
+        Ok(want) => g.fail(
+            "mtime",
+            format!(
+                "mtime {got:?} is not the host's {want:?} for {}",
+                p.display()
+            ),
+        ),
+        Err(e) => g.fail(
+            "mtime",
+            format!("independent mtime of {}: {e}", p.display()),
+        ),
+    }
+}
+
+/// An identity guaranteed to differ from `id`.
+fn mismatching_identity(id: ObjectId) -> ObjectId {
+    match id {
+        ObjectId::Unix { device, inode } => ObjectId::Unix {
+            device,
+            inode: inode.wrapping_add(999),
+        },
+        ObjectId::Windows {
+            volume_serial,
+            mut file_id_128,
+        } => {
+            file_id_128[0] ^= 0xff;
+            ObjectId::Windows {
+                volume_serial,
+                file_id_128,
+            }
+        }
+        other => other,
+    }
+}
+
+/// The identity of the directory at `p`, read through fsprims.
+fn host_dir_identity(p: &Path) -> ObjectId {
+    Root::open(p)
+        .and_then(|r| r.identity())
+        .unwrap_or_else(|e| panic!("identity of {}: {e}", p.display()))
+}
+
+/// Apply `runtime.mutations` natively under `root_dir`, then their stated mtimes.
+fn apply_native_mutations(case: &JsonVal, root_dir: &Path) {
+    let steps = case
+        .get("runtime")
+        .and_then(|r| r.get("mutations"))
+        .and_then(JsonVal::as_arr)
+        .unwrap_or(&[]);
+    let mut mtimes = Vec::new();
+    for step in steps {
+        match str_field(step, "op") {
+            "rename" => fs::rename(
+                root_dir.join(str_field(step, "from")),
+                root_dir.join(str_field(step, "to")),
+            )
+            .expect("rename mutation"),
+            "mkdir" => {
+                let path = str_field(step, "path");
+                fs::create_dir(root_dir.join(path)).expect("mkdir mutation");
+                if let Some(m) = step.get("mtime") {
+                    mtimes.push((path.to_owned(), m.clone()));
+                }
+            }
+            "hardlink" => fs::hard_link(
+                root_dir.join(str_field(step, "target")),
+                root_dir.join(str_field(step, "path")),
+            )
+            .expect("hardlink mutation"),
+            other => panic!("unknown mutation {other}"),
+        }
+    }
+    apply_mtimes(root_dir, &mtimes);
 }
 
 fn entry_kind(ft: fs::FileType) -> &'static str {
@@ -2139,6 +3107,36 @@ trait PathAdapter {
                 .map(|e| (e.name, e.kind.id().to_owned()))
                 .collect()
         })
+    }
+
+    fn open_regular(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &OpenRegularOptions,
+    ) -> fsprims_root::Result<OpenedRegular> {
+        root.open_regular_with(prof, name, opts)
+    }
+
+    fn lookup(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &LookupOptions,
+    ) -> fsprims_root::Result<Lookup> {
+        root.lookup_with(prof, name, opts)
+    }
+
+    fn read_dir_listing(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &ReadDirOptions,
+    ) -> fsprims_root::Result<DirListing> {
+        root.read_dir_listing(prof, name, opts)
     }
 
     /// (resolved start path, entries as field maps, depth_pruned).
@@ -2280,16 +3278,38 @@ fn grade_native(case: &JsonVal, adapter: &dyn PathAdapter) -> Grade {
 /// every reparse point met under `no-links/v0` is refused as `reparse_refused`
 /// (filesystem-access.md, `no-links/v0`); the portable recipe states
 /// `link_refused`.
+///
+/// Windows also stores `mtime` in 100 ns ticks, so a stated time with finer
+/// nanoseconds is expected truncated to the tick.
 fn native_expectation(case: &JsonVal) -> JsonVal {
     let exp = case.get("expected").unwrap();
-    if cfg!(windows)
-        && case.get("profile").and_then(JsonVal::as_str) == Some("no-links/v0")
+    if !cfg!(windows) {
+        return case.clone();
+    }
+    let mut exp = exp.clone();
+    if case.get("profile").and_then(JsonVal::as_str) == Some("no-links/v0")
         && exp.get("reason").and_then(JsonVal::as_str) == Some("link_refused")
     {
-        let windows = set_field(exp, "reason", JsonVal::Str("reparse_refused".to_owned()));
-        return set_field(case, "expected", windows);
+        exp = set_field(&exp, "reason", JsonVal::Str("reparse_refused".to_owned()));
     }
-    case.clone()
+    let tick = |m: &JsonVal| {
+        let (s, n) = mtime_parts(m);
+        mtime_json(s, n - n % 100)
+    };
+    if let Some(m) = exp.get("mtime") {
+        exp = set_field(&exp, "mtime", tick(m));
+    }
+    if let Some(entries) = exp.get("entries").and_then(JsonVal::as_arr) {
+        let entries = entries
+            .iter()
+            .map(|e| match e.get("mtime") {
+                Some(m) => set_field(e, "mtime", tick(m)),
+                None => e.clone(),
+            })
+            .collect();
+        exp = set_field(&exp, "entries", JsonVal::Arr(entries));
+    }
+    set_field(case, "expected", exp)
 }
 
 /// Host path of the accepted expectation's `resolved_path` under `base`;
@@ -2333,23 +3353,7 @@ fn grade_open_root(g: &mut Grade, case: &JsonVal, work: &Path) {
             if binding.get("identity") == Some(exp_id) {
                 expected_identity = Some(actual_id);
             } else {
-                expected_identity = Some(match actual_id {
-                    ObjectId::Unix { device, inode } => ObjectId::Unix {
-                        device,
-                        inode: inode.wrapping_add(999),
-                    },
-                    ObjectId::Windows {
-                        volume_serial,
-                        mut file_id_128,
-                    } => {
-                        file_id_128[0] ^= 0xff;
-                        ObjectId::Windows {
-                            volume_serial,
-                            file_id_128,
-                        }
-                    }
-                    other => other,
-                });
+                expected_identity = Some(mismatching_identity(actual_id));
             }
         }
     }
@@ -2374,8 +3378,45 @@ fn grade_open_root(g: &mut Grade, case: &JsonVal, work: &Path) {
     compare_outcome(g, exp, &actual, false);
 }
 
+/// A held handle bound to a `runtime.live_handles` reference: a regular
+/// file from `open_read`, or a directory held as a [`Root`].
+enum Held {
+    File(HeldFile),
+    Dir(Root),
+}
+
+impl Held {
+    fn lifetime_generation(&self) -> u64 {
+        match self {
+            Held::File(hf) => hf.lifetime_generation(),
+            Held::Dir(r) => r.lifetime_generation(),
+        }
+    }
+
+    fn identity(&self) -> fsprims_root::Result<ObjectId> {
+        match self {
+            Held::File(hf) => hf.identity(),
+            Held::Dir(r) => r.identity(),
+        }
+    }
+
+    fn stat_with(&self, gen: u64, caps: RequestCapabilities) -> fsprims_root::Result<Stat> {
+        match self {
+            Held::File(hf) => hf.stat_with(gen, caps),
+            Held::Dir(r) => r.stat_with(gen, caps),
+        }
+    }
+
+    fn file(&self) -> &HeldFile {
+        match self {
+            Held::File(hf) => hf,
+            Held::Dir(_) => panic!("same_object binds regular files only"),
+        }
+    }
+}
+
 struct BoundHandle {
-    hf: HeldFile,
+    held: Held,
     recipe_gen: u64,
     host_path: PathBuf,
     object: JsonVal,
@@ -2385,19 +3426,30 @@ fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
     let id = str_field(case, "id");
     let root_dir = materialize_recipe(case, work);
     fs::write(root_dir.join("__alt_object__"), b"alt").unwrap();
-    let root = Root::open(&root_dir).expect("open root_dir");
     let name = str_field(case, "name");
     let req = case.get("access_request").unwrap();
     let caps = parse_caps(req.get("capabilities"));
-
-    // Handle acquisition is setup, not the graded operation: `stat` and
-    // `same_object` take no profile, so acquire under the supported profile.
-    let mut bound: BTreeMap<String, BoundHandle> = BTreeMap::new();
     let handles = case
         .get("runtime")
         .and_then(|r| r.get("live_handles"))
         .and_then(JsonVal::as_arr)
         .unwrap_or(&[]);
+    // A handle's stated metadata mtime is the bound object's: set it natively
+    // so stat reads it back from the filesystem.
+    let mut mtimes = recipe_mtimes(case);
+    if let Some(m) = handles
+        .first()
+        .and_then(|h| h.get("metadata"))
+        .and_then(|m| m.get("mtime"))
+    {
+        mtimes.push((name.to_owned(), m.clone()));
+    }
+    apply_mtimes(&root_dir, &mtimes);
+    let root = Root::open(&root_dir).expect("open root_dir");
+
+    // Handle acquisition is setup, not the graded operation: `stat` and
+    // `same_object` take no profile, so acquire under the supported profile.
+    let mut bound: BTreeMap<String, BoundHandle> = BTreeMap::new();
     for (idx, h) in handles.iter().enumerate() {
         let obj = h.get("object").unwrap();
         let target = if idx > 0 && Some(obj) != handles[0].get("object") {
@@ -2405,17 +3457,30 @@ fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
         } else {
             name
         };
-        let (_, hf) = root
-            .open_read_with(
-                Profile::Containment,
-                target,
-                &ReadOptions::new(9_007_199_254_740_991),
+        let is_dir = h
+            .get("metadata")
+            .and_then(|m| m.get("kind"))
+            .and_then(JsonVal::as_str)
+            == Some("directory");
+        let held = if is_dir {
+            Held::Dir(
+                Root::open(root_dir.join(target))
+                    .unwrap_or_else(|e| panic!("{id}: hold directory {target}: {e}")),
             )
-            .unwrap_or_else(|e| panic!("{id}: open held handle on {target}: {e}"));
+        } else {
+            let (_, hf) = root
+                .open_read_with(
+                    Profile::Containment,
+                    target,
+                    &ReadOptions::new(9_007_199_254_740_991),
+                )
+                .unwrap_or_else(|e| panic!("{id}: open held handle on {target}: {e}"));
+            Held::File(hf)
+        };
         bound.insert(
             str_field(h, "handle").to_owned(),
             BoundHandle {
-                hf,
+                held,
                 recipe_gen: h.get("generation").and_then(JsonVal::as_u64).unwrap(),
                 host_path: root_dir.join(target),
                 object: obj.clone(),
@@ -2434,9 +3499,9 @@ fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
             .unwrap_or_else(|| panic!("{h_ref} is not live; the job should be skipped"));
         // A request generation that differs from the live one is a stale reference.
         let gen = if req.get(gen_key).and_then(JsonVal::as_u64) == Some(b.recipe_gen) {
-            b.hf.lifetime_generation()
+            b.held.lifetime_generation()
         } else {
-            b.hf.lifetime_generation() + 999
+            b.held.lifetime_generation() + 999
         };
         (b, gen)
     }
@@ -2445,10 +3510,14 @@ fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
     let before = snapshot_tree(work);
     let actual = if str_field(case, "operation") == "stat" {
         let (b, gen) = lookup(&bound, req, "handle", "lifetime_generation");
-        match b.hf.stat_with(gen, caps) {
+        match b.held.stat_with(gen, caps) {
             Ok(st) => {
+                let mtime = native_mtime(st.mtime);
                 let actual = EvalOutcome {
                     native_identity: Some(st.identity),
+                    kind: Some(st.kind.id().to_owned()),
+                    byte_length: st.byte_length,
+                    mtime: Some(mtime.clone()),
                     ..EvalOutcome::accepted()
                 };
                 // The expected identity is the symbolic object bound to the
@@ -2459,17 +3528,18 @@ fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
                         "{id}: expected identity is not the bound object"
                     );
                 }
-                if actual.native_identity != b.hf.identity().ok() {
+                if actual.native_identity != b.held.identity().ok() {
                     g.fail(
                         "identity",
                         format!(
                             "stat identity {:?} is not the held handle's identity {:?}",
                             actual.native_identity,
-                            b.hf.identity()
+                            b.held.identity()
                         ),
                     );
                 }
                 check_identity_at(g, "identity", &b.host_path, actual.native_identity);
+                check_mtime_at(g, &b.host_path, &mtime);
                 actual
             }
             Err(e) => EvalOutcome::from_error(&e),
@@ -2477,10 +3547,17 @@ fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
     } else {
         let (left, left_gen) = lookup(&bound, req, "left_handle", "left_generation");
         let (right, right_gen) = lookup(&bound, req, "right_handle", "right_generation");
-        match same_object_with(&left.hf, left_gen, &right.hf, right_gen, caps) {
+        match same_object_with(
+            left.held.file(),
+            left_gen,
+            right.held.file(),
+            right_gen,
+            caps,
+        ) {
             Ok(same) => {
-                // Independently: equal device and inode on Unix; equal
-                // contents elsewhere (every fixture's contents are distinct).
+                // Independently: equal device and inode on Unix, equal
+                // FileIdInfo on Windows; equal contents if either cannot be
+                // read (every fixture's contents are distinct).
                 let want = match (
                     independent_identity(&left.host_path),
                     independent_identity(&right.host_path),
@@ -2508,7 +3585,20 @@ fn grade_held_handle(g: &mut Grade, case: &JsonVal, work: &Path) {
 
 fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathAdapter) {
     let root_dir = materialize_recipe(case, work);
+    apply_mtimes(&root_dir, &recipe_mtimes(case));
     let root = Root::open(&root_dir).expect("open root_dir");
+    // A stepwise case holds an open_regular handle across its mutations.
+    let pre_open = case
+        .get("runtime")
+        .and_then(|r| r.get("pre_open"))
+        .map(|pre| {
+            root.open_regular(
+                parse_profile(str_field(pre, "profile")),
+                str_field(pre, "name"),
+            )
+            .unwrap_or_else(|e| panic!("{}: pre_open: {e}", str_field(case, "id")))
+        });
+    apply_native_mutations(case, &root_dir);
     let name = str_field(case, "name");
     let prof = parse_profile(str_field(case, "profile"));
     let caps = parse_caps(case.get("request"));
@@ -2604,6 +3694,84 @@ fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathA
                 }
             }
         }
+        "open_regular" => {
+            let opts = OpenRegularOptions {
+                max_symlink_hops: max_hops,
+                capabilities: caps,
+            };
+            match adapter.open_regular(&root, prof, name, &opts) {
+                Ok(opened) => {
+                    grade_opened_regular(g, &opened);
+                    let mtime = native_mtime(opened.stat.mtime);
+                    if let Some(p) = expected_host_path(g, &root_dir, exp) {
+                        check_identity_at(g, "resolved_path", &p, Some(opened.stat.identity));
+                        check_identity_at(
+                            g,
+                            "parent_identity",
+                            p.parent().unwrap(),
+                            Some(opened.parent_identity),
+                        );
+                        check_mtime_at(g, &p, &mtime);
+                    }
+                    EvalOutcome {
+                        byte_length: opened.stat.byte_length,
+                        mtime: Some(mtime),
+                        ..EvalOutcome::accepted()
+                    }
+                }
+                Err(e) => EvalOutcome::from_error(&e),
+            }
+        }
+        "lookup" => {
+            let opts = LookupOptions {
+                max_symlink_hops: max_hops,
+                capabilities: caps,
+            };
+            match adapter.lookup(&root, prof, name, &opts) {
+                Ok(seen) => {
+                    let mtime = native_mtime(seen.mtime);
+                    if let Some(p) = expected_host_path(g, &root_dir, exp) {
+                        check_identity_at(g, "resolved_path", &p, Some(seen.identity));
+                        check_identity_at(
+                            g,
+                            "parent_identity",
+                            p.parent().unwrap(),
+                            Some(seen.parent_identity),
+                        );
+                        check_mtime_at(g, &p, &mtime);
+                    }
+                    let mut actual = EvalOutcome {
+                        kind: Some(seen.kind.id().to_owned()),
+                        byte_length: seen.byte_length,
+                        mtime: Some(mtime),
+                        ..EvalOutcome::accepted()
+                    };
+                    if let Some(pre) = &pre_open {
+                        // The held handle still names the object it opened.
+                        match pre.file.stat() {
+                            Ok(live) if live.identity == pre.stat.identity => {}
+                            other => g.fail(
+                                "matches_pre_open_identity",
+                                format!(
+                                    "pre_open handle no longer reports its identity: {other:?}"
+                                ),
+                            ),
+                        }
+                        actual.matches_pre_open_identity = Some(seen.identity == pre.stat.identity);
+                        actual.matches_pre_open_parent_identity =
+                            Some(seen.parent_identity == pre.parent_identity);
+                    }
+                    actual
+                }
+                Err(e) => EvalOutcome::from_error(&e),
+            }
+        }
+        "read_dir"
+            if case.get("metadata").and_then(JsonVal::as_bool) == Some(true)
+                || case.get("expected_directory_identity").is_some() =>
+        {
+            grade_read_dir_listing(g, case, exp, &root, &root_dir, max_hops, caps, adapter)
+        }
         "read_dir" => {
             let max_entries = case
                 .get("max_entries")
@@ -2614,6 +3782,7 @@ fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathA
                 max_entries,
                 max_symlink_hops: max_hops,
                 capabilities: caps,
+                ..ReadDirOptions::new(max_entries)
             };
             match adapter.read_dir(&root, &root_dir, prof, name, &opts) {
                 Ok(entries) => {
@@ -2705,6 +3874,7 @@ fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathA
         other => panic!("unexpected op {other}"),
     };
     drop(root);
+    drop(pre_open);
 
     // Reads, listings and refusals leave the tree unchanged; an accepted create
     // adds exactly its file. unknown_mutation_outcome promises nothing.
@@ -2712,6 +3882,134 @@ fn grade_path_op(g: &mut Grade, case: &JsonVal, work: &Path, adapter: &dyn PathA
         compare_snapshots(g, &before, &snapshot_tree(work), &added);
     }
     compare_outcome(g, exp, &actual, false);
+}
+
+/// What every accepted `open_regular` must show on the returned handle: no
+/// byte read, its stat is the handle's live stat, and the parent identity is
+/// recorded on the handle.
+fn grade_opened_regular(g: &mut Grade, opened: &OpenedRegular) {
+    use std::io::Seek;
+    match opened.file.as_file().stream_position() {
+        Ok(0) => {}
+        other => g.fail(
+            "byte_length",
+            format!("open_regular read bytes: offset {other:?}"),
+        ),
+    }
+    match opened.file.stat() {
+        Ok(live) if live == opened.stat => {}
+        other => g.fail(
+            "identity",
+            format!(
+                "returned stat {:?} is not the handle's {other:?}",
+                opened.stat
+            ),
+        ),
+    }
+    if opened.stat.kind != fsprims_root::FileKind::RegularFile || opened.stat.byte_length.is_none()
+    {
+        g.fail("kind", format!("open_regular returned {:?}", opened.stat));
+    }
+    if opened.file.parent_identity() != Some(opened.parent_identity) {
+        g.fail(
+            "parent_identity",
+            "the handle does not record the reported parent identity",
+        );
+    }
+}
+
+/// A `read_dir` with `metadata` or `expected_directory_identity`, through
+/// [`Root::read_dir_listing`]. The symbolic expected directory identity is
+/// replaced by the listed directory's real identity when the recipe says they
+/// match, and by a different one when it says they do not.
+#[allow(clippy::too_many_arguments)]
+fn grade_read_dir_listing(
+    g: &mut Grade,
+    case: &JsonVal,
+    exp: &JsonVal,
+    root: &Root,
+    root_dir: &Path,
+    max_hops: u8,
+    caps: RequestCapabilities,
+    adapter: &dyn PathAdapter,
+) -> EvalOutcome {
+    let name = str_field(case, "name");
+    let prof = parse_profile(str_field(case, "profile"));
+    let tree = build_recipe_tree(case);
+    let expected_directory_identity = case.get("expected_directory_identity").map(|want| {
+        let real = host_dir_identity(&root_dir.join(name));
+        let stated = tree.get(name).and_then(|n| n.identity.as_ref());
+        if stated == Some(want) {
+            real
+        } else {
+            mismatching_identity(real)
+        }
+    });
+    let max_entries = case
+        .get("max_entries")
+        .and_then(JsonVal::as_u64)
+        .map_or(MAX_READ_DIR_ENTRIES, |n| n as usize);
+    let opts = ReadDirOptions {
+        max_symlink_hops: max_hops,
+        capabilities: caps,
+        metadata: case.get("metadata").and_then(JsonVal::as_bool) == Some(true),
+        expected_directory_identity,
+        ..ReadDirOptions::new(max_entries)
+    };
+    match adapter.read_dir_listing(root, prof, name, &opts) {
+        Ok(listing) => {
+            let mut entries = Vec::new();
+            let mut entry_meta = BTreeMap::new();
+            if let Some(p) = expected_host_path(g, root_dir, exp) {
+                check_identity_at(g, "directory_identity", &p, listing.directory_identity);
+                if exp.get("directory_identity").is_some() && listing.directory_identity.is_none() {
+                    g.fail("directory_identity", "missing");
+                }
+                let mut host: Vec<(String, String)> = fs::read_dir(&p)
+                    .unwrap()
+                    .map(|e| {
+                        let e = e.unwrap();
+                        let ft = fs::symlink_metadata(e.path()).unwrap().file_type();
+                        (
+                            e.file_name().to_string_lossy().into_owned(),
+                            entry_kind(ft).to_owned(),
+                        )
+                    })
+                    .collect();
+                host.sort();
+                for e in &listing.entries {
+                    entries.push((e.name.clone(), e.kind.id().to_owned()));
+                    let entry_path = p.join(&e.name);
+                    match (&e.metadata, opts.metadata) {
+                        (Some(m), true) => {
+                            check_identity_at(g, "entry_metadata", &entry_path, Some(m.identity));
+                            let mtime = native_mtime(m.mtime);
+                            check_mtime_at(g, &entry_path, &mtime);
+                            let mut fields = BTreeMap::from([("mtime".to_owned(), mtime)]);
+                            if let Some(n) = m.byte_length {
+                                fields.insert("byte_length".to_owned(), JsonVal::Int(n));
+                            }
+                            entry_meta.insert(e.name.clone(), fields);
+                        }
+                        (None, false) => {}
+                        (m, _) => g.fail("entry_metadata", format!("{}: {m:?}", e.name)),
+                    }
+                }
+                if sorted_entries(&entries) != host {
+                    g.fail(
+                        "resolved_path",
+                        format!("listed {entries:?}, but {} holds {host:?}", p.display()),
+                    );
+                }
+            }
+            EvalOutcome {
+                entries: Some(entries),
+                entry_meta: opts.metadata.then_some(entry_meta),
+                ..EvalOutcome::accepted()
+            }
+        }
+        Err(e) => EvalOutcome::from_error(&e),
+    }
 }
 
 fn load_conformance_json(rel: &str) -> JsonVal {
@@ -2795,6 +4093,13 @@ fn run_jobs(jobs: &[(String, JsonVal)], expected: &BTreeMap<String, &'static str
         assert!(g.ok(), "{key}: {g}");
         executed.insert(key.clone());
     }
+    // A host that allows the ancestor rename runs those cases natively.
+    let expected: BTreeMap<String, &'static str> = expected
+        .iter()
+        .filter(|(k, r)| !(**r == SKIP_WINDOWS_HELD_DESCENDANT_RENAME && executed.contains(*k)))
+        .map(|(k, r)| (k.clone(), *r))
+        .collect();
+    let expected = &expected;
     assert_eq!(
         &skipped,
         expected,
@@ -2912,7 +4217,22 @@ fn capability_report_matches_claim() {
             kernel_mechanism: _,
             evidence_refs: _,
             no_xdev: _,
+            read_dir_entry_metadata,
         } = cell;
+        // Entry metadata is offered on every read_dir cell of an
+        // identity-capable root, and named on no other operation.
+        assert_eq!(
+            *read_dir_entry_metadata,
+            cell.operation == Operation::ReadDir,
+            "{:?} cell read_dir_entry_metadata",
+            cell.operation
+        );
+    }
+    for op in [Operation::OpenRegular, Operation::Lookup] {
+        assert!(
+            caps.cells.iter().any(|c| c.operation == op),
+            "no {op} capability cell"
+        );
     }
 }
 
@@ -3181,13 +4501,115 @@ impl PathAdapter for ExtraFieldWalk {
     }
 }
 
+/// Which identity [`WrongIdentity`] falsifies.
+#[derive(Clone, Copy)]
+enum IdentityField {
+    Lookup,
+    LookupParent,
+    Entry,
+    Directory,
+    OpenRegularParent,
+}
+
+/// fsprims with one identity of an accepted result replaced by one that
+/// names no fixture object. The independent identity observation must catch
+/// it on every host.
+struct WrongIdentity(IdentityField);
+impl PathAdapter for WrongIdentity {
+    fn open_regular(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &OpenRegularOptions,
+    ) -> fsprims_root::Result<OpenedRegular> {
+        let mut opened = Fsprims.open_regular(root, prof, name, opts)?;
+        if matches!(self.0, IdentityField::OpenRegularParent) {
+            opened.parent_identity = mismatching_identity(opened.parent_identity);
+        }
+        Ok(opened)
+    }
+
+    fn lookup(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &LookupOptions,
+    ) -> fsprims_root::Result<Lookup> {
+        let mut seen = Fsprims.lookup(root, prof, name, opts)?;
+        match self.0 {
+            IdentityField::Lookup => seen.identity = mismatching_identity(seen.identity),
+            IdentityField::LookupParent => {
+                seen.parent_identity = mismatching_identity(seen.parent_identity);
+            }
+            _ => {}
+        }
+        Ok(seen)
+    }
+
+    fn read_dir_listing(
+        &self,
+        root: &Root,
+        prof: Profile,
+        name: &str,
+        opts: &ReadDirOptions,
+    ) -> fsprims_root::Result<DirListing> {
+        let mut listing = Fsprims.read_dir_listing(root, prof, name, opts)?;
+        match self.0 {
+            IdentityField::Entry => {
+                for e in &mut listing.entries {
+                    if let Some(m) = &mut e.metadata {
+                        m.identity = mismatching_identity(m.identity);
+                    }
+                }
+            }
+            IdentityField::Directory => {
+                listing.directory_identity = listing.directory_identity.map(mismatching_identity);
+            }
+            _ => {}
+        }
+        Ok(listing)
+    }
+}
+
 /// Each broken adapter goes through the same grader as fsprims on a job it
 /// gets wrong; the grader must fail it at the named check while fsprims passes.
 #[test]
 fn negative_control_broken_adapters() {
     require_identity_temp_dir();
     let all_jobs: BTreeMap<String, JsonVal> = claimed_vendored_jobs().into_iter().collect();
-    let controls: [(&str, &str, &dyn PathAdapter, &str); 12] = [
+    let controls: [(&str, &str, &dyn PathAdapter, &str); 17] = [
+        (
+            "wrong_lookup_identity",
+            "as_vendored/lookup-directory-no-byte-length",
+            &WrongIdentity(IdentityField::Lookup),
+            "resolved_path",
+        ),
+        (
+            "wrong_lookup_parent_identity",
+            "as_vendored/lookup-directory-no-byte-length",
+            &WrongIdentity(IdentityField::LookupParent),
+            "parent_identity",
+        ),
+        (
+            "wrong_entry_identity",
+            "as_vendored/read-dir-metadata-entries-and-symlink",
+            &WrongIdentity(IdentityField::Entry),
+            "entry_metadata",
+        ),
+        (
+            "wrong_directory_identity",
+            "as_vendored/read-dir-metadata-empty-carries-directory-identity",
+            &WrongIdentity(IdentityField::Directory),
+            "directory_identity",
+        ),
+        (
+            "wrong_open_regular_parent_identity",
+            "as_vendored/open-regular-nested-parent-identity",
+            &WrongIdentity(IdentityField::OpenRegularParent),
+            "parent_identity",
+        ),
         (
             "follow_links_walk",
             "as_vendored/walk-observes-link-loop",

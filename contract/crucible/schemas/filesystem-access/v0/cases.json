@@ -915,6 +915,14 @@
               "kind": "unix",
               "device": "1",
               "inode": "9"
+            },
+            "metadata": {
+              "kind": "regular_file",
+              "byte_length": 12,
+              "mtime": {
+                "seconds": "1700000000",
+                "nanoseconds": 0
+              }
             }
           }
         ]
@@ -922,15 +930,22 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 12
         }
       ],
       "expected": {
         "outcome": "accepted",
+        "kind": "regular_file",
+        "byte_length": 12,
         "identity": {
           "kind": "unix",
           "device": "1",
           "inode": "9"
+        },
+        "mtime": {
+          "seconds": "1700000000",
+          "nanoseconds": 0
         }
       }
     },
@@ -962,7 +977,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -1009,7 +1025,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -1056,7 +1073,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -1094,7 +1112,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -1179,8 +1198,76 @@
       ],
       "expected": {
         "outcome": "refused",
-        "category": "io_error"
+        "category": "policy_denied",
+        "reason": "identity_mismatch"
       }
+    },
+    {
+      "id": "root-expected-identity-observation-unavailable",
+      "operation": "open_root",
+      "profile": "no-links/v0",
+      "name": "root",
+      "access_request": {
+        "contract": "filesystem-access/v0",
+        "capabilities": {},
+        "operation": "open_root",
+        "root_ref": "root:fixture",
+        "expected_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "9"
+        }
+      },
+      "runtime": {
+        "root_bindings": [
+          {
+            "ref": "root:fixture",
+            "path": "root"
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "root",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "Logical-evaluator control (unless a native runner injects an unavailable-identity seam): when expected_identity is requested on open_root and no observed handle identity is available on the root binding, admission fails closed with unsupported_capability rather than misclassifying absence as identity_mismatch."
+    },
+    {
+      "id": "root-missing-path-precedes-observation-unavailable",
+      "operation": "open_root",
+      "profile": "no-links/v0",
+      "name": "missing",
+      "access_request": {
+        "contract": "filesystem-access/v0",
+        "capabilities": {},
+        "operation": "open_root",
+        "root_ref": "root:fixture",
+        "expected_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "9"
+        }
+      },
+      "runtime": {
+        "root_bindings": [
+          {
+            "ref": "root:fixture",
+            "path": "missing"
+          }
+        ]
+      },
+      "recipe": [],
+      "expected": {
+        "outcome": "refused",
+        "category": "not_found"
+      },
+      "note": "Target existence and directory-open checks precede expected_identity inspection: an absent root target refuses not_found even when the root binding carries no observed identity."
     },
     {
       "id": "root-no-xdev-unsupported",
@@ -1296,7 +1383,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -1345,7 +1433,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -1463,7 +1552,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -1501,7 +1591,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -1550,7 +1641,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -1599,7 +1691,8 @@
       "recipe": [
         {
           "path": "held",
-          "kind": "regular_file"
+          "kind": "regular_file",
+          "byte_length": 0
         }
       ],
       "expected": {
@@ -3863,6 +3956,2392 @@
         "category": "unsupported_capability"
       },
       "note": "An opt-in identity walk crossing into a mount whose filesystem refuses identity refuses the entire walk with unsupported_capability, no partial entries, and observed_path omitted."
+    },
+    {
+      "id": "open-regular-nested-parent-identity",
+      "operation": "open_regular",
+      "profile": "no-links/v0",
+      "name": "a/f",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "40"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/f",
+          "kind": "regular_file",
+          "byte_length": 4096,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "41"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 123456789
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/f",
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "41"
+        },
+        "byte_length": 4096,
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 123456789
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "40"
+        }
+      },
+      "note": "open_regular returns a held regular-file handle before reading bytes, reporting opened-handle metadata and open-time parent_identity."
+    },
+    {
+      "id": "open-regular-root-child-uses-root-identity",
+      "operation": "open_regular",
+      "profile": "no-links/v0",
+      "name": "leaf",
+      "runtime": {
+        "root_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "2"
+        }
+      },
+      "recipe": [
+        {
+          "path": "leaf",
+          "kind": "regular_file",
+          "byte_length": 7,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "42"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "leaf",
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "42"
+        },
+        "byte_length": 7,
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "2"
+        }
+      },
+      "note": "For a direct child of the held root, parent_identity is the held root directory handle identity."
+    },
+    {
+      "id": "open-regular-containment-link-reports-target-parent",
+      "operation": "open_regular",
+      "profile": "containment/v0",
+      "name": "a/link",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "43"
+          }
+        },
+        {
+          "path": "a/link",
+          "kind": "symlink",
+          "target": "../b/target.txt",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "44"
+          }
+        },
+        {
+          "path": "b",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "45"
+          }
+        },
+        {
+          "path": "b/target.txt",
+          "kind": "regular_file",
+          "byte_length": 19,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "46"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "b/target.txt",
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "46"
+        },
+        "byte_length": 19,
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "45"
+        }
+      },
+      "note": "Under containment/v0, parent_identity is the directory holding the resolved regular-file target (b), not the directory holding the expanded symlink (a)."
+    },
+    {
+      "id": "open-handle-directory-wrong-type",
+      "operation": "open_regular",
+      "profile": "no-links/v0",
+      "name": "a",
+      "runtime": {
+        "root_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "2"
+        }
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "47"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "wrong_type"
+      }
+    },
+    {
+      "id": "open-handle-fifo-refused",
+      "operation": "open_regular",
+      "profile": "no-links/v0",
+      "name": "a/p",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "48"
+          }
+        },
+        {
+          "path": "a/p",
+          "kind": "fifo",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "49"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "special_file"
+      }
+    },
+    {
+      "id": "open-regular-fs-type-stat-refused",
+      "operation": "open_regular",
+      "profile": "no-links/v0",
+      "name": "mnt/f",
+      "runtime": {
+        "mount_fs_refused_ops": [
+          {
+            "path": "mnt",
+            "refused_ops": [
+              "stat"
+            ]
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "1"
+          }
+        },
+        {
+          "path": "mnt/f",
+          "kind": "regular_file",
+          "byte_length": 1,
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "2"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "open_regular returns identity and parent_identity, so a refused stat policy on either parent or leaf filesystem refuses the whole operation."
+    },
+    {
+      "id": "lookup-parent-swap-hardlink-detected",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "d/leaf",
+      "runtime": {
+        "pre_open": {
+          "name": "d/leaf",
+          "profile": "no-links/v0"
+        },
+        "mutations": [
+          {
+            "op": "rename",
+            "from": "d",
+            "to": "old"
+          },
+          {
+            "op": "mkdir",
+            "path": "d",
+            "identity": {
+              "kind": "unix",
+              "device": "1",
+              "inode": "60"
+            },
+            "mtime": {
+              "seconds": "1766050000",
+              "nanoseconds": 0
+            }
+          },
+          {
+            "op": "hardlink",
+            "target": "old/leaf",
+            "path": "d/leaf"
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "d",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "50"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "d/leaf",
+          "kind": "regular_file",
+          "byte_length": 4,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "101"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "d/leaf",
+        "kind": "regular_file",
+        "byte_length": 4,
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "101"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "60"
+        },
+        "matches_pre_open_identity": true,
+        "matches_pre_open_parent_identity": false
+      },
+      "note": "d (inode 50) is opened via pre_open on d/leaf, renamed to old, and replaced by a new d (inode 60) holding a hard link to the same leaf (inode 101). Leaf identity matches the held pre_open handle, while parent_identity 60 differs from open-time 50."
+    },
+    {
+      "id": "same-object-parent-swap-not-detected",
+      "operation": "same_object",
+      "profile": "no-links/v0",
+      "name": "d/leaf",
+      "access_request": {
+        "contract": "filesystem-access/v0",
+        "capabilities": {},
+        "operation": "same_object",
+        "left_handle": "handle:held",
+        "left_generation": 1,
+        "right_handle": "handle:reopened",
+        "right_generation": 1
+      },
+      "runtime": {
+        "live_handles": [
+          {
+            "handle": "handle:held",
+            "generation": 1,
+            "object": {
+              "kind": "unix",
+              "device": "1",
+              "inode": "101"
+            }
+          },
+          {
+            "handle": "handle:reopened",
+            "generation": 1,
+            "object": {
+              "kind": "unix",
+              "device": "1",
+              "inode": "101"
+            }
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "d",
+          "kind": "directory"
+        },
+        {
+          "path": "d/leaf",
+          "kind": "regular_file"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "same_object": true
+      },
+      "note": "Control for lookup-parent-swap-hardlink-detected: a leaf-only comparison reports true across a parent swap."
+    },
+    {
+      "id": "lookup-parent-renamed-old-name-not-found",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "a/leaf",
+      "runtime": {
+        "pre_open": {
+          "name": "a/leaf",
+          "profile": "no-links/v0"
+        },
+        "mutations": [
+          {
+            "op": "rename",
+            "from": "a",
+            "to": "z"
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "50"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/leaf",
+          "kind": "regular_file",
+          "byte_length": 4,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "101"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "not_found"
+      },
+      "note": "After pre_open acquires a/leaf and parent directory a is renamed to z, looking up the old name a/leaf refuses with not_found."
+    },
+    {
+      "id": "lookup-parent-renamed-new-name-reports-parent",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "z/leaf",
+      "runtime": {
+        "pre_open": {
+          "name": "a/leaf",
+          "profile": "no-links/v0"
+        },
+        "mutations": [
+          {
+            "op": "rename",
+            "from": "a",
+            "to": "z"
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "50"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/leaf",
+          "kind": "regular_file",
+          "byte_length": 4,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "101"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "z/leaf",
+        "kind": "regular_file",
+        "byte_length": 4,
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "101"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "50"
+        },
+        "matches_pre_open_identity": true,
+        "matches_pre_open_parent_identity": true
+      },
+      "note": "After pre_open acquires a/leaf and parent directory a (inode 50) is renamed to z, looking up z/leaf reports the same leaf and parent identities."
+    },
+    {
+      "id": "lookup-root-child-uses-root-identity",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "leaf",
+      "runtime": {
+        "root_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "2"
+        }
+      },
+      "recipe": [
+        {
+          "path": "leaf",
+          "kind": "regular_file",
+          "byte_length": 11,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "55"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "leaf",
+        "kind": "regular_file",
+        "byte_length": 11,
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "55"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "2"
+        }
+      }
+    },
+    {
+      "id": "lookup-directory-no-byte-length",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "a/sub",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "61"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "62"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/sub",
+        "kind": "directory",
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "62"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "61"
+        }
+      }
+    },
+    {
+      "id": "lookup-final-symlink-observed-not-followed",
+      "operation": "lookup",
+      "profile": "containment/v0",
+      "name": "a/link",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "90"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/f",
+          "kind": "regular_file",
+          "byte_length": 8,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "91"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/link",
+          "kind": "symlink",
+          "target": "f",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "92"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/link",
+        "kind": "symlink",
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "92"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "90"
+        }
+      },
+      "note": "Under containment/v0, lookup observes the final symlink without following it, reporting the link's own identity rather than its target's."
+    },
+    {
+      "id": "lookup-final-symlink-refused-no-links",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "a/link",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "90"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/f",
+          "kind": "regular_file",
+          "byte_length": 8,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "91"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/link",
+          "kind": "symlink",
+          "target": "f",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "92"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "link_refused"
+      },
+      "note": "Under no-links/v0, lookup fails closed on a final symlink so strict-profile callers never receive an accepted result on a link."
+    },
+    {
+      "id": "lookup-containment-hop-budget-preserves-final-link",
+      "operation": "lookup",
+      "profile": "containment/v0",
+      "name": "alias/link",
+      "max_symlink_hops": 1,
+      "recipe": [
+        {
+          "path": "real",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "93"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "real/link",
+          "kind": "symlink",
+          "target": "missing",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "94"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "alias",
+          "kind": "symlink",
+          "target": "real",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "95"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "real/link",
+        "kind": "symlink",
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "94"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "93"
+        }
+      },
+      "note": "Intermediate alias consumes the single hop; final dangling symlink is observed without expansion, neither consuming a second hop nor failing not_found."
+    },
+    {
+      "id": "lookup-final-dotdot-invalid-name",
+      "operation": "lookup",
+      "profile": "containment/v0",
+      "name": "a/..",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "96"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "invalid_name"
+      },
+      "note": "Final . and .. components are refused with invalid_name on lookup under both profiles; the root is inspected with stat on its handle."
+    },
+    {
+      "id": "lookup-containment-intermediate-dotdot",
+      "operation": "lookup",
+      "profile": "containment/v0",
+      "name": "a/../b/f",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "96"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "b",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "97"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "b/f",
+          "kind": "regular_file",
+          "byte_length": 2,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "98"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "b/f",
+        "kind": "regular_file",
+        "byte_length": 2,
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "98"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "97"
+        }
+      }
+    },
+    {
+      "id": "lookup-final-fifo-observed-as-other",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "a/p",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "110"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/p",
+          "kind": "fifo",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "111"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/p",
+        "kind": "other",
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "111"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "110"
+        }
+      },
+      "note": "lookup observes a final FIFO as kind other without opening it for blocking data I/O."
+    },
+    {
+      "id": "lookup-mtime-native-roundtrip",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "a/f",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "80"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/f",
+          "kind": "regular_file",
+          "byte_length": 3,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "81"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 123456789
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/f",
+        "kind": "regular_file",
+        "byte_length": 3,
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "81"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 123456789
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "80"
+        }
+      }
+    },
+    {
+      "id": "stat-mtime-pre-epoch-floor",
+      "operation": "stat",
+      "profile": "no-links/v0",
+      "name": "held",
+      "access_request": {
+        "contract": "filesystem-access/v0",
+        "capabilities": {},
+        "operation": "stat",
+        "handle": "handle:held",
+        "lifetime_generation": 1
+      },
+      "runtime": {
+        "live_handles": [
+          {
+            "handle": "handle:held",
+            "generation": 1,
+            "object": {
+              "kind": "windows",
+              "volume_serial": "00000000000000AB",
+              "file_id_128": "000000000000000000000000000000CD"
+            },
+            "metadata": {
+              "kind": "regular_file",
+              "byte_length": 0,
+              "mtime": {
+                "seconds": "-1",
+                "nanoseconds": 999999900
+              }
+            }
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "held",
+          "kind": "regular_file",
+          "byte_length": 0
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "kind": "regular_file",
+        "byte_length": 0,
+        "identity": {
+          "kind": "windows",
+          "volume_serial": "00000000000000AB",
+          "file_id_128": "000000000000000000000000000000CD"
+        },
+        "mtime": {
+          "seconds": "-1",
+          "nanoseconds": 999999900
+        }
+      },
+      "note": "100 ns tick precision before 1970-01-01T00:00:00Z; seconds floor-divided so nanoseconds stays in 0..999999999."
+    },
+    {
+      "id": "stat-directory-handle",
+      "operation": "stat",
+      "profile": "no-links/v0",
+      "name": "dir",
+      "access_request": {
+        "contract": "filesystem-access/v0",
+        "capabilities": {},
+        "operation": "stat",
+        "handle": "handle:dir",
+        "lifetime_generation": 2
+      },
+      "runtime": {
+        "live_handles": [
+          {
+            "handle": "handle:dir",
+            "generation": 2,
+            "object": {
+              "kind": "unix",
+              "device": "1",
+              "inode": "2"
+            },
+            "metadata": {
+              "kind": "directory",
+              "mtime": {
+                "seconds": "1766050000",
+                "nanoseconds": 0
+              }
+            }
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "dir",
+          "kind": "directory"
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "kind": "directory",
+        "identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "2"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        }
+      }
+    },
+    {
+      "id": "read-dir-expected-identity-mismatch",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 0,
+      "expected_directory_identity": {
+        "kind": "unix",
+        "device": "1",
+        "inode": "70"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "71"
+          }
+        },
+        {
+          "path": "a/one",
+          "kind": "regular_file"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "identity_mismatch"
+      },
+      "note": "expected_directory_identity is checked on the held directory handle before enumeration and before max_entries bound checks."
+    },
+    {
+      "id": "read-dir-expected-identity-match-empty",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "expected_directory_identity": {
+        "kind": "unix",
+        "device": "1",
+        "inode": "71"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "71"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "entries": [],
+        "directory_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "71"
+        }
+      }
+    },
+    {
+      "id": "read-dir-expected-identity-mismatch-empty",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "expected_directory_identity": {
+        "kind": "unix",
+        "device": "1",
+        "inode": "70"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "71"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "identity_mismatch"
+      },
+      "note": "An expected_directory_identity mismatch refuses with policy_denied/identity_mismatch even when the listed directory is empty."
+    },
+    {
+      "id": "read-dir-expected-identity-observation-unavailable",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "expected_directory_identity": {
+        "kind": "unix",
+        "device": "1",
+        "inode": "70"
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory"
+        },
+        {
+          "path": "a/one",
+          "kind": "regular_file"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "Logical-evaluator control (unless a native runner injects an unavailable-identity seam): when expected_directory_identity is supplied and no observed directory handle identity is available, read_dir fails closed before enumeration with unsupported_capability rather than identity_mismatch."
+    },
+    {
+      "id": "read-dir-metadata-entries-and-symlink",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "metadata": true,
+      "runtime": {
+        "read_dir_entry_metadata_supported": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "72"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/dir",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "73"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/file.bin",
+          "kind": "regular_file",
+          "byte_length": 64,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "74"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 123456789
+          }
+        },
+        {
+          "path": "a/link",
+          "kind": "symlink",
+          "target": "file.bin",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "75"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "directory_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "72"
+        },
+        "entries": [
+          {
+            "name": "dir",
+            "kind": "directory",
+            "identity": {
+              "kind": "unix",
+              "device": "1",
+              "inode": "73"
+            },
+            "mtime": {
+              "seconds": "1766050000",
+              "nanoseconds": 0
+            }
+          },
+          {
+            "name": "file.bin",
+            "kind": "regular_file",
+            "byte_length": 64,
+            "identity": {
+              "kind": "unix",
+              "device": "1",
+              "inode": "74"
+            },
+            "mtime": {
+              "seconds": "1766050000",
+              "nanoseconds": 123456789
+            }
+          },
+          {
+            "name": "link",
+            "kind": "symlink",
+            "identity": {
+              "kind": "unix",
+              "device": "1",
+              "inode": "75"
+            },
+            "mtime": {
+              "seconds": "1766050000",
+              "nanoseconds": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-dir-metadata-empty-carries-directory-identity",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "metadata": true,
+      "runtime": {
+        "read_dir_entry_metadata_supported": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "76"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "directory_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "76"
+        },
+        "entries": []
+      }
+    },
+    {
+      "id": "read-dir-metadata-bound",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 1,
+      "metadata": true,
+      "runtime": {
+        "read_dir_entry_metadata_supported": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "77"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/one",
+          "kind": "regular_file",
+          "byte_length": 1,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "78"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/two",
+          "kind": "regular_file",
+          "byte_length": 2,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "79"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "bound_exceeded"
+      }
+    },
+    {
+      "id": "read-dir-metadata-unsupported-refuses-whole-listing",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "metadata": true,
+      "runtime": {
+        "read_dir_entry_metadata_supported": false
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "120"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/one",
+          "kind": "regular_file",
+          "byte_length": 1,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "121"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      }
+    },
+    {
+      "id": "read-dir-metadata-mount-stat-refused",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "metadata": true,
+      "runtime": {
+        "read_dir_entry_metadata_supported": true,
+        "mount_fs_refused_ops": [
+          {
+            "path": "a/mnt",
+            "refused_ops": [
+              "stat"
+            ]
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "130"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "1"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/ok",
+          "kind": "regular_file",
+          "byte_length": 1,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "131"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      }
+    },
+    {
+      "id": "walk-identity-unsupported-on-identity-complete-tree",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "include_identity": true,
+      "runtime": {
+        "walk_entry_identity_supported": false
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "300"
+          }
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "301"
+          }
+        },
+        {
+          "path": "a/sub/file.txt",
+          "kind": "regular_file",
+          "byte_length": 4,
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "302"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "Every node carries a valid identity; walk_entry_identity_supported=false alone must refuse before enumeration with no entries or observed_path."
+    },
+    {
+      "id": "walk-identity-supported-on-identity-complete-tree",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 16,
+      "max_depth": 3,
+      "include_identity": true,
+      "runtime": {
+        "walk_entry_identity_supported": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "300"
+          }
+        },
+        {
+          "path": "a/sub",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "301"
+          }
+        },
+        {
+          "path": "a/sub/file.txt",
+          "kind": "regular_file",
+          "byte_length": 4,
+          "identity": {
+            "kind": "unix",
+            "device": "10",
+            "inode": "302"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "depth_pruned": false,
+        "entries": [
+          {
+            "observed_path": [
+              "a",
+              "sub"
+            ],
+            "kind": "directory",
+            "depth": 1,
+            "descent": "descended",
+            "identity": {
+              "kind": "unix",
+              "device": "10",
+              "inode": "301"
+            }
+          },
+          {
+            "observed_path": [
+              "a",
+              "sub",
+              "file.txt"
+            ],
+            "kind": "regular_file",
+            "depth": 2,
+            "descent": "not_applicable",
+            "identity": {
+              "kind": "unix",
+              "device": "10",
+              "inode": "302"
+            }
+          }
+        ]
+      },
+      "note": "Paired control for walk-identity-unsupported-on-identity-complete-tree: same identity-complete tree succeeds when walk_entry_identity_supported=true."
+    },
+    {
+      "id": "walk-identity-unsupported-precedes-missing-start",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "missing/sub",
+      "max_entries": 8,
+      "max_depth": 2,
+      "include_identity": true,
+      "runtime": {
+        "walk_entry_identity_supported": false
+      },
+      "recipe": [],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "Capability selection precedes start-directory resolution: walk_entry_identity_supported=false refuses unsupported_capability before not_found."
+    },
+    {
+      "id": "open-regular-stat-refused-precedes-leaf-probe",
+      "operation": "open_regular",
+      "profile": "no-links/v0",
+      "name": "mnt/missing",
+      "runtime": {
+        "mount_fs_refused_ops": [
+          {
+            "path": "mnt",
+            "refused_ops": [
+              "stat"
+            ]
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "1"
+          }
+        },
+        {
+          "path": "mnt/p",
+          "kind": "fifo"
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "unsupported_capability"
+      },
+      "note": "Parent filesystem stat refusal aborts open_regular with unsupported_capability before probing leaf existence or opening leaf entries."
+    },
+    {
+      "id": "open-regular-submount-overrides-root-refusal",
+      "operation": "open_regular",
+      "profile": "no-links/v0",
+      "name": "mnt/f",
+      "runtime": {
+        "root_fs_refused_ops": [
+          "open_regular",
+          "stat"
+        ],
+        "mount_fs_refused_ops": [
+          {
+            "path": "mnt",
+            "refused_ops": [
+              "walk"
+            ]
+          }
+        ]
+      },
+      "recipe": [
+        {
+          "path": "mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "1"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "mnt/f",
+          "kind": "regular_file",
+          "byte_length": 9,
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "2"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "mnt/f",
+        "identity": {
+          "kind": "unix",
+          "device": "2",
+          "inode": "2"
+        },
+        "byte_length": 9,
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "2",
+          "inode": "1"
+        }
+      },
+      "note": "Per-guarantee filesystem placement: open_regular and stat are graded on the mounted filesystem where parent and leaf reside."
+    },
+    {
+      "id": "lookup-final-mount-refused-no-xdev",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "a/mnt",
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "200"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "1"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "cross_device"
+      },
+      "note": "When capabilities.no_xdev=true is requested on lookup, observing a final component across a mount boundary refuses with policy_denied/cross_device."
+    },
+    {
+      "id": "lookup-mount-point-without-no-xdev-accepted",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "a/mnt",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "200"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "1"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a/mnt",
+        "kind": "directory",
+        "identity": {
+          "kind": "unix",
+          "device": "2",
+          "inode": "1"
+        },
+        "mtime": {
+          "seconds": "1766050000",
+          "nanoseconds": 0
+        },
+        "parent_identity": {
+          "kind": "unix",
+          "device": "1",
+          "inode": "200"
+        }
+      },
+      "note": "Without capabilities.no_xdev, lookup on a final mount point succeeds and reports the mounted directory's identity alongside the enclosing parent directory's parent_identity."
+    },
+    {
+      "id": "lookup-final-dot-invalid-name",
+      "operation": "lookup",
+      "profile": "containment/v0",
+      "name": "a/.",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "201"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "invalid_name"
+      }
+    },
+    {
+      "id": "read-dir-plain-no-xdev-allows-mount-entry",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "210"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "1"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "accepted",
+        "resolved_path": "a",
+        "entries": [
+          {
+            "name": "mnt",
+            "kind": "directory"
+          }
+        ]
+      },
+      "note": "Plain read_dir enumerates entry names from the held parent directory without crossing into child mount points."
+    },
+    {
+      "id": "read-dir-metadata-no-xdev-refuses-mount-entry",
+      "operation": "read_dir",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "metadata": true,
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true,
+        "read_dir_entry_metadata_supported": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "210"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "1"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "cross_device"
+      },
+      "note": "Metadata read_dir queries mounted-root stat metadata across child mount points, so capabilities.no_xdev=true refuses with policy_denied/cross_device."
+    },
+    {
+      "id": "walk-identity-pruned-mount-no-xdev-refused",
+      "operation": "walk",
+      "profile": "no-links/v0",
+      "name": "a",
+      "max_entries": 8,
+      "max_depth": 1,
+      "include_identity": true,
+      "request": {
+        "no_xdev": true
+      },
+      "runtime": {
+        "no_xdev_available": true,
+        "walk_entry_identity_supported": true
+      },
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "211"
+          }
+        },
+        {
+          "path": "a/mnt",
+          "kind": "mount_boundary",
+          "identity": {
+            "kind": "unix",
+            "device": "2",
+            "inode": "1"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "cross_device",
+        "observed_path": [
+          "a",
+          "mnt"
+        ]
+      },
+      "note": "Querying entry identity on a depth-pruned mount point crosses into the mounted root, so capabilities.no_xdev=true refuses with policy_denied/cross_device."
+    },
+    {
+      "id": "open-regular-nolinks-leaf-symlink-refused",
+      "operation": "open_regular",
+      "profile": "no-links/v0",
+      "name": "a/link",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "220"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/f",
+          "kind": "regular_file",
+          "byte_length": 5,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "221"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/link",
+          "kind": "symlink",
+          "target": "f",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "222"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "link_refused"
+      }
+    },
+    {
+      "id": "open-regular-nolinks-intermediate-symlink-refused",
+      "operation": "open_regular",
+      "profile": "no-links/v0",
+      "name": "alias/f",
+      "recipe": [
+        {
+          "path": "real",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "223"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "real/f",
+          "kind": "regular_file",
+          "byte_length": 5,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "224"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "alias",
+          "kind": "symlink",
+          "target": "real",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "225"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "link_refused"
+      }
+    },
+    {
+      "id": "open-regular-containment-escape-refused",
+      "operation": "open_regular",
+      "profile": "containment/v0",
+      "name": "a/escape",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "226"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/escape",
+          "kind": "symlink",
+          "target": "../../inside.txt",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "227"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "inside.txt",
+          "kind": "regular_file",
+          "byte_length": 5,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "228"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "escape"
+      },
+      "note": "Stepping above the held root and re-entering is an escape on open_regular under containment/v0."
+    },
+    {
+      "id": "lookup-nolinks-intermediate-symlink-refused",
+      "operation": "lookup",
+      "profile": "no-links/v0",
+      "name": "alias/f",
+      "recipe": [
+        {
+          "path": "real",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "230"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "real/f",
+          "kind": "regular_file",
+          "byte_length": 5,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "231"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "alias",
+          "kind": "symlink",
+          "target": "real",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "232"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "link_refused"
+      }
+    },
+    {
+      "id": "lookup-containment-parent-escape-refused",
+      "operation": "lookup",
+      "profile": "containment/v0",
+      "name": "a/escape/f",
+      "recipe": [
+        {
+          "path": "a",
+          "kind": "directory",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "233"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/escape",
+          "kind": "symlink",
+          "target": "../../a",
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "234"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        },
+        {
+          "path": "a/f",
+          "kind": "regular_file",
+          "byte_length": 5,
+          "identity": {
+            "kind": "unix",
+            "device": "1",
+            "inode": "235"
+          },
+          "mtime": {
+            "seconds": "1766050000",
+            "nanoseconds": 0
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "refused",
+        "category": "policy_denied",
+        "reason": "escape"
+      }
     }
   ]
 }

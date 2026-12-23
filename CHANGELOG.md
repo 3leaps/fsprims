@@ -7,6 +7,40 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- `open_regular` (Rust `Root::open_regular`, Go `Root.OpenRegular`): a held
+  regular-file handle returned before any byte is read, with its `stat` and
+  the open-time parent directory identity; a bounded reader over the handle
+  that refuses on overflow.
+- `lookup` (Rust `Root::lookup`, Go `Root.Lookup`): a no-follow observation of
+  a file or directory with the identity of the parent directory actually
+  used.
+- `read_dir` metadata mode (Rust `Root::read_dir_listing`, Go
+  `Root.ReadDirListing`): per-entry identity, modification time and byte
+  length, the enumerated directory's identity, and an expected directory
+  identity checked before enumeration.
+- `stat` reports the kind and the native modification time, and the byte
+  length for a regular file, in Rust, Go and TypeScript.
+
+### Changed
+
+- Pin `crucible v0.2.24` `filesystem-access/v0`.
+- On Windows, the host refuses to rename a directory while a file under it
+  is open. The three step cases that rename an ancestor of a held file are
+  therefore reported there as not natively executable, after the runner
+  confirms the refusal, and are graded in the logical model.
+- An expected-identity mismatch on `open_root` is refused with
+  `policy_denied` / `identity_mismatch` (was `io_error`). An identity that
+  cannot be obtained is refused with `unsupported_capability`.
+- The `read_dir` `max_entries` ceiling is 131072 (was 65536).
+- TypeScript grades `open_regular`, `lookup` and `read_dir` metadata mode as
+  `not_claimed`.
+- Go `Stat` and `LookupResult` serialize to JSON with the contract field
+  names (`kind`, `identity`, `mtime`, `byte_length`, and `parent_identity` for
+  a lookup), with `byte_length` present for a regular file only (`Stat`
+  previously serialized its Go field names).
+
 ## [0.2.1] - 2026-12-16
 
 No library change: the Rust crates, the TypeScript binding and the Go module

@@ -68,7 +68,8 @@ func ArmCreateFault(fault CreateFault, errno unix.Errno) (disarm func()) {
 // MarkFilesystemType classifies the object with identity id as the named
 // filesystem type ("unknown", or a Linux type name from the policy table:
 // "overlayfs", "squashfs", "virtiofs", "nfs", "ext4") wherever the engine
-// detects a type, and returns the function that removes the mark.
+// detects a type, and returns the function that removes the mark. Marks
+// stack: a later mark adds to earlier ones until its unmark runs.
 func MarkFilesystemType(id ObjectId, name string) (unmark func()) {
 	var t fsType
 	switch name {
@@ -85,13 +86,24 @@ func MarkFilesystemType(id ObjectId, name string) (unmark func()) {
 	default:
 		t = unknownFsType()
 	}
+	prev := fsTypeHook
 	fsTypeHook = func(got ObjectId) (fsType, bool) {
 		if got == id {
 			return t, true
 		}
+		if prev != nil {
+			return prev(got)
+		}
 		return fsType{}, false
 	}
-	return func() { fsTypeHook = nil }
+	return func() { fsTypeHook = prev }
+}
+
+// ArmLeafOpenHook runs hook before each open_regular leaf open with the leaf
+// name, and returns the function that disarms it.
+func ArmLeafOpenHook(hook func(name string)) (disarm func()) {
+	leafOpenHook = func(_ int, name string) { hook(name) }
+	return func() { leafOpenHook = nil }
 }
 
 // ArmPostCreateFault arms a one-shot fault for the next create_exclusive: the

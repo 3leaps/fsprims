@@ -12,6 +12,10 @@ pub enum Operation {
     OpenRoot,
     /// Bounded regular-file read (`"open_read"`).
     OpenRead,
+    /// Held regular-file handle without reading (`"open_regular"`).
+    OpenRegular,
+    /// Root-relative no-follow observation of a final component (`"lookup"`).
+    Lookup,
     /// Exclusive regular-file creation in an admitted parent (`"create_exclusive"`).
     CreateExclusive,
     /// Bounded non-recursive directory listing (`"read_dir"`).
@@ -29,6 +33,8 @@ impl Operation {
     pub const ALL: &'static [Operation] = &[
         Operation::OpenRoot,
         Operation::OpenRead,
+        Operation::OpenRegular,
+        Operation::Lookup,
         Operation::CreateExclusive,
         Operation::ReadDir,
         Operation::Stat,
@@ -41,6 +47,8 @@ impl Operation {
         match self {
             Operation::OpenRoot => "open_root",
             Operation::OpenRead => "open_read",
+            Operation::OpenRegular => "open_regular",
+            Operation::Lookup => "lookup",
             Operation::CreateExclusive => "create_exclusive",
             Operation::ReadDir => "read_dir",
             Operation::Stat => "stat",

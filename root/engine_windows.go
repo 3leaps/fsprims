@@ -175,8 +175,8 @@ func openRootSys(path string, opts RootOptions) (rootSys, ObjectId, *Error) {
 			return rootSys{}, ObjectId{}, err
 		}
 		id = got
-		if opts.ExpectedIdentity != nil && *opts.ExpectedIdentity != id {
-			return rootSys{}, ObjectId{}, newError(ErrIo, "opened root identity did not match expected_identity")
+		if err := checkIdentityMatch(opts.ExpectedIdentity, id); err != nil {
+			return rootSys{}, ObjectId{}, err
 		}
 	}
 	kept = true
@@ -263,40 +263,55 @@ func openRootHandle(ntPath []uint16) (windows.Handle, *Error) {
 }
 
 // stat inspects the held root handle.
-func (s rootSys) stat() (ObjectId, *Error) {
+func (s rootSys) stat() (statInfo, *Error) {
 	if err := s.fstype.require(guaranteeIdentity); err != nil {
-		return ObjectId{}, err
+		return statInfo{}, err
 	}
-	var id ObjectId
+	var info statInfo
 	err := withHandle(s.dir, func(h windows.Handle) *Error {
-		got, err := fileID(h)
-		id = got
+		got, err := handleInfo(h, false)
+		info = got
 		return err
 	})
-	return id, err
+	return info, err
 }
 
-// heldStat reads the identity and size of a held file from its live handle.
-// The type is classified from that handle, not reused from acquisition.
-func heldStat(f *os.File) (ObjectId, uint64, *Error) {
-	var id ObjectId
-	var size uint64
+// heldStat reads the identity, size and mtime of a held file from its live
+// handle. The type is classified from that handle, not reused from
+// acquisition.
+func heldStat(f *os.File) (statInfo, *Error) {
+	var info statInfo
 	err := withHandle(f, func(h windows.Handle) *Error {
 		if err := classifyFsType(h).require(guaranteeIdentity); err != nil {
 			return err
 		}
-		got, err := fileID(h)
-		if err != nil {
-			return err
-		}
+		got, err := handleInfo(h, true)
+		info = got
+		return err
+	})
+	return info, err
+}
+
+// handleInfo is the FileIdInfo identity, FileBasicInfo LastWriteTime and,
+// when withSize is set, FileStandardInfo end-of-file of h.
+func handleInfo(h windows.Handle, withSize bool) (statInfo, *Error) {
+	id, err := fileID(h)
+	if err != nil {
+		return statInfo{}, err
+	}
+	mtime, err := lastWriteTime(h)
+	if err != nil {
+		return statInfo{}, err
+	}
+	info := statInfo{id: id, mtime: mtime}
+	if withSize {
 		n, err := fileSize(h)
 		if err != nil {
-			return err
+			return statInfo{}, err
 		}
-		id, size = got, n
-		return nil
-	})
-	return id, size, err
+		info.size = n
+	}
+	return info, nil
 }
 
 // identityOf is the identity of a handle on the root volume, read only where
@@ -328,12 +343,56 @@ func (s rootSys) rootStack() ([]windows.Handle, *Error) {
 }
 
 func (s rootSys) openRead(profile Profile, name string, components []string, maxHops int, maxBytes uint64) ([]byte, *os.File, ObjectId, fsType, *Error) {
+	h, _, err := s.openLeaf(profile, components, maxHops, false)
+	if err != nil {
+		return nil, nil, ObjectId{}, fsType{}, err
+	}
+	id, err := s.identityOf(h)
+	if err != nil {
+		closeHandle(h)
+		return nil, nil, ObjectId{}, fsType{}, err
+	}
+	f := os.NewFile(uintptr(h), name)
+	data, rerr := readBounded(f, maxBytes)
+	if rerr != nil {
+		_ = f.Close()
+		return nil, nil, ObjectId{}, fsType{}, rerr
+	}
+	return data, f, id, s.fstype, nil
+}
+
+// openRegular is open_regular: the open_read leaf sequence with no read. The
+// root volume's type must allow identity (parent and leaf are on it).
+func (s rootSys) openRegular(profile Profile, name string, components []string, maxHops int) (*os.File, statInfo, ObjectId, fsType, *Error) {
+	h, parentID, err := s.openLeaf(profile, components, maxHops, true)
+	if err != nil {
+		return nil, statInfo{}, ObjectId{}, fsType{}, err
+	}
+	info, err := handleInfo(h, true)
+	if err != nil {
+		closeHandle(h)
+		return nil, statInfo{}, ObjectId{}, fsType{}, err
+	}
+	return os.NewFile(uintptr(h), name), info, parentID, s.fstype, nil
+}
+
+// openLeaf resolves components to a regular file under profile and opens it
+// with read access relative to the held directory that holds it. It returns
+// the owned handle and, with identity set, the identity of the held parent it
+// was opened from; identity must then be allowed on the root volume before
+// the leaf is opened.
+func (s rootSys) openLeaf(profile Profile, components []string, maxHops int, identity bool) (windows.Handle, ObjectId, *Error) {
 	stack, serr := s.rootStack()
 	if serr != nil {
-		return nil, nil, ObjectId{}, fsType{}, serr
+		return 0, ObjectId{}, serr
 	}
 	// The closure reads stack at return, so handles pushed during the walk are closed too.
 	defer func() { closeHandles(stack) }()
+	if identity {
+		if err := s.fstype.require(guaranteeIdentity); err != nil {
+			return 0, ObjectId{}, err
+		}
+	}
 	pending := append([]string(nil), components...)
 	hops := 0
 
@@ -343,10 +402,10 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 
 		if len(pending) > 0 || component == "." || component == ".." {
 			if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-				return nil, nil, ObjectId{}, fsType{}, err
+				return 0, ObjectId{}, err
 			}
 			if len(pending) == 0 {
-				return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+				return 0, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
 			}
 			continue
 		}
@@ -358,7 +417,7 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 		case 0:
 			o, err := observe(h)
 			if err != nil {
-				return nil, nil, ObjectId{}, fsType{}, err
+				return 0, ObjectId{}, err
 			}
 			obs = o
 		case statusFileIsADirectory:
@@ -366,11 +425,11 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 			// symlink is followed before its target type is checked).
 			ah, err := classifyOpen(current, component)
 			if err != nil {
-				return nil, nil, ObjectId{}, fsType{}, err
+				return 0, ObjectId{}, err
 			}
 			o, err := observe(ah)
 			if err != nil {
-				return nil, nil, ObjectId{}, fsType{}, err
+				return 0, ObjectId{}, err
 			}
 			if o.kind == observedNonDirectory {
 				o.close()
@@ -378,39 +437,37 @@ func (s rootSys) openRead(profile Profile, name string, components []string, max
 			}
 			obs = o
 		default:
-			return nil, nil, ObjectId{}, fsType{}, mapNtstatus(st)
+			return 0, ObjectId{}, mapNtstatus(st)
 		}
 
 		switch obs.kind {
 		case observedNonDirectory:
-			id, err := s.identityOf(obs.h)
-			if err != nil {
-				obs.close()
-				return nil, nil, ObjectId{}, fsType{}, err
+			var parentID ObjectId
+			if identity {
+				id, err := fileID(current)
+				if err != nil {
+					obs.close()
+					return 0, ObjectId{}, err
+				}
+				parentID = id
 			}
-			f := os.NewFile(uintptr(obs.h), name)
-			data, rerr := readBounded(f, maxBytes)
-			if rerr != nil {
-				_ = f.Close()
-				return nil, nil, ObjectId{}, fsType{}, rerr
-			}
-			return data, f, id, s.fstype, nil
+			return obs.h, parentID, nil
 		case observedSymlink:
 			err := followSymlink(obs.h, profile, &pending, &hops, maxHops)
 			obs.close()
 			if err != nil {
-				return nil, nil, ObjectId{}, fsType{}, err
+				return 0, ObjectId{}, err
 			}
 		case observedDirectory:
 			obs.close()
-			return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "expected regular file, found directory")
+			return 0, ObjectId{}, newError(ErrWrongType, "expected regular file, found directory")
 		case observedOtherReparse:
-			return nil, nil, ObjectId{}, fsType{}, reparseRefused()
+			return 0, ObjectId{}, reparseRefused()
 		default:
-			return nil, nil, ObjectId{}, fsType{}, specialFileRefused()
+			return 0, ObjectId{}, specialFileRefused()
 		}
 	}
-	return nil, nil, ObjectId{}, fsType{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
+	return 0, ObjectId{}, newError(ErrWrongType, "resolved object is a directory, not a regular file")
 }
 
 func (s rootSys) createExclusive(profile Profile, name string, components []string, maxHops int) (*os.File, ObjectId, fsType, *Error) {
@@ -490,10 +547,10 @@ func probeLeaf(parent windows.Handle, leaf string) leafState {
 	}
 }
 
-func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxEntries int) ([]DirEntry, *Error) {
+func (s rootSys) readDir(profile Profile, components []string, maxHops int, req readDirRequest) ([]DirEntry, *ObjectId, *Error) {
 	stack, serr := s.rootStack()
 	if serr != nil {
-		return nil, serr
+		return nil, nil, serr
 	}
 	defer func() { closeHandles(stack) }()
 	pending := append([]string(nil), components...)
@@ -503,29 +560,164 @@ func (s rootSys) readDir(profile Profile, components []string, maxHops int, maxE
 		component := pending[0]
 		pending = pending[1:]
 		if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	target := stack[len(stack)-1]
+	var dirID *ObjectId
+	if req.wantsIdentity() {
+		// The identity of the held directory handle, checked before anything
+		// is enumerated; unobtainable identity is never a mismatch.
+		if err := s.fstype.require(guaranteeIdentity); err != nil {
+			return nil, nil, err
+		}
+		id, err := fileID(target)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := checkIdentityMatch(req.expected, id); err != nil {
+			return nil, nil, err
+		}
+		dirID = &id
+	}
 	scan, st := ntOpen(target, "", dirAccess, dispOpen, optDirectory|optOpenReparsePoint)
 	if st != 0 {
-		return nil, mapNtstatus(st)
+		return nil, nil, mapNtstatus(st)
 	}
 	defer closeHandle(scan)
 
 	entries := make([]DirEntry, 0)
-	err := forEachDirEntry(scan, func(name string, kind FileKind, _ uint64) *Error {
+	err := forEachDirEntry(scan, func(name string, kind FileKind, listedID uint64) *Error {
+		if req.metadata {
+			if len(entries) >= req.maxEntries {
+				return newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
+			}
+			if readDirMetadataHook != nil {
+				readDirMetadataHook(name)
+			}
+			info, err := observeEntryHandle(target, name, listedID, kind == KindRegularFile)
+			if err != nil {
+				// The listing is refused whole: not_found would suggest the
+				// listed directory is missing.
+				if err.Kind == ErrNotFound {
+					return newError(ErrIo, "a listed entry vanished before its metadata was read")
+				}
+				return err
+			}
+			e := DirEntry{Name: name, Kind: kind, Identity: &info.id, Mtime: &info.mtime}
+			if kind == KindRegularFile {
+				e.ByteLength = &info.size
+			}
+			entries = append(entries, e)
+			return nil
+		}
 		entries = append(entries, DirEntry{Name: name, Kind: kind})
-		if len(entries) > maxEntries {
+		if len(entries) > req.maxEntries {
 			return newError(ErrBoundExceeded, "directory entry count exceeds max_entries")
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return entries, nil
+	return entries, dirID, nil
+}
+
+// observeEntryHandle reads an entry's identity and metadata from its own
+// handle, as stat would: an attribute-only FILE_OPEN_REPARSE_POINT open of
+// the enumerated name relative to the held directory (a reparse point is
+// opened as itself, never followed), queried and closed. The open omits
+// OBJ_CASE_INSENSITIVE, but that does not guarantee an exact-name match: on a
+// default Windows host the object manager folds case regardless. The identity
+// is FileIdInfo of that handle; the listing's file id is only compared with
+// it (enumeratedIDConsistent), and a mismatch is io_error: that comparison is
+// what detects a different object. An entry gone by then is not_found.
+func observeEntryHandle(dir windows.Handle, name string, listedID uint64, withSize bool) (statInfo, *Error) {
+	h, st := ntOpenExact(dir, name, readAttributesAccess, dispOpen, optOpenReparsePoint)
+	if st != 0 {
+		return statInfo{}, mapNtstatus(st)
+	}
+	defer closeHandle(h)
+	// The listing's file id is a consistency check, never the identity
+	// reported: an opened object that is not the one listed refuses the
+	// listing.
+	idInfo, err := fileIDInfoOf(h)
+	if err != nil {
+		return statInfo{}, err
+	}
+	if !enumeratedIDConsistent(listedID, idInfo.FileID) {
+		return statInfo{}, newError(ErrIo, "a listed entry changed before its metadata was read")
+	}
+	return handleInfo(h, withSize)
+}
+
+// lookup is the lookup operation: the parent of the final component is
+// resolved like a read_dir directory, then the final component is opened
+// attribute-only with FILE_OPEN_REPARSE_POINT relative to that held parent,
+// classified, queried and closed.
+func (s rootSys) lookup(profile Profile, components []string, maxHops int) (LookupResult, *Error) {
+	stack, serr := s.rootStack()
+	if serr != nil {
+		return LookupResult{}, serr
+	}
+	defer func() { closeHandles(stack) }()
+	pending := append([]string(nil), components[:len(components)-1]...)
+	hops := 0
+	for len(pending) > 0 {
+		component := pending[0]
+		pending = pending[1:]
+		if err := stepDirectory(&stack, &pending, component, profile, &hops, maxHops); err != nil {
+			return LookupResult{}, err
+		}
+	}
+	// The parent identity is part of the result: refused before the leaf is
+	// observed.
+	if err := s.fstype.require(guaranteeIdentity); err != nil {
+		return LookupResult{}, err
+	}
+	parent := stack[len(stack)-1]
+	parentID, err := fileID(parent)
+	if err != nil {
+		return LookupResult{}, err
+	}
+	h, st := ntOpenExact(parent, components[len(components)-1], readAttributesAccess, dispOpen, optOpenReparsePoint)
+	if st != 0 {
+		return LookupResult{}, mapNtstatus(st)
+	}
+	defer closeHandle(h)
+	kind := KindOther
+	if isDiskHandle(h) {
+		attrs, tag, err := tagInfo(h)
+		if err != nil {
+			return LookupResult{}, err
+		}
+		switch {
+		case attrs&fileAttributeReparsePoint != 0:
+			if profile == ProfileNoLinks {
+				return LookupResult{}, reparseRefused()
+			}
+			kind = KindReparsePoint
+			if tag == ioReparseTagSymlink {
+				kind = KindSymlink
+			}
+		case attrs&fileAttributeDevice != 0:
+			kind = KindOther
+		case attrs&fileAttributeDirectory != 0:
+			kind = KindDirectory
+		default:
+			kind = KindRegularFile
+		}
+	}
+	info, err := handleInfo(h, kind == KindRegularFile)
+	if err != nil {
+		return LookupResult{}, err
+	}
+	res := LookupResult{Kind: kind, Identity: info.id, Mtime: info.mtime, ParentIdentity: parentID}
+	if kind == KindRegularFile {
+		res.ByteLength = info.size
+	}
+	return res, nil
 }
 
 // forEachDirEntry enumerates scan, calling visit with each entry's name, kind

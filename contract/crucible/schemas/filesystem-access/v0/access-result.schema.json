@@ -52,6 +52,97 @@
     {
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "outcome",
+        "operation",
+        "handle",
+        "lifetime_generation",
+        "identity",
+        "byte_length",
+        "mtime",
+        "parent_identity"
+      ],
+      "properties": {
+        "outcome": {
+          "const": "accepted"
+        },
+        "operation": {
+          "const": "open_regular"
+        },
+        "handle": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/handle_ref"
+        },
+        "lifetime_generation": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/lifetime_generation"
+        },
+        "identity": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mtime": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/mtime"
+        },
+        "parent_identity": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "operation", "kind", "identity", "mtime", "parent_identity"],
+      "properties": {
+        "outcome": {
+          "const": "accepted"
+        },
+        "operation": {
+          "const": "lookup"
+        },
+        "kind": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/entry_kind"
+        },
+        "identity": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mtime": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/mtime"
+        },
+        "parent_identity": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "regular_file"
+              }
+            }
+          },
+          "then": {
+            "required": ["byte_length"]
+          },
+          "else": {
+            "not": {
+              "required": ["byte_length"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
       "required": ["outcome", "operation", "handle", "lifetime_generation", "mutation"],
       "properties": {
         "outcome": {
@@ -212,9 +303,55 @@
         "operation": {
           "const": "read_dir"
         },
+        "directory_identity": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        },
         "entries": {
           "type": "array",
-          "maxItems": 65536,
+          "maxItems": 131072,
+          "anyOf": [
+            {
+              "items": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": ["identity"]
+                    },
+                    {
+                      "required": ["mtime"]
+                    },
+                    {
+                      "required": ["byte_length"]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "items": {
+                "required": ["identity", "mtime"],
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "regular_file"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": ["byte_length"]
+                    },
+                    "else": {
+                      "not": {
+                        "required": ["byte_length"]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ],
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -224,12 +361,39 @@
                 "$ref": "contract:filesystem-access/v0/observed-name.schema.json"
               },
               "kind": {
-                "enum": ["directory", "regular_file", "symlink", "reparse_point", "other"]
+                "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/entry_kind"
+              },
+              "identity": {
+                "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+              },
+              "byte_length": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "mtime": {
+                "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/mtime"
               }
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "entries": {
+                "contains": {
+                  "required": ["identity"]
+                }
+              }
+            }
+          },
+          "then": {
+            "required": ["directory_identity"]
+          }
+        }
+      ]
     },
     {
       "type": "object",
@@ -356,7 +520,7 @@
     {
       "type": "object",
       "additionalProperties": false,
-      "required": ["outcome", "operation", "identity"],
+      "required": ["outcome", "operation", "kind", "identity", "mtime"],
       "properties": {
         "outcome": {
           "const": "accepted"
@@ -364,10 +528,40 @@
         "operation": {
           "const": "stat"
         },
+        "kind": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/entry_kind"
+        },
         "identity": {
           "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/object_identity"
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mtime": {
+          "$ref": "contract:filesystem-access/v0/common.schema.json#/$defs/mtime"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "regular_file"
+              }
+            }
+          },
+          "then": {
+            "required": ["byte_length"]
+          },
+          "else": {
+            "not": {
+              "required": ["byte_length"]
+            }
+          }
+        }
+      ]
     },
     {
       "type": "object",
@@ -509,6 +703,28 @@
             "properties": {
               "operation": {
                 "enum": ["create_exclusive", "write_atomic_exclusive"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error": {
+                "type": "object",
+                "required": ["reason"],
+                "properties": {
+                  "reason": {
+                    "const": "identity_mismatch"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "operation": {
+                "enum": ["open_root", "read_dir"]
               }
             }
           }

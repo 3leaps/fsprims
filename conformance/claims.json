@@ -2,9 +2,9 @@
   "claims": "fsprims filesystem-access/v0 claim suite",
   "contract": "filesystem-access/v0",
   "pin": {
-    "crucible_commit": "3b4afd76c0720f8fadcdf1d71fa57f89fb14900d",
-    "crucible_tag": "v0.2.23",
-    "schema_tree": "1ec0d9ab1a6da4f3b893a41a29f92b9d014f598e"
+    "crucible_commit": "b9e5e69adae62fe0bf7b53d750145fc2743a44aa",
+    "crucible_tag": "v0.2.24",
+    "schema_tree": "ea47d6f20f4dbb078c68ca367bc5e371a2eded45"
   },
   "profiles": {
     "containment/v0": "supported",
@@ -21,7 +21,18 @@
     "outcome": "refused",
     "category": "unsupported_capability"
   },
-  "trees": {},
+  "trees": {
+    "typescript": {
+      "operations": {
+        "lookup": "not_claimed",
+        "open_regular": "not_claimed"
+      },
+      "features": {
+        "read_dir_entry_metadata": "not_claimed",
+        "read_dir_expected_directory_identity": "not_claimed"
+      }
+    }
+  },
   "vendored": [
     {
       "id": "basic-nolinks-read",
@@ -221,6 +232,14 @@
     },
     {
       "id": "root-identity-mismatch",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-expected-identity-observation-unavailable",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "root-missing-path-precedes-observation-unavailable",
       "grade": "as_vendored"
     },
     {
@@ -502,6 +521,228 @@
     {
       "id": "walk-identity-traversed-mount-refuses-whole-walk",
       "grade": "as_vendored"
+    },
+    {
+      "id": "open-regular-nested-parent-identity",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "open-regular-root-child-uses-root-identity",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "open-regular-containment-link-reports-target-parent",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "open-handle-directory-wrong-type",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "open-handle-fifo-refused",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "open-regular-fs-type-stat-refused",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-parent-swap-hardlink-detected",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "same-object-parent-swap-not-detected",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "lookup-parent-renamed-old-name-not-found",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-parent-renamed-new-name-reports-parent",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-root-child-uses-root-identity",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-directory-no-byte-length",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-final-symlink-observed-not-followed",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-final-symlink-refused-no-links",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-containment-hop-budget-preserves-final-link",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-final-dotdot-invalid-name",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-containment-intermediate-dotdot",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-final-fifo-observed-as-other",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-mtime-native-roundtrip",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "stat-mtime-pre-epoch-floor",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "stat-directory-handle",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "read-dir-expected-identity-mismatch",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "read-dir-expected-identity-match-empty",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "read-dir-expected-identity-mismatch-empty",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "read-dir-expected-identity-observation-unavailable",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "read-dir-metadata-entries-and-symlink",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "read-dir-metadata-empty-carries-directory-identity",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "read-dir-metadata-bound",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "read-dir-metadata-unsupported-refuses-whole-listing",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "read-dir-metadata-mount-stat-refused",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "walk-identity-unsupported-on-identity-complete-tree",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "walk-identity-supported-on-identity-complete-tree",
+      "grade": "refused"
+    },
+    {
+      "id": "walk-identity-unsupported-precedes-missing-start",
+      "grade": "as_vendored"
+    },
+    {
+      "id": "open-regular-stat-refused-precedes-leaf-probe",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "open-regular-submount-overrides-root-refusal",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-final-mount-refused-no-xdev",
+      "grade": "refused",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-mount-point-without-no-xdev-accepted",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-final-dot-invalid-name",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "read-dir-plain-no-xdev-allows-mount-entry",
+      "grade": "refused"
+    },
+    {
+      "id": "read-dir-metadata-no-xdev-refuses-mount-entry",
+      "grade": "refused",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "walk-identity-pruned-mount-no-xdev-refused",
+      "grade": "refused"
+    },
+    {
+      "id": "open-regular-nolinks-leaf-symlink-refused",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "open-regular-nolinks-intermediate-symlink-refused",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "open-regular-containment-escape-refused",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-nolinks-intermediate-symlink-refused",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
+    },
+    {
+      "id": "lookup-containment-parent-escape-refused",
+      "grade": "as_vendored",
+      "typescript": "not_claimed"
     }
   ]
 }
