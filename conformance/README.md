@@ -5,6 +5,11 @@ corpus in
 [`contract/crucible/schemas/filesystem-access/v0/cases.json`](../contract/crucible/schemas/filesystem-access/v0/cases.json),
 through the claim in this directory. The vendored corpus is never edited.
 
+This page is the grading record. For what an accepted operation shows a
+caller, and what remains the caller's duty, see
+[Guarantees and limits](../docs/guarantees-and-limits.md). Nothing is claimed
+outside the graded cells listed in the [README](../README.md).
+
 ## The claim
 
 This release enforces `containment/v0` and `no-links/v0` in Rust, TypeScript

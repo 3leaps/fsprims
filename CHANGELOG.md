@@ -11,7 +11,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 Rust and Go add the streaming consumer surface of `filesystem-access/v0`
 (crucible `v0.2.24`): `open_regular`, `lookup`, `read_dir` metadata mode, and
-`stat` kind and modification time. TypeScript does not offer the three new
+the modification time in `stat`. TypeScript does not offer the three new
 operations in this release. The release has breaking changes for v0
 adopters: see the **Changed** entries for the identity-mismatch error, the
 new public struct fields, and the Go `Stat` JSON field names.
@@ -29,8 +29,7 @@ new public struct fields, and the Go `Stat` JSON field names.
   `Root.ReadDirListing`): per-entry identity, modification time and byte
   length, the enumerated directory's identity, and an expected directory
   identity checked before enumeration.
-- `stat` reports the kind and the native modification time, and the byte
-  length for a regular file, in Rust, Go and TypeScript.
+- `stat` reports the native modification time, in Rust, Go and TypeScript.
 
 ### Changed
 

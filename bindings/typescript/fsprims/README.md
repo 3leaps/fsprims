@@ -7,7 +7,10 @@ containment policy enforced at the operation.
 **Status:** experimental, 0.x. The package is a Node-API addon (napi-rs) built
 from the Rust tree and implements the experimental `filesystem-access/v0`
 contract; it may change when the contract does. `containment/v0` and
-`no-links/v0` are supported.
+`no-links/v0` are supported. This release offers `open_root`, `open_read`,
+`create_exclusive`, `read_dir`, `walk`, `stat` and `same_object`. It does not
+offer `open_regular`, `lookup` or `read_dir` metadata mode. `stat` reports
+kind, identity, modification time and, for a regular file, byte length.
 
 ## Profiles
 
@@ -36,6 +39,31 @@ selects for the host:
 
 Other platforms (musl, macOS x64) have no prebuilt package;
 build from a checkout.
+
+## Use
+
+```js
+const { Root } = require("@3leaps/fsprims");
+
+const held = Root.open("/path/to/corpus");
+try {
+  const bytes = held.openRead("no-links/v0", "sample.bin", {
+    maxBytes: 1_048_576,
+  });
+} finally {
+  held.close();
+}
+```
+
+Pass an explicit `maxBytes`. If it is omitted, the binding uses the schema
+maximum (`9007199254740991`), which is not a practical bound. Close the
+`Root` and any `HeldFile`. An `ObjectId` is a plain object: compare `kind`
+and the platform fields, or call `sameObject` on two `HeldFile` values.
+
+A longer getting-started page is
+[docs/getting-started-typescript.md](https://github.com/3leaps/fsprims/blob/main/docs/getting-started-typescript.md).
+Guarantees and limits:
+[docs/guarantees-and-limits.md](https://github.com/3leaps/fsprims/blob/main/docs/guarantees-and-limits.md).
 
 ## Build from a checkout
 

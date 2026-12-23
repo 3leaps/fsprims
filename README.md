@@ -13,6 +13,91 @@ per operation, platform and adversary (for example, stable tree versus
 concurrent renames) in the capability report and the decision records; nothing
 is claimed beyond what the conformance evidence qualifies.
 
+fsprims is for a developer who needs rooted reads, listings, walks and
+exclusive creates in Rust, Go or TypeScript, and who is willing to pass an
+explicit profile and explicit bounds. Rust and Go also offer a streaming
+surface (`open_regular`, `lookup`, `read_dir` metadata mode) for a consumer
+that holds a regular-file handle and later needs to detect that the file or
+its parent directory changed between observations, for example a fuzz-corpus
+or content-pipeline reader. TypeScript does not offer that surface in this
+release.
+
+## Start here
+
+| If you want to | Read |
+| -------------- | ---- |
+| Open a root and read a file in one language | [Getting started](docs/getting-started.md) |
+| See what is guaranteed, refused, and left to the caller | [Guarantees and limits](docs/guarantees-and-limits.md) |
+| Move a v0.2.x program to 0.3 | [Upgrading to 0.3](docs/upgrading-to-0.3.md) |
+| Read the v0.3.0 cut notes | [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md) |
+| See how the claim is graded | [conformance/README.md](conformance/README.md) |
+
+Minimal bounded read (full programs, including the streaming surface, are in
+the getting-started pages):
+
+```rust
+use fsprims_root::{Profile, Root};
+
+let root = Root::open("/path/to/corpus")?;
+let bytes = root.open_read(Profile::NoLinks, "sample.bin", 1_048_576)?;
+```
+
+```go
+r, err := root.OpenRoot("/path/to/corpus")
+if err != nil {
+    return err
+}
+defer r.Close()
+data, err := r.OpenRead(root.ProfileNoLinks, "sample.bin", 1<<20)
+```
+
+```ts
+import { Root } from "@3leaps/fsprims";
+
+const held = Root.open("/path/to/corpus");
+try {
+  const bytes = held.openRead("no-links/v0", "sample.bin", {
+    maxBytes: 1_048_576,
+  });
+} finally {
+  held.close();
+}
+```
+
+Every operation takes a profile. Names are relative to the held root and use
+`/` as the separator. `open_read` takes an explicit byte bound and refuses a
+longer file with `bound_exceeded` rather than truncating.
+
+## What the caller still does
+
+fsprims enforces the profile on the objects it visits. It does not replace
+the caller's remaining duties:
+
+- **Byte bounds.** `open_read` applies `max_bytes`. `open_regular` (Rust and
+  Go) returns the handle before any byte is read; the caller owns the bound.
+  A bounded reader over that handle refuses on overflow rather than
+  truncating. Bytes already returned are a prefix: a caller that needs
+  all-or-nothing must buffer until the read ends without error.
+- **Identity comparison.** Identities are raw platform values (Unix device
+  and inode; Windows volume serial and `FILE_ID_128`). Compare them with the
+  language's equality, or with `same_object` on two held handles. In
+  TypeScript an `ObjectId` is a plain object: compare `kind` and the
+  platform fields, or call `sameObject` on two `HeldFile` values. An equal
+  identity between two observations is `stable_tree` evidence only.
+- **Modification time.** `stat`, `lookup` and `read_dir` metadata report the
+  native modification time. A modification time is never evidence that file
+  content is unchanged.
+- **Windows rename.** Windows refuses to rename a directory while a file
+  under it is open, whatever the share mode. A caller that must rename such
+  a directory closes the held file first.
+- **Filesystem placement.** Identity checks, and the three new operations
+  that report identities, are refused on types that refuse identity
+  (including overlayfs and FAT). A container's own root filesystem is
+  usually overlayfs: put files that need identity on a volume or bind mount
+  of a local filesystem.
+
+See [Guarantees and limits](docs/guarantees-and-limits.md).
+
 ## Profiles (`filesystem-access/v0`)
 
 | Profile | Rule |
@@ -170,6 +255,7 @@ fsprims is a leaf: it depends on no other prim (`scripts/deps-check.sh`).
 | `bindings/typescript/fsprims` | `@3leaps/fsprims` Node-API binding |
 | `conformance/` | The conformance claim (`claims.json`), fsprims-authored vectors (`vectors.json`), and runner documentation |
 | `contract/` | Pinned `crucible` `filesystem-access/v0` contract, schemas, and oracle (`v0.2.24`) |
+| `docs/` | Getting started, guarantees and limits, upgrading to 0.3, release notes, design records, and signing pins |
 | `docs/decisions/` | Design decision records (`DDR-0001`) |
 
 ## Development

@@ -9,10 +9,10 @@ The latest three releases, newest first. The complete history is in
 ## v0.3.0
 
 Rust and Go add the streaming consumer surface: `open_regular`, `lookup`,
-`read_dir` metadata mode, and `stat` kind and modification time.
+`read_dir` metadata mode, and the modification time in `stat`.
 
 - Profile status `bootstrapping`: Rust operating (`fsprims-core`,
-  `fsprims-root`); TypeScript shipped (`@3leaps/fsprims`; `stat` gains kind and
+  `fsprims-root`); TypeScript shipped (`@3leaps/fsprims`; `stat` gains the
   modification time, the three new operations are `not_claimed`); Go shipped
   (`github.com/3leaps/fsprims/root`, 0.3.x compatibility promise).
 - **Upgrading (breaking):** an expected-identity mismatch is refused with

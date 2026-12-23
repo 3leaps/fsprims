@@ -1,8 +1,11 @@
 # Security
 
-fsprims is pre-release (0.0.x). It does not yet ship filesystem operations;
-runtime security-support claims will be stated alongside the first release
-that implements them.
+fsprims implements typed local filesystem operations relative to a held
+root. Guarantees, refused operations and limits are stated per operation,
+platform and adversary in the [README](README.md) and in
+[docs/guarantees-and-limits.md](docs/guarantees-and-limits.md). Every
+graded cell meets the `stable_tree` adversary only. Concurrent-rename
+resistance is not claimed.
 
 Report potentially sensitive security issues privately to
 [security@3leaps.net](mailto:security@3leaps.net). Include the affected version,
@@ -12,3 +15,6 @@ real directory layouts in public issues.
 
 Questions about the intended policy semantics can be discussed publicly using
 synthetic examples.
+
+Release signing and verification are described in
+[docs/security/README.md](docs/security/README.md).
