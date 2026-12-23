@@ -5,6 +5,11 @@ corpus in
 [`contract/crucible/schemas/filesystem-access/v0/cases.json`](../contract/crucible/schemas/filesystem-access/v0/cases.json),
 through the claim in this directory. The vendored corpus is never edited.
 
+This page is the grading record. For what an accepted operation shows a
+caller, and what remains the caller's duty, see
+[Guarantees and limits](../docs/guarantees-and-limits.md). Nothing is claimed
+outside the graded cells listed in the [README](../README.md).
+
 ## The claim
 
 This release enforces `containment/v0` and `no-links/v0` in Rust, TypeScript
@@ -191,6 +196,7 @@ executed. Go counts a job only when its subtest ran without skipping. When
 | `as_vendored/same-object-reopened-refused` | a Rust `HeldFile` closes only when it is dropped or consumed, so a closed handle cannot be passed | Rust | Rust | Rust |
 | `as_vendored/fifo-root`, `as_vendored/fifo-leaf-containment`, `as_vendored/fifo-component`, `as_vendored/read-dir-observes-fifo`, `as_vendored/walk-observes-fifo` | Windows has no FIFOs | | | all |
 | `as_vendored/open-handle-fifo-refused`, `as_vendored/lookup-final-fifo-observed-as-other` | Windows has no FIFOs | | | Go, Rust |
+| `as_vendored/lookup-parent-swap-hardlink-detected`, `as_vendored/lookup-parent-renamed-old-name-not-found`, `as_vendored/lookup-parent-renamed-new-name-reports-parent` | Windows refuses to rename a directory while a file under it is open, whatever the share mode, so the `pre_open` handle cannot be held across the rename of its ancestor. The runner first attempts that rename while holding the handle: it skips the case only when the host refuses with access denied, and runs it natively otherwise. The case is still graded in the logical model | | | Go, Rust |
 | `as_vendored/fs-type-root-unrecognized-refuses-open-read`, `as_vendored/fs-type-identity-refused-stat`, `as_vendored/fs-type-create-refused-preserves-tree`, `as_vendored/fs-type-walk-traversed-mount-refuses-whole-walk`, `as_vendored/fs-type-plain-walk-across-identity-refused-mount`, `as_vendored/fs-type-expected-identity-open-root-refused`, `as_vendored/fs-type-create-in-refused-mount-preserves-tree`, `as_vendored/walk-identity-traversed-mount-refuses-whole-walk` | a filesystem-type refusal needs a filesystem of that type; the fsprims-root `fstype_policy` tests and the filesystem-type fault-seam unit tests cover it natively | all | all | all |
 | `as_vendored/open-regular-fs-type-stat-refused`, `as_vendored/open-regular-stat-refused-precedes-leaf-probe`, `as_vendored/open-regular-submount-overrides-root-refusal`, `as_vendored/read-dir-metadata-mount-stat-refused` | the same filesystem-type reason | Go, Rust | Go, Rust | Go, Rust |
 | `as_vendored/walk-identity-unsupported-refuses-whole-walk`, `refused/walk-identity-opt-in-nested`, `refused/walk-identity-cross-mount-reports-mounted-root`, `as_vendored/walk-identity-unsupported-on-identity-complete-tree`, `refused/walk-identity-supported-on-identity-complete-tree`, `as_vendored/walk-identity-unsupported-precedes-missing-start`, `refused/walk-identity-pruned-mount-no-xdev-refused` | the API offers no walk entry identity, so no native request can ask for it | all | all | all |
@@ -201,8 +207,8 @@ executed. Go counts a job only when its subtest ran without skipping. When
 
 Rust and Go have 138 claim jobs, and TypeScript 100: the 38 cases TypeScript
 does not offer are not its jobs. On darwin and linux, Go executes 111 of 138,
-Rust 109 of 138, and TypeScript 78 of 100. On windows, Go executes 104, Rust
-102, and TypeScript 73.
+Rust 109 of 138, and TypeScript 78 of 100. On windows, Go executes 101, Rust
+99, and TypeScript 73.
 Every fsprims vector executes on every OS. Jobs that request `no_xdev`, and
 recipes with a `mount_boundary` but no filesystem-type runtime or
 `include_identity`, run natively; `no_xdev` is refused with
