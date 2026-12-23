@@ -7,6 +7,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+Rust and Go add the streaming consumer surface of `filesystem-access/v0`
+(crucible `v0.2.24`): `open_regular`, `lookup`, `read_dir` metadata mode, and
+`stat` kind and modification time. TypeScript does not offer the three new
+operations in this release. The release has breaking changes for v0
+adopters: see the **Changed** entries for the identity-mismatch error, the
+new public struct fields, and the Go `Stat` JSON field names.
+
 ### Added
 
 - `open_regular` (Rust `Root::open_regular`, Go `Root.OpenRegular`): a held
@@ -40,6 +49,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   names (`kind`, `identity`, `mtime`, `byte_length`, and `parent_identity` for
   a lookup), with `byte_length` present for a regular file only (`Stat`
   previously serialized its Go field names).
+- Public structs gain fields. Rust: `Stat::mtime`, `DirEntry::metadata`,
+  `ReadDirOptions::metadata` and `ReadDirOptions::expected_directory_identity`,
+  and `CapabilityCell::read_dir_entry_metadata`; a struct literal or an
+  exhaustive pattern must add them (or use `..`). Go: `Stat.Mtime`,
+  `DirEntry.Identity`, `DirEntry.Mtime`, `DirEntry.ByteLength`,
+  `ReadDirOptions.Metadata` and `ReadDirOptions.ExpectedDirectoryIdentity`;
+  only unkeyed composite literals break.
 
 ## [0.2.1] - 2026-12-16
 
@@ -235,7 +251,8 @@ capability are refused with `unsupported_capability`. The pinned
   addon, named by `@3leaps/fsprims` as optional dependencies at pack time;
   Node.js 22 or later is required
 
-[Unreleased]: https://github.com/3leaps/fsprims/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/3leaps/fsprims/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/3leaps/fsprims/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/3leaps/fsprims/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/3leaps/fsprims/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/3leaps/fsprims/releases/tag/v0.1.0

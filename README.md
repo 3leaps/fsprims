@@ -50,7 +50,7 @@ operation families and are not built.
 
 ## Status
 
-**`v0.2.1`, Profile B, `bootstrapping`.** Rust is the operating tree;
+**`v0.3.0`, Profile B, `bootstrapping`.** Rust is the operating tree;
 TypeScript is shipped from it; Go is a shipped pure-Go twin.
 
 | Surface | Package | Status |
@@ -75,8 +75,10 @@ cells, and nothing is claimed outside them:
 
 The TypeScript package ships prebuilt addons for exactly these five targets.
 
-**Go.** From `v0.2.0` the Go module carries a 0.2.x compatibility promise:
-no breaking change to its API within 0.2.x. Both profiles are graded in Go
+**Go.** The Go module carries a compatibility promise within each minor
+release: no breaking change to its API within 0.3.x (and before it, 0.2.x).
+A contract change that needs a breaking API change ships in the next minor
+release. Both profiles are graded in Go
 only in the cells above; they are not verified in Go on any other OS or architecture and must not be relied on there. On any
 other OS (for example FreeBSD) the Go tree keeps a portable `os.Root` engine:
 `walk` is refused with `unsupported_capability`, and the filesystem-type policy

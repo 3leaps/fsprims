@@ -6,6 +6,34 @@ The latest three releases, newest first. The complete history is in
 
 ---
 
+## v0.3.0
+
+Rust and Go add the streaming consumer surface: `open_regular`, `lookup`,
+`read_dir` metadata mode, and `stat` kind and modification time.
+
+- Profile status `bootstrapping`: Rust operating (`fsprims-core`,
+  `fsprims-root`); TypeScript shipped (`@3leaps/fsprims`; `stat` gains kind and
+  modification time, the three new operations are `not_claimed`); Go shipped
+  (`github.com/3leaps/fsprims/root`, 0.3.x compatibility promise).
+- **Upgrading (breaking):** an expected-identity mismatch is refused with
+  `policy_denied` / `identity_mismatch` (was `io_error` for `open_root`);
+  public structs gain fields (`Stat`, `DirEntry`, `ReadDirOptions`, and Rust
+  `CapabilityCell`); Go `Stat` serializes to JSON with the contract field
+  names. The `read_dir` `max_entries` ceiling is 131072 (was 65536).
+- Observations (`lookup`, entry metadata, modification times) are
+  `stable_tree` evidence only, and the new operations are refused whole on
+  filesystem types that refuse identity.
+- Contract pin: crucible `v0.2.24`, `schemas/filesystem-access/v0` tree
+  `ea47d6f20f4dbb078c68ca367bc5e371a2eded45`.
+- Graded cells: Linux x86_64 and arm64 (glibc), macOS arm64, Windows x86_64
+  and arm64, each for Rust, TypeScript (Node 22, Bun, Deno) and Go; all pass.
+  On Windows, three `lookup` cases that rename the ancestor of a held file are
+  graded in the logical model, because Windows refuses that rename.
+
+Details: [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md).
+
+---
+
 ## v0.2.1
 
 A patch release with no library change: the Rust crates, the TypeScript
@@ -42,25 +70,3 @@ qualify.
   and arm64, each for Rust, TypeScript (Node 22, Bun, Deno) and Go; all pass.
 
 Details: [docs/releases/v0.2.0.md](docs/releases/v0.2.0.md).
-
----
-
-## v0.1.0
-
-The first fsprims release: typed filesystem operations relative to a held
-root, implementing the experimental `filesystem-access/v0` contract.
-
-- Profile status `bootstrapping`: Rust operating (`fsprims-core`,
-  `fsprims-root`); TypeScript shipped (`@3leaps/fsprims`, a Node-API binding
-  with four platform packages); Go planned, with the root module importable as
-  a preview at this tag (graded in the listed cells, no compatibility promise).
-- Capability profiles: `containment/v0` only. `no-links/v0` is refused with
-  `unsupported_capability`, as is the `no_xdev` request capability.
-- Contract pin: crucible `v0.2.11`, `schemas/filesystem-access/v0` tree
-  `afb63003f5016e0aa9d57c7c1085d26494c8f005`. The contract is experimental;
-  fsprims 0.x may change with it.
-- Graded cells: Linux x86_64 and arm64 (glibc), macOS arm64 and Windows
-  x86_64, each for Rust, TypeScript (Node 22, Bun, Deno) and the Go preview;
-  all pass.
-
-Details: [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md).
