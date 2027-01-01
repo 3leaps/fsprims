@@ -138,6 +138,11 @@ operation families and are not built.
 **`v0.3.0`, Profile B, `bootstrapping`.** Rust is the operating tree;
 TypeScript is shipped from it; Go is a shipped pure-Go twin.
 
+Profile B is the [Crucible repository class](https://github.com/3leaps/crucible/blob/main/docs/standards/repository-classes.md)
+for one repository with parallel native Rust and pure-Go implementations under
+one contract and one conformance suite, with bindings built from the Rust tree.
+`bootstrapping` means not every declared tree operates yet: Python is planned.
+
 | Surface | Package | Status |
 | ------- | ------- | ------ |
 | Rust | `fsprims-core`, `fsprims-root` (crates.io) | shipped: `containment/v0`, `no-links/v0` |

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Package root implements the held-root handle of the pure-Go tree:
-// opening a root, bounded regular-file reads, exclusive creates, directory
-// listings, bounded no-follow recursive walks, handle-based stat, and
-// physical object-identity comparisons, under both filesystem-access/v0
+// opening a root, bounded regular-file reads, held regular-file handles
+// (OpenRegular), single-name lookups (Lookup), exclusive creates, directory
+// listings with optional per-entry metadata, bounded no-follow recursive
+// walks, handle-based stat with modification time, and physical
+// object-identity comparisons, under both filesystem-access/v0
 // profiles, containment/v0 and no-links/v0 (see SupportedProfiles).
 //
 // On Linux and macOS every name is resolved from the held root descriptor

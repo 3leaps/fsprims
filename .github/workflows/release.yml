@@ -324,7 +324,7 @@ jobs:
           scripts/npm-smoke.sh "$RUNNER_TEMP/npm" "$PLATFORM"
 
   go-module:
-    # The tag also releases the root Go module (a preview tree): it builds,
+    # The tag also releases the root Go module (the pure-Go tree): it builds,
     # vets and tests on its own with cgo disabled.
     name: Go module
     needs: verify
