@@ -1,4 +1,4 @@
-b80be13e15db6325ddd553da92f24354e60ba102c2cce0f3148ee9d29e4718b0  .github/workflows/ci.yml
+f69963b982360fff7557dcd6ad52fd98d20f472f03a511acf04b88c9bd964fa6  .github/workflows/ci.yml
 570e0c37cc8fea664fc0449a5661af038c4fea8642f40dfbe76a2479b5031ed8  .github/workflows/crates-verify.yml
 99d2ba6e8a2a27b609e97ccfbfc0663fc13a7a64d61526f6e6df080dc0854eaf  .github/workflows/registry-publish.yml
 bd19f74b82997c9acb01e0bc06dc67b1d58bf99ef50226ab63048a3d1e64cd64  .github/workflows/release.yml
