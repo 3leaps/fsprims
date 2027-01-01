@@ -1,0 +1,170 @@
+package github.com/3leaps/fsprims/root root
+const AdversaryConcurrentRenameResistant github.com/3leaps/fsprims/root.AdversaryLevel = "concurrent_rename_resistant"
+const AdversaryStableTree github.com/3leaps/fsprims/root.AdversaryLevel = "stable_tree"
+const DefaultMaxBytes untyped int = 9007199254740991
+const DefaultMaxSymlinkHops untyped int = 40
+const DescentDescended github.com/3leaps/fsprims/root.WalkDescent = "descended"
+const DescentNotApplicable github.com/3leaps/fsprims/root.WalkDescent = "not_applicable"
+const DescentNotDescendedDepthLimit github.com/3leaps/fsprims/root.WalkDescent = "not_descended_depth_limit"
+const ErrAlreadyExists github.com/3leaps/fsprims/root.ErrorKind = "already_exists"
+const ErrBoundExceeded github.com/3leaps/fsprims/root.ErrorKind = "bound_exceeded"
+const ErrInvalidName github.com/3leaps/fsprims/root.ErrorKind = "invalid_name"
+const ErrIo github.com/3leaps/fsprims/root.ErrorKind = "io_error"
+const ErrNotFound github.com/3leaps/fsprims/root.ErrorKind = "not_found"
+const ErrPolicyDenied github.com/3leaps/fsprims/root.ErrorKind = "policy_denied"
+const ErrUnknownMutationOutcome github.com/3leaps/fsprims/root.ErrorKind = "unknown_mutation_outcome"
+const ErrUnsupportedCapability github.com/3leaps/fsprims/root.ErrorKind = "unsupported_capability"
+const ErrWrongType github.com/3leaps/fsprims/root.ErrorKind = "wrong_type"
+const KindDirectory github.com/3leaps/fsprims/root.FileKind = "directory"
+const KindOther github.com/3leaps/fsprims/root.FileKind = "other"
+const KindRegularFile github.com/3leaps/fsprims/root.FileKind = "regular_file"
+const KindReparsePoint github.com/3leaps/fsprims/root.FileKind = "reparse_point"
+const KindSymlink github.com/3leaps/fsprims/root.FileKind = "symlink"
+const MaxNameBytes untyped int = 4096
+const MaxReadDirEntries untyped int = 131072
+const MaxSymlinkHops untyped int = 40
+const MaxWalkDepth untyped int = 256
+const MaxWalkEntries untyped int = 131072
+const OpCreateExclusive github.com/3leaps/fsprims/root.Operation = "create_exclusive"
+const OpLookup github.com/3leaps/fsprims/root.Operation = "lookup"
+const OpOpenRead github.com/3leaps/fsprims/root.Operation = "open_read"
+const OpOpenRegular github.com/3leaps/fsprims/root.Operation = "open_regular"
+const OpOpenRoot github.com/3leaps/fsprims/root.Operation = "open_root"
+const OpReadDir github.com/3leaps/fsprims/root.Operation = "read_dir"
+const OpSameObject github.com/3leaps/fsprims/root.Operation = "same_object"
+const OpStat github.com/3leaps/fsprims/root.Operation = "stat"
+const OpWalk github.com/3leaps/fsprims/root.Operation = "walk"
+const ProfileContainment github.com/3leaps/fsprims/root.Profile = "containment/v0"
+const ProfileNoLinks github.com/3leaps/fsprims/root.Profile = "no-links/v0"
+const ReasonCrossDevice github.com/3leaps/fsprims/root.PolicyReason = "cross_device"
+const ReasonEscape github.com/3leaps/fsprims/root.PolicyReason = "escape"
+const ReasonHopLimit github.com/3leaps/fsprims/root.PolicyReason = "hop_limit"
+const ReasonIdentityMismatch github.com/3leaps/fsprims/root.PolicyReason = "identity_mismatch"
+const ReasonLinkRefused github.com/3leaps/fsprims/root.PolicyReason = "link_refused"
+const ReasonReparseRefused github.com/3leaps/fsprims/root.PolicyReason = "reparse_refused"
+const ReasonSpecialFile github.com/3leaps/fsprims/root.PolicyReason = "special_file"
+field CreateOptions.0000 MaxSymlinkHops int tag=""
+field CreateOptions.0001 Capabilities github.com/3leaps/fsprims/root.RequestCapabilities tag=""
+field DirEntry.0000 Name string tag="json:\"name\""
+field DirEntry.0001 Kind github.com/3leaps/fsprims/root.FileKind tag="json:\"kind\""
+field DirEntry.0002 Identity *github.com/3leaps/fsprims/root.ObjectId tag="json:\"identity,omitempty\""
+field DirEntry.0003 Mtime *github.com/3leaps/fsprims/root.Mtime tag="json:\"mtime,omitempty\""
+field DirEntry.0004 ByteLength *uint64 tag="json:\"byte_length,omitempty\""
+field DirListing.0000 Entries []github.com/3leaps/fsprims/root.DirEntry tag="json:\"entries\""
+field DirListing.0001 DirectoryIdentity *github.com/3leaps/fsprims/root.ObjectId tag="json:\"directory_identity,omitempty\""
+field Error.0000 Kind github.com/3leaps/fsprims/root.ErrorKind tag=""
+field Error.0001 Reason github.com/3leaps/fsprims/root.PolicyReason tag=""
+field Error.0002 Detail string tag=""
+field LookupOptions.0000 MaxSymlinkHops int tag=""
+field LookupOptions.0001 Capabilities github.com/3leaps/fsprims/root.RequestCapabilities tag=""
+field LookupResult.0000 Kind github.com/3leaps/fsprims/root.FileKind tag="json:\"kind\""
+field LookupResult.0001 Identity github.com/3leaps/fsprims/root.ObjectId tag="json:\"identity\""
+field LookupResult.0002 ByteLength uint64 tag="json:\"byte_length\""
+field LookupResult.0003 Mtime github.com/3leaps/fsprims/root.Mtime tag="json:\"mtime\""
+field LookupResult.0004 ParentIdentity github.com/3leaps/fsprims/root.ObjectId tag="json:\"parent_identity\""
+field Mtime.0000 Seconds int64 tag="json:\"seconds,string\""
+field Mtime.0001 Nanoseconds uint32 tag="json:\"nanoseconds\""
+field ObjectId.0000 Kind string tag="json:\"kind\""
+field ObjectId.0001 Device string tag="json:\"device,omitempty\""
+field ObjectId.0002 Inode string tag="json:\"inode,omitempty\""
+field ObjectId.0003 VolumeSerial string tag="json:\"volume_serial,omitempty\""
+field ObjectId.0004 FileID128 string tag="json:\"file_id_128,omitempty\""
+field OpenRegularOptions.0000 MaxSymlinkHops int tag=""
+field OpenRegularOptions.0001 Capabilities github.com/3leaps/fsprims/root.RequestCapabilities tag=""
+field ReadDirOptions.0000 MaxEntries int tag=""
+field ReadDirOptions.0001 MaxSymlinkHops int tag=""
+field ReadDirOptions.0002 Capabilities github.com/3leaps/fsprims/root.RequestCapabilities tag=""
+field ReadDirOptions.0003 Metadata bool tag=""
+field ReadDirOptions.0004 ExpectedDirectoryIdentity *github.com/3leaps/fsprims/root.ObjectId tag=""
+field ReadOptions.0000 MaxBytes uint64 tag=""
+field ReadOptions.0001 MaxSymlinkHops int tag=""
+field ReadOptions.0002 Capabilities github.com/3leaps/fsprims/root.RequestCapabilities tag=""
+field RequestCapabilities.0000 NoXdev bool tag=""
+field RequestCapabilities.0001 Adversary github.com/3leaps/fsprims/root.AdversaryLevel tag=""
+field RootOptions.0000 Capabilities github.com/3leaps/fsprims/root.RequestCapabilities tag=""
+field RootOptions.0001 ExpectedIdentity *github.com/3leaps/fsprims/root.ObjectId tag=""
+field Stat.0000 Kind github.com/3leaps/fsprims/root.FileKind tag=""
+field Stat.0001 Identity github.com/3leaps/fsprims/root.ObjectId tag=""
+field Stat.0002 ByteLength uint64 tag=""
+field Stat.0003 Mtime github.com/3leaps/fsprims/root.Mtime tag=""
+field Walk.0000 ResolvedPath []string tag="json:\"resolved_path\""
+field Walk.0001 Entries []github.com/3leaps/fsprims/root.WalkEntry tag="json:\"entries\""
+field Walk.0002 DepthPruned bool tag="json:\"depth_pruned\""
+field WalkEntry.0000 ObservedPath []string tag="json:\"observed_path\""
+field WalkEntry.0001 Kind github.com/3leaps/fsprims/root.FileKind tag="json:\"kind\""
+field WalkEntry.0002 Depth int tag="json:\"depth\""
+field WalkEntry.0003 Descent github.com/3leaps/fsprims/root.WalkDescent tag="json:\"descent\""
+field WalkOptions.0000 MaxEntries int tag=""
+field WalkOptions.0001 MaxDepth int tag=""
+field WalkOptions.0002 MaxSymlinkHops int tag=""
+field WalkOptions.0003 Capabilities github.com/3leaps/fsprims/root.RequestCapabilities tag=""
+func AdmittedComponents func(string, github.com/3leaps/fsprims/root.Profile, bool)([]string, *github.com/3leaps/fsprims/root.Error)
+func IsRootedSpelling func(string)(bool)
+func IsWindowsReservedDevice func(string)(bool)
+func NewBoundedReader func(io.Reader, uint64)(*github.com/3leaps/fsprims/root.BoundedReader)
+func OpenRoot func(string)(*github.com/3leaps/fsprims/root.Root, *github.com/3leaps/fsprims/root.Error)
+func OpenRootWith func(string, github.com/3leaps/fsprims/root.RootOptions)(*github.com/3leaps/fsprims/root.Root, *github.com/3leaps/fsprims/root.Error)
+func SameObject func(*github.com/3leaps/fsprims/root.HeldFile, *github.com/3leaps/fsprims/root.HeldFile)(bool, *github.com/3leaps/fsprims/root.Error)
+func SameObjectWith func(*github.com/3leaps/fsprims/root.HeldFile, uint64, *github.com/3leaps/fsprims/root.HeldFile, uint64, github.com/3leaps/fsprims/root.RequestCapabilities)(bool, *github.com/3leaps/fsprims/root.Error)
+func SupportedProfiles func()([]github.com/3leaps/fsprims/root.Profile)
+func ValidateObservedEntryName func(string)(*github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.BoundedReader.Read func([]byte)(int, error)
+method *github.com/3leaps/fsprims/root.Error.Error func()(string)
+method *github.com/3leaps/fsprims/root.Error.Filesystem func()(string)
+method *github.com/3leaps/fsprims/root.Error.ObservedPath func()([]string)
+method *github.com/3leaps/fsprims/root.HeldFile.BoundedReader func(uint64)(*github.com/3leaps/fsprims/root.BoundedReader)
+method *github.com/3leaps/fsprims/root.HeldFile.Close func()(error)
+method *github.com/3leaps/fsprims/root.HeldFile.File func()(*os.File)
+method *github.com/3leaps/fsprims/root.HeldFile.Identity func()(github.com/3leaps/fsprims/root.ObjectId, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.HeldFile.LifetimeGeneration func()(uint64)
+method *github.com/3leaps/fsprims/root.HeldFile.ParentIdentity func()(github.com/3leaps/fsprims/root.ObjectId, bool)
+method *github.com/3leaps/fsprims/root.HeldFile.Stat func()(github.com/3leaps/fsprims/root.Stat, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.HeldFile.StatWith func(uint64, github.com/3leaps/fsprims/root.RequestCapabilities)(github.com/3leaps/fsprims/root.Stat, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.Close func()(error)
+method *github.com/3leaps/fsprims/root.Root.CreateExclusive func(github.com/3leaps/fsprims/root.Profile, string)(*github.com/3leaps/fsprims/root.HeldFile, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.CreateExclusiveWith func(github.com/3leaps/fsprims/root.Profile, string, github.com/3leaps/fsprims/root.CreateOptions)(*github.com/3leaps/fsprims/root.HeldFile, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.Identity func()(github.com/3leaps/fsprims/root.ObjectId, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.LifetimeGeneration func()(uint64)
+method *github.com/3leaps/fsprims/root.Root.Lookup func(github.com/3leaps/fsprims/root.Profile, string)(github.com/3leaps/fsprims/root.LookupResult, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.LookupWith func(github.com/3leaps/fsprims/root.Profile, string, github.com/3leaps/fsprims/root.LookupOptions)(github.com/3leaps/fsprims/root.LookupResult, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.OpenRead func(github.com/3leaps/fsprims/root.Profile, string, uint64)([]byte, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.OpenReadWith func(github.com/3leaps/fsprims/root.Profile, string, github.com/3leaps/fsprims/root.ReadOptions)([]byte, *github.com/3leaps/fsprims/root.HeldFile, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.OpenRegular func(github.com/3leaps/fsprims/root.Profile, string)(*github.com/3leaps/fsprims/root.HeldFile, github.com/3leaps/fsprims/root.Stat, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.OpenRegularWith func(github.com/3leaps/fsprims/root.Profile, string, github.com/3leaps/fsprims/root.OpenRegularOptions)(*github.com/3leaps/fsprims/root.HeldFile, github.com/3leaps/fsprims/root.Stat, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.ReadDir func(github.com/3leaps/fsprims/root.Profile, string, int)([]github.com/3leaps/fsprims/root.DirEntry, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.ReadDirListing func(github.com/3leaps/fsprims/root.Profile, string, github.com/3leaps/fsprims/root.ReadDirOptions)(github.com/3leaps/fsprims/root.DirListing, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.ReadDirWith func(github.com/3leaps/fsprims/root.Profile, string, github.com/3leaps/fsprims/root.ReadDirOptions)([]github.com/3leaps/fsprims/root.DirEntry, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.Stat func()(github.com/3leaps/fsprims/root.Stat, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.StatWith func(uint64, github.com/3leaps/fsprims/root.RequestCapabilities)(github.com/3leaps/fsprims/root.Stat, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.Walk func(github.com/3leaps/fsprims/root.Profile, string, int, int)(github.com/3leaps/fsprims/root.Walk, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Root.WalkWith func(github.com/3leaps/fsprims/root.Profile, string, github.com/3leaps/fsprims/root.WalkOptions)(github.com/3leaps/fsprims/root.Walk, *github.com/3leaps/fsprims/root.Error)
+method *github.com/3leaps/fsprims/root.Stat.UnmarshalJSON func([]byte)(error)
+method github.com/3leaps/fsprims/root.LookupResult.MarshalJSON func()([]byte, error)
+method github.com/3leaps/fsprims/root.Stat.MarshalJSON func()([]byte, error)
+type AdversaryLevel string
+type BoundedReader struct comparable=true unkeyed=false
+type CreateOptions struct comparable=true unkeyed=true
+type DirEntry struct comparable=true unkeyed=true
+type DirListing struct comparable=false unkeyed=true
+type Error struct comparable=false unkeyed=false
+type ErrorKind string
+type FileKind string
+type HeldFile struct comparable=true unkeyed=false
+type LookupOptions struct comparable=true unkeyed=true
+type LookupResult struct comparable=true unkeyed=true
+type Mtime struct comparable=true unkeyed=true
+type ObjectId struct comparable=true unkeyed=true
+type OpenRegularOptions struct comparable=true unkeyed=true
+type Operation string
+type PolicyReason string
+type Profile string
+type ReadDirOptions struct comparable=true unkeyed=true
+type ReadOptions struct comparable=true unkeyed=true
+type RequestCapabilities struct comparable=true unkeyed=true
+type Root struct comparable=true unkeyed=false
+type RootOptions struct comparable=true unkeyed=true
+type Stat struct comparable=true unkeyed=true
+type Walk struct comparable=false unkeyed=true
+type WalkDescent string
+type WalkEntry struct comparable=false unkeyed=true
+type WalkOptions struct comparable=true unkeyed=true

@@ -26,8 +26,20 @@ all: check
 help: ## Show available targets
 	@awk 'BEGIN{FS=":.*## "} /^[a-z][a-z0-9-]*:.*## /{printf "  %-28s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-check: fmt-check lint test contract-check contract-oracle claims-check deps-check deny go-check version-check workflow-pin npm-config-check surface-scan ## Everything CI runs on one host
+check: fmt-check lint test api-rust api-go contract-check contract-oracle claims-check deps-check deny go-check version-check workflow-pin npm-config-check surface-scan ## Everything CI runs on one host
 	@echo "[ok] check"
+
+.PHONY: api-check api-rust api-go api-typescript
+api-check: api-rust api-go api-typescript ## Compare all public APIs (requires binding npm ci)
+
+api-rust: ## Compare both Rust crates with their API baseline
+	@$(PYTHON) -I -B scripts/api/check.py rust
+
+api-go: ## Compare the Go root package with its API baseline
+	@$(PYTHON) -I -B scripts/api/check.py go
+
+api-typescript: ## Compare package declarations and compile the TypeScript consumer
+	@$(PYTHON) -I -B scripts/api/check.py typescript
 
 precommit: fmt-check lint ## Fast pre-commit gate
 

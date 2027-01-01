@@ -1,0 +1,1104 @@
+fsprims_core :: pub use caps::BackendId;
+fsprims_core :: pub use caps::Capabilities;
+fsprims_core :: pub use caps::CapabilityCell;
+fsprims_core :: pub use caps::EnforcementMode;
+fsprims_core :: pub use caps::ObservationPoint;
+fsprims_core :: pub use error::Error;
+fsprims_core :: pub use error::ErrorKind;
+fsprims_core :: pub use error::PolicyReason;
+fsprims_core :: pub use error::Result;
+fsprims_core :: pub use name::DEFAULT_MAX_SYMLINK_HOPS;
+fsprims_core :: pub use name::MAX_NAME_BYTES;
+fsprims_core :: pub use name::MAX_READ_BYTES;
+fsprims_core :: pub use name::MAX_READ_DIR_ENTRIES;
+fsprims_core :: pub use name::MAX_SYMLINK_HOPS;
+fsprims_core :: pub use name::MAX_WALK_DEPTH;
+fsprims_core :: pub use name::MAX_WALK_ENTRIES;
+fsprims_core :: pub use name::admitted_components;
+fsprims_core :: pub use name::is_rooted_spelling;
+fsprims_core :: pub use name::is_windows_reserved_device;
+fsprims_core :: pub use name::validate_observed_entry_name;
+fsprims_core :: pub use op::Operation;
+fsprims_core :: pub use profile::AdversaryLevel;
+fsprims_core :: pub use profile::Profile;
+fsprims_core :: pub use profile::RequestCapabilities;
+fsprims_core :: pub use stat::DirEntry;
+fsprims_core :: pub use stat::DirListing;
+fsprims_core :: pub use stat::EntryMetadata;
+fsprims_core :: pub use stat::FileKind;
+fsprims_core :: pub use stat::Lookup;
+fsprims_core :: pub use stat::Mtime;
+fsprims_core :: pub use stat::ObjectId;
+fsprims_core :: pub use stat::Stat;
+fsprims_core :: pub use stat::WalkDescent;
+fsprims_core :: pub use stat::WalkEntry;
+fsprims_core::caps :: #[non_exhaustive] pub enum BackendId { LinuxOpenat2, LinuxOpenatWalk, DarwinOpenatWalk, WindowsNtCreateFileWalk, OtherQualified, }
+fsprims_core::caps :: #[non_exhaustive] pub enum EnforcementMode { ManualStepwise, KernelAtomic, }
+fsprims_core::caps :: #[non_exhaustive] pub enum ObservationPoint { RootOpen, ComponentOpen, FinalOpen, FinalObservation, ParentAdmission, DirectoryEnumeration, HeldHandleStat, IdentityComparison, }
+fsprims_core::caps :: ComponentOpen
+fsprims_core::caps :: DarwinOpenatWalk
+fsprims_core::caps :: DirectoryEnumeration
+fsprims_core::caps :: FinalObservation
+fsprims_core::caps :: FinalOpen
+fsprims_core::caps :: HeldHandleStat
+fsprims_core::caps :: IdentityComparison
+fsprims_core::caps :: KernelAtomic
+fsprims_core::caps :: LinuxOpenat2
+fsprims_core::caps :: LinuxOpenatWalk
+fsprims_core::caps :: ManualStepwise
+fsprims_core::caps :: OtherQualified
+fsprims_core::caps :: ParentAdmission
+fsprims_core::caps :: RootOpen
+fsprims_core::caps :: WindowsNtCreateFileWalk
+fsprims_core::caps :: impl BackendId
+fsprims_core::caps :: impl BackendId :: pub const fn id(self) -> &'static str
+fsprims_core::caps :: impl Capabilities
+fsprims_core::caps :: impl Capabilities :: pub fn supports(&self, profile: Profile) -> bool
+fsprims_core::caps :: impl Clone for BackendId
+fsprims_core::caps :: impl Clone for Capabilities
+fsprims_core::caps :: impl Clone for CapabilityCell
+fsprims_core::caps :: impl Clone for EnforcementMode
+fsprims_core::caps :: impl Clone for ObservationPoint
+fsprims_core::caps :: impl Copy for BackendId
+fsprims_core::caps :: impl Copy for EnforcementMode
+fsprims_core::caps :: impl Copy for ObservationPoint
+fsprims_core::caps :: impl Debug for BackendId
+fsprims_core::caps :: impl Debug for Capabilities
+fsprims_core::caps :: impl Debug for CapabilityCell
+fsprims_core::caps :: impl Debug for EnforcementMode
+fsprims_core::caps :: impl Debug for ObservationPoint
+fsprims_core::caps :: impl Default for Capabilities
+fsprims_core::caps :: impl EnforcementMode
+fsprims_core::caps :: impl EnforcementMode :: pub const fn id(self) -> &'static str
+fsprims_core::caps :: impl Eq for BackendId
+fsprims_core::caps :: impl Eq for Capabilities
+fsprims_core::caps :: impl Eq for CapabilityCell
+fsprims_core::caps :: impl Eq for EnforcementMode
+fsprims_core::caps :: impl Eq for ObservationPoint
+fsprims_core::caps :: impl Freeze for BackendId
+fsprims_core::caps :: impl Freeze for Capabilities
+fsprims_core::caps :: impl Freeze for CapabilityCell
+fsprims_core::caps :: impl Freeze for EnforcementMode
+fsprims_core::caps :: impl Freeze for ObservationPoint
+fsprims_core::caps :: impl Hash for BackendId
+fsprims_core::caps :: impl Hash for EnforcementMode
+fsprims_core::caps :: impl Hash for ObservationPoint
+fsprims_core::caps :: impl ObservationPoint
+fsprims_core::caps :: impl ObservationPoint :: pub const fn id(self) -> &'static str
+fsprims_core::caps :: impl PartialEq for BackendId
+fsprims_core::caps :: impl PartialEq for Capabilities
+fsprims_core::caps :: impl PartialEq for CapabilityCell
+fsprims_core::caps :: impl PartialEq for EnforcementMode
+fsprims_core::caps :: impl PartialEq for ObservationPoint
+fsprims_core::caps :: impl RefUnwindSafe for BackendId
+fsprims_core::caps :: impl RefUnwindSafe for Capabilities
+fsprims_core::caps :: impl RefUnwindSafe for CapabilityCell
+fsprims_core::caps :: impl RefUnwindSafe for EnforcementMode
+fsprims_core::caps :: impl RefUnwindSafe for ObservationPoint
+fsprims_core::caps :: impl Send for BackendId
+fsprims_core::caps :: impl Send for Capabilities
+fsprims_core::caps :: impl Send for CapabilityCell
+fsprims_core::caps :: impl Send for EnforcementMode
+fsprims_core::caps :: impl Send for ObservationPoint
+fsprims_core::caps :: impl StructuralPartialEq for BackendId
+fsprims_core::caps :: impl StructuralPartialEq for Capabilities
+fsprims_core::caps :: impl StructuralPartialEq for CapabilityCell
+fsprims_core::caps :: impl StructuralPartialEq for EnforcementMode
+fsprims_core::caps :: impl StructuralPartialEq for ObservationPoint
+fsprims_core::caps :: impl Sync for BackendId
+fsprims_core::caps :: impl Sync for Capabilities
+fsprims_core::caps :: impl Sync for CapabilityCell
+fsprims_core::caps :: impl Sync for EnforcementMode
+fsprims_core::caps :: impl Sync for ObservationPoint
+fsprims_core::caps :: impl Unpin for BackendId
+fsprims_core::caps :: impl Unpin for Capabilities
+fsprims_core::caps :: impl Unpin for CapabilityCell
+fsprims_core::caps :: impl Unpin for EnforcementMode
+fsprims_core::caps :: impl Unpin for ObservationPoint
+fsprims_core::caps :: impl UnwindSafe for BackendId
+fsprims_core::caps :: impl UnwindSafe for Capabilities
+fsprims_core::caps :: impl UnwindSafe for CapabilityCell
+fsprims_core::caps :: impl UnwindSafe for EnforcementMode
+fsprims_core::caps :: impl UnwindSafe for ObservationPoint
+fsprims_core::caps :: pub struct Capabilities { pub profiles: Vec<Profile>, pub no_xdev_supported: bool, pub filesystem: String, pub cells: Vec<CapabilityCell>, }
+fsprims_core::caps :: pub struct CapabilityCell { pub os: String, pub arch: String, pub filesystem: String, pub backend: BackendId, pub operation: Operation, pub profile: Profile, pub observation_point: ObservationPoint, pub adversary_level: AdversaryLevel, pub enforcement: EnforcementMode, pub kernel_mechanism: String, pub evidence_refs: Vec<String>, pub no_xdev: bool, pub read_dir_entry_metadata: bool, }
+fsprims_core::error :: #[non_exhaustive] pub enum ErrorKind { InvalidName, PolicyDenied, UnsupportedCapability, NotFound, AlreadyExists, WrongType, BoundExceeded, Io, UnknownMutationOutcome, }
+fsprims_core::error :: #[non_exhaustive] pub enum PolicyReason { Escape, LinkRefused, ReparseRefused, SpecialFile, CrossDevice, HopLimit, IdentityMismatch, }
+fsprims_core::error :: AlreadyExists
+fsprims_core::error :: BoundExceeded
+fsprims_core::error :: CrossDevice
+fsprims_core::error :: Err(Error)
+fsprims_core::error :: Escape
+fsprims_core::error :: HopLimit
+fsprims_core::error :: IdentityMismatch
+fsprims_core::error :: InvalidName
+fsprims_core::error :: Io
+fsprims_core::error :: LinkRefused
+fsprims_core::error :: NotFound
+fsprims_core::error :: Ok(T)
+fsprims_core::error :: PolicyDenied
+fsprims_core::error :: ReparseRefused
+fsprims_core::error :: SpecialFile
+fsprims_core::error :: UnknownMutationOutcome
+fsprims_core::error :: UnsupportedCapability
+fsprims_core::error :: WrongType
+fsprims_core::error :: impl Clone for Error
+fsprims_core::error :: impl Clone for ErrorKind
+fsprims_core::error :: impl Clone for PolicyReason
+fsprims_core::error :: impl Copy for ErrorKind
+fsprims_core::error :: impl Copy for PolicyReason
+fsprims_core::error :: impl Debug for Error
+fsprims_core::error :: impl Debug for ErrorKind
+fsprims_core::error :: impl Debug for PolicyReason
+fsprims_core::error :: impl Display for Error
+fsprims_core::error :: impl Display for ErrorKind
+fsprims_core::error :: impl Display for PolicyReason
+fsprims_core::error :: impl Eq for Error
+fsprims_core::error :: impl Eq for ErrorKind
+fsprims_core::error :: impl Eq for PolicyReason
+fsprims_core::error :: impl Error
+fsprims_core::error :: impl Error :: pub const fn detail(&self) -> &'static str
+fsprims_core::error :: impl Error :: pub const fn kind(&self) -> ErrorKind
+fsprims_core::error :: impl Error :: pub const fn new(kind: ErrorKind, detail: &'static str) -> Self
+fsprims_core::error :: impl Error :: pub const fn policy_denied(reason: PolicyReason, detail: &'static str) -> Self
+fsprims_core::error :: impl Error :: pub const fn reason(&self) -> Option<PolicyReason>
+fsprims_core::error :: impl Error :: pub fn filesystem(&self) -> Option<&str>
+fsprims_core::error :: impl Error :: pub fn observed_path(&self) -> Option<&[String]>
+fsprims_core::error :: impl Error :: pub fn unsupported_filesystem(detail: &'static str, filesystem: &str) -> Self
+fsprims_core::error :: impl Error :: pub fn with_observed_path(self, path: Vec<String>) -> Self
+fsprims_core::error :: impl Error for Error
+fsprims_core::error :: impl ErrorKind
+fsprims_core::error :: impl ErrorKind :: pub const fn as_str(self) -> &'static str
+fsprims_core::error :: impl ErrorKind :: pub const fn category_id(self) -> &'static str
+fsprims_core::error :: impl ErrorKind :: pub fn from_category_id(id: &str) -> Option<ErrorKind>
+fsprims_core::error :: impl Freeze for Error
+fsprims_core::error :: impl Freeze for ErrorKind
+fsprims_core::error :: impl Freeze for PolicyReason
+fsprims_core::error :: impl Hash for ErrorKind
+fsprims_core::error :: impl Hash for PolicyReason
+fsprims_core::error :: impl PartialEq for Error
+fsprims_core::error :: impl PartialEq for ErrorKind
+fsprims_core::error :: impl PartialEq for PolicyReason
+fsprims_core::error :: impl PolicyReason
+fsprims_core::error :: impl PolicyReason :: pub const fn reason_id(self) -> &'static str
+fsprims_core::error :: impl PolicyReason :: pub fn from_reason_id(id: &str) -> Option<PolicyReason>
+fsprims_core::error :: impl RefUnwindSafe for Error
+fsprims_core::error :: impl RefUnwindSafe for ErrorKind
+fsprims_core::error :: impl RefUnwindSafe for PolicyReason
+fsprims_core::error :: impl Send for Error
+fsprims_core::error :: impl Send for ErrorKind
+fsprims_core::error :: impl Send for PolicyReason
+fsprims_core::error :: impl StructuralPartialEq for Error
+fsprims_core::error :: impl StructuralPartialEq for ErrorKind
+fsprims_core::error :: impl StructuralPartialEq for PolicyReason
+fsprims_core::error :: impl Sync for Error
+fsprims_core::error :: impl Sync for ErrorKind
+fsprims_core::error :: impl Sync for PolicyReason
+fsprims_core::error :: impl Unpin for Error
+fsprims_core::error :: impl Unpin for ErrorKind
+fsprims_core::error :: impl Unpin for PolicyReason
+fsprims_core::error :: impl UnwindSafe for Error
+fsprims_core::error :: impl UnwindSafe for ErrorKind
+fsprims_core::error :: impl UnwindSafe for PolicyReason
+fsprims_core::error :: pub struct Error { /* private fields */ }
+fsprims_core::error :: pub type Result<T> = Result<T, Error>;
+fsprims_core::name :: pub const DEFAULT_MAX_SYMLINK_HOPS: u8 = 40;
+fsprims_core::name :: pub const MAX_NAME_BYTES: usize = 4096;
+fsprims_core::name :: pub const MAX_READ_BYTES: u64 = 9_007_199_254_740_991;
+fsprims_core::name :: pub const MAX_READ_DIR_ENTRIES: usize = 131_072;
+fsprims_core::name :: pub const MAX_SYMLINK_HOPS: u8 = 40;
+fsprims_core::name :: pub const MAX_WALK_DEPTH: u32 = 256;
+fsprims_core::name :: pub const MAX_WALK_ENTRIES: usize = 131_072;
+fsprims_core::name :: pub fn admitted_components( value: &str, profile: Profile, link_target: bool, ) -> Result<Vec<&str>>
+fsprims_core::name :: pub fn is_rooted_spelling(value: &str) -> bool
+fsprims_core::name :: pub fn is_windows_reserved_device(segment: &str) -> bool
+fsprims_core::name :: pub fn validate_observed_entry_name(name: &str) -> Result<()>
+fsprims_core::op :: #[non_exhaustive] pub enum Operation { OpenRoot, OpenRead, OpenRegular, Lookup, CreateExclusive, ReadDir, Stat, SameObject, Walk, }
+fsprims_core::op :: CreateExclusive
+fsprims_core::op :: Lookup
+fsprims_core::op :: OpenRead
+fsprims_core::op :: OpenRegular
+fsprims_core::op :: OpenRoot
+fsprims_core::op :: ReadDir
+fsprims_core::op :: SameObject
+fsprims_core::op :: Stat
+fsprims_core::op :: Walk
+fsprims_core::op :: impl Clone for Operation
+fsprims_core::op :: impl Copy for Operation
+fsprims_core::op :: impl Debug for Operation
+fsprims_core::op :: impl Display for Operation
+fsprims_core::op :: impl Eq for Operation
+fsprims_core::op :: impl Freeze for Operation
+fsprims_core::op :: impl Hash for Operation
+fsprims_core::op :: impl Operation
+fsprims_core::op :: impl Operation :: pub const ALL: &'static [Operation]
+fsprims_core::op :: impl Operation :: pub const fn id(self) -> &'static str
+fsprims_core::op :: impl Operation :: pub fn from_id(id: &str) -> Option<Operation>
+fsprims_core::op :: impl PartialEq for Operation
+fsprims_core::op :: impl RefUnwindSafe for Operation
+fsprims_core::op :: impl Send for Operation
+fsprims_core::op :: impl StructuralPartialEq for Operation
+fsprims_core::op :: impl Sync for Operation
+fsprims_core::op :: impl Unpin for Operation
+fsprims_core::op :: impl UnwindSafe for Operation
+fsprims_core::profile :: #[non_exhaustive] pub enum AdversaryLevel { StableTree, ConcurrentRenameResistant, }
+fsprims_core::profile :: #[non_exhaustive] pub enum Profile { Containment, NoLinks, }
+fsprims_core::profile :: ConcurrentRenameResistant
+fsprims_core::profile :: Containment
+fsprims_core::profile :: NoLinks
+fsprims_core::profile :: StableTree
+fsprims_core::profile :: impl AdversaryLevel
+fsprims_core::profile :: impl AdversaryLevel :: pub const fn id(self) -> &'static str
+fsprims_core::profile :: impl AdversaryLevel :: pub fn from_id(id: &str) -> Option<AdversaryLevel>
+fsprims_core::profile :: impl Clone for AdversaryLevel
+fsprims_core::profile :: impl Clone for Profile
+fsprims_core::profile :: impl Clone for RequestCapabilities
+fsprims_core::profile :: impl Copy for AdversaryLevel
+fsprims_core::profile :: impl Copy for Profile
+fsprims_core::profile :: impl Copy for RequestCapabilities
+fsprims_core::profile :: impl Debug for AdversaryLevel
+fsprims_core::profile :: impl Debug for Profile
+fsprims_core::profile :: impl Debug for RequestCapabilities
+fsprims_core::profile :: impl Default for AdversaryLevel
+fsprims_core::profile :: impl Default for RequestCapabilities
+fsprims_core::profile :: impl Display for AdversaryLevel
+fsprims_core::profile :: impl Display for Profile
+fsprims_core::profile :: impl Eq for AdversaryLevel
+fsprims_core::profile :: impl Eq for Profile
+fsprims_core::profile :: impl Eq for RequestCapabilities
+fsprims_core::profile :: impl Freeze for AdversaryLevel
+fsprims_core::profile :: impl Freeze for Profile
+fsprims_core::profile :: impl Freeze for RequestCapabilities
+fsprims_core::profile :: impl Hash for AdversaryLevel
+fsprims_core::profile :: impl Hash for Profile
+fsprims_core::profile :: impl Hash for RequestCapabilities
+fsprims_core::profile :: impl PartialEq for AdversaryLevel
+fsprims_core::profile :: impl PartialEq for Profile
+fsprims_core::profile :: impl PartialEq for RequestCapabilities
+fsprims_core::profile :: impl Profile
+fsprims_core::profile :: impl Profile :: pub const ALL: &'static [Profile]
+fsprims_core::profile :: impl Profile :: pub const fn id(self) -> &'static str
+fsprims_core::profile :: impl Profile :: pub fn from_id(id: &str) -> Option<Profile>
+fsprims_core::profile :: impl RefUnwindSafe for AdversaryLevel
+fsprims_core::profile :: impl RefUnwindSafe for Profile
+fsprims_core::profile :: impl RefUnwindSafe for RequestCapabilities
+fsprims_core::profile :: impl Send for AdversaryLevel
+fsprims_core::profile :: impl Send for Profile
+fsprims_core::profile :: impl Send for RequestCapabilities
+fsprims_core::profile :: impl StructuralPartialEq for AdversaryLevel
+fsprims_core::profile :: impl StructuralPartialEq for Profile
+fsprims_core::profile :: impl StructuralPartialEq for RequestCapabilities
+fsprims_core::profile :: impl Sync for AdversaryLevel
+fsprims_core::profile :: impl Sync for Profile
+fsprims_core::profile :: impl Sync for RequestCapabilities
+fsprims_core::profile :: impl Unpin for AdversaryLevel
+fsprims_core::profile :: impl Unpin for Profile
+fsprims_core::profile :: impl Unpin for RequestCapabilities
+fsprims_core::profile :: impl UnwindSafe for AdversaryLevel
+fsprims_core::profile :: impl UnwindSafe for Profile
+fsprims_core::profile :: impl UnwindSafe for RequestCapabilities
+fsprims_core::profile :: pub struct RequestCapabilities { pub no_xdev: bool, pub adversary: AdversaryLevel, }
+fsprims_core::stat :: #[non_exhaustive] pub enum FileKind { Directory, RegularFile, Symlink, ReparsePoint, Other, }
+fsprims_core::stat :: #[non_exhaustive] pub enum ObjectId { Unix { device: u64, inode: u64, }, Windows { volume_serial: u64, file_id_128: [u8; 16], }, }
+fsprims_core::stat :: #[non_exhaustive] pub enum WalkDescent { Descended, NotDescendedDepthLimit, NotApplicable, }
+fsprims_core::stat :: Descended
+fsprims_core::stat :: Directory
+fsprims_core::stat :: NotApplicable
+fsprims_core::stat :: NotDescendedDepthLimit
+fsprims_core::stat :: Other
+fsprims_core::stat :: RegularFile
+fsprims_core::stat :: ReparsePoint
+fsprims_core::stat :: Symlink
+fsprims_core::stat :: Unix
+fsprims_core::stat :: Windows
+fsprims_core::stat :: impl Clone for DirEntry
+fsprims_core::stat :: impl Clone for DirListing
+fsprims_core::stat :: impl Clone for EntryMetadata
+fsprims_core::stat :: impl Clone for FileKind
+fsprims_core::stat :: impl Clone for Lookup
+fsprims_core::stat :: impl Clone for Mtime
+fsprims_core::stat :: impl Clone for ObjectId
+fsprims_core::stat :: impl Clone for Stat
+fsprims_core::stat :: impl Clone for WalkDescent
+fsprims_core::stat :: impl Clone for WalkEntry
+fsprims_core::stat :: impl Copy for EntryMetadata
+fsprims_core::stat :: impl Copy for FileKind
+fsprims_core::stat :: impl Copy for Lookup
+fsprims_core::stat :: impl Copy for Mtime
+fsprims_core::stat :: impl Copy for ObjectId
+fsprims_core::stat :: impl Copy for Stat
+fsprims_core::stat :: impl Copy for WalkDescent
+fsprims_core::stat :: impl Debug for DirEntry
+fsprims_core::stat :: impl Debug for DirListing
+fsprims_core::stat :: impl Debug for EntryMetadata
+fsprims_core::stat :: impl Debug for FileKind
+fsprims_core::stat :: impl Debug for Lookup
+fsprims_core::stat :: impl Debug for Mtime
+fsprims_core::stat :: impl Debug for ObjectId
+fsprims_core::stat :: impl Debug for Stat
+fsprims_core::stat :: impl Debug for WalkDescent
+fsprims_core::stat :: impl Debug for WalkEntry
+fsprims_core::stat :: impl Display for FileKind
+fsprims_core::stat :: impl Display for WalkDescent
+fsprims_core::stat :: impl Eq for DirEntry
+fsprims_core::stat :: impl Eq for DirListing
+fsprims_core::stat :: impl Eq for EntryMetadata
+fsprims_core::stat :: impl Eq for FileKind
+fsprims_core::stat :: impl Eq for Lookup
+fsprims_core::stat :: impl Eq for Mtime
+fsprims_core::stat :: impl Eq for ObjectId
+fsprims_core::stat :: impl Eq for Stat
+fsprims_core::stat :: impl Eq for WalkDescent
+fsprims_core::stat :: impl Eq for WalkEntry
+fsprims_core::stat :: impl FileKind
+fsprims_core::stat :: impl FileKind :: pub const fn id(self) -> &'static str
+fsprims_core::stat :: impl FileKind :: pub fn from_id(id: &str) -> Option<FileKind>
+fsprims_core::stat :: impl Freeze for DirEntry
+fsprims_core::stat :: impl Freeze for DirListing
+fsprims_core::stat :: impl Freeze for EntryMetadata
+fsprims_core::stat :: impl Freeze for FileKind
+fsprims_core::stat :: impl Freeze for Lookup
+fsprims_core::stat :: impl Freeze for Mtime
+fsprims_core::stat :: impl Freeze for ObjectId
+fsprims_core::stat :: impl Freeze for Stat
+fsprims_core::stat :: impl Freeze for WalkDescent
+fsprims_core::stat :: impl Freeze for WalkEntry
+fsprims_core::stat :: impl Hash for EntryMetadata
+fsprims_core::stat :: impl Hash for FileKind
+fsprims_core::stat :: impl Hash for Mtime
+fsprims_core::stat :: impl Hash for ObjectId
+fsprims_core::stat :: impl Hash for WalkDescent
+fsprims_core::stat :: impl Mtime
+fsprims_core::stat :: impl Mtime :: pub fn from_unix(seconds: i64, nanoseconds: i64) -> Option<Mtime>
+fsprims_core::stat :: impl Mtime :: pub fn from_windows_ticks(ticks: i64) -> Mtime
+fsprims_core::stat :: impl Mtime :: pub fn seconds_string(&self) -> String
+fsprims_core::stat :: impl ObjectId
+fsprims_core::stat :: impl ObjectId :: pub const fn is_compatible_with(&self, other: &ObjectId) -> bool
+fsprims_core::stat :: impl ObjectId :: pub const fn kind_str(&self) -> &'static str
+fsprims_core::stat :: impl ObjectId :: pub fn windows_file_id_hex(&self) -> Option<String>
+fsprims_core::stat :: impl ObjectId :: pub fn windows_volume_serial_hex(&self) -> Option<String>
+fsprims_core::stat :: impl Ord for DirEntry
+fsprims_core::stat :: impl Ord for EntryMetadata
+fsprims_core::stat :: impl Ord for FileKind
+fsprims_core::stat :: impl Ord for Mtime
+fsprims_core::stat :: impl Ord for ObjectId
+fsprims_core::stat :: impl Ord for WalkDescent
+fsprims_core::stat :: impl Ord for WalkEntry
+fsprims_core::stat :: impl PartialEq for DirEntry
+fsprims_core::stat :: impl PartialEq for DirListing
+fsprims_core::stat :: impl PartialEq for EntryMetadata
+fsprims_core::stat :: impl PartialEq for FileKind
+fsprims_core::stat :: impl PartialEq for Lookup
+fsprims_core::stat :: impl PartialEq for Mtime
+fsprims_core::stat :: impl PartialEq for ObjectId
+fsprims_core::stat :: impl PartialEq for Stat
+fsprims_core::stat :: impl PartialEq for WalkDescent
+fsprims_core::stat :: impl PartialEq for WalkEntry
+fsprims_core::stat :: impl PartialOrd for DirEntry
+fsprims_core::stat :: impl PartialOrd for EntryMetadata
+fsprims_core::stat :: impl PartialOrd for FileKind
+fsprims_core::stat :: impl PartialOrd for Mtime
+fsprims_core::stat :: impl PartialOrd for ObjectId
+fsprims_core::stat :: impl PartialOrd for WalkDescent
+fsprims_core::stat :: impl PartialOrd for WalkEntry
+fsprims_core::stat :: impl RefUnwindSafe for DirEntry
+fsprims_core::stat :: impl RefUnwindSafe for DirListing
+fsprims_core::stat :: impl RefUnwindSafe for EntryMetadata
+fsprims_core::stat :: impl RefUnwindSafe for FileKind
+fsprims_core::stat :: impl RefUnwindSafe for Lookup
+fsprims_core::stat :: impl RefUnwindSafe for Mtime
+fsprims_core::stat :: impl RefUnwindSafe for ObjectId
+fsprims_core::stat :: impl RefUnwindSafe for Stat
+fsprims_core::stat :: impl RefUnwindSafe for WalkDescent
+fsprims_core::stat :: impl RefUnwindSafe for WalkEntry
+fsprims_core::stat :: impl Send for DirEntry
+fsprims_core::stat :: impl Send for DirListing
+fsprims_core::stat :: impl Send for EntryMetadata
+fsprims_core::stat :: impl Send for FileKind
+fsprims_core::stat :: impl Send for Lookup
+fsprims_core::stat :: impl Send for Mtime
+fsprims_core::stat :: impl Send for ObjectId
+fsprims_core::stat :: impl Send for Stat
+fsprims_core::stat :: impl Send for WalkDescent
+fsprims_core::stat :: impl Send for WalkEntry
+fsprims_core::stat :: impl StructuralPartialEq for DirEntry
+fsprims_core::stat :: impl StructuralPartialEq for DirListing
+fsprims_core::stat :: impl StructuralPartialEq for EntryMetadata
+fsprims_core::stat :: impl StructuralPartialEq for FileKind
+fsprims_core::stat :: impl StructuralPartialEq for Lookup
+fsprims_core::stat :: impl StructuralPartialEq for Mtime
+fsprims_core::stat :: impl StructuralPartialEq for ObjectId
+fsprims_core::stat :: impl StructuralPartialEq for Stat
+fsprims_core::stat :: impl StructuralPartialEq for WalkDescent
+fsprims_core::stat :: impl StructuralPartialEq for WalkEntry
+fsprims_core::stat :: impl Sync for DirEntry
+fsprims_core::stat :: impl Sync for DirListing
+fsprims_core::stat :: impl Sync for EntryMetadata
+fsprims_core::stat :: impl Sync for FileKind
+fsprims_core::stat :: impl Sync for Lookup
+fsprims_core::stat :: impl Sync for Mtime
+fsprims_core::stat :: impl Sync for ObjectId
+fsprims_core::stat :: impl Sync for Stat
+fsprims_core::stat :: impl Sync for WalkDescent
+fsprims_core::stat :: impl Sync for WalkEntry
+fsprims_core::stat :: impl Unpin for DirEntry
+fsprims_core::stat :: impl Unpin for DirListing
+fsprims_core::stat :: impl Unpin for EntryMetadata
+fsprims_core::stat :: impl Unpin for FileKind
+fsprims_core::stat :: impl Unpin for Lookup
+fsprims_core::stat :: impl Unpin for Mtime
+fsprims_core::stat :: impl Unpin for ObjectId
+fsprims_core::stat :: impl Unpin for Stat
+fsprims_core::stat :: impl Unpin for WalkDescent
+fsprims_core::stat :: impl Unpin for WalkEntry
+fsprims_core::stat :: impl UnwindSafe for DirEntry
+fsprims_core::stat :: impl UnwindSafe for DirListing
+fsprims_core::stat :: impl UnwindSafe for EntryMetadata
+fsprims_core::stat :: impl UnwindSafe for FileKind
+fsprims_core::stat :: impl UnwindSafe for Lookup
+fsprims_core::stat :: impl UnwindSafe for Mtime
+fsprims_core::stat :: impl UnwindSafe for ObjectId
+fsprims_core::stat :: impl UnwindSafe for Stat
+fsprims_core::stat :: impl UnwindSafe for WalkDescent
+fsprims_core::stat :: impl UnwindSafe for WalkEntry
+fsprims_core::stat :: impl WalkDescent
+fsprims_core::stat :: impl WalkDescent :: pub const fn id(self) -> &'static str
+fsprims_core::stat :: impl WalkDescent :: pub fn from_id(id: &str) -> Option<WalkDescent>
+fsprims_core::stat :: pub struct DirEntry { pub name: String, pub kind: FileKind, pub metadata: Option<EntryMetadata>, }
+fsprims_core::stat :: pub struct DirListing { pub entries: Vec<DirEntry>, pub directory_identity: Option<ObjectId>, }
+fsprims_core::stat :: pub struct EntryMetadata { pub identity: ObjectId, pub mtime: Mtime, pub byte_length: Option<u64>, }
+fsprims_core::stat :: pub struct Lookup { pub kind: FileKind, pub identity: ObjectId, pub mtime: Mtime, pub byte_length: Option<u64>, pub parent_identity: ObjectId, }
+fsprims_core::stat :: pub struct Mtime { pub seconds: i64, pub nanoseconds: u32, }
+fsprims_core::stat :: pub struct Stat { pub kind: FileKind, pub identity: ObjectId, pub byte_length: Option<u64>, pub mtime: Mtime, }
+fsprims_core::stat :: pub struct WalkEntry { pub observed_path: Vec<String>, pub kind: FileKind, pub depth: u32, pub descent: WalkDescent, }
+fsprims_root :: #[non_exhaustive] pub enum AdversaryLevel { StableTree, ConcurrentRenameResistant, }
+fsprims_root :: #[non_exhaustive] pub enum BackendId { LinuxOpenat2, LinuxOpenatWalk, DarwinOpenatWalk, WindowsNtCreateFileWalk, OtherQualified, }
+fsprims_root :: #[non_exhaustive] pub enum EnforcementMode { ManualStepwise, KernelAtomic, }
+fsprims_root :: #[non_exhaustive] pub enum ErrorKind { InvalidName, PolicyDenied, UnsupportedCapability, NotFound, AlreadyExists, WrongType, BoundExceeded, Io, UnknownMutationOutcome, }
+fsprims_root :: #[non_exhaustive] pub enum FileKind { Directory, RegularFile, Symlink, ReparsePoint, Other, }
+fsprims_root :: #[non_exhaustive] pub enum ObjectId { Unix { device: u64, inode: u64, }, Windows { volume_serial: u64, file_id_128: [u8; 16], }, }
+fsprims_root :: #[non_exhaustive] pub enum ObservationPoint { RootOpen, ComponentOpen, FinalOpen, FinalObservation, ParentAdmission, DirectoryEnumeration, HeldHandleStat, IdentityComparison, }
+fsprims_root :: #[non_exhaustive] pub enum Operation { OpenRoot, OpenRead, OpenRegular, Lookup, CreateExclusive, ReadDir, Stat, SameObject, Walk, }
+fsprims_root :: #[non_exhaustive] pub enum PolicyReason { Escape, LinkRefused, ReparseRefused, SpecialFile, CrossDevice, HopLimit, IdentityMismatch, }
+fsprims_root :: #[non_exhaustive] pub enum Profile { Containment, NoLinks, }
+fsprims_root :: #[non_exhaustive] pub enum WalkDescent { Descended, NotDescendedDepthLimit, NotApplicable, }
+fsprims_root :: AlreadyExists
+fsprims_root :: BoundExceeded
+fsprims_root :: ComponentOpen
+fsprims_root :: ConcurrentRenameResistant
+fsprims_root :: Containment
+fsprims_root :: CreateExclusive
+fsprims_root :: CrossDevice
+fsprims_root :: DarwinOpenatWalk
+fsprims_root :: Descended
+fsprims_root :: Directory
+fsprims_root :: DirectoryEnumeration
+fsprims_root :: Err(Error)
+fsprims_root :: Escape
+fsprims_root :: FinalObservation
+fsprims_root :: FinalOpen
+fsprims_root :: HeldHandleStat
+fsprims_root :: HopLimit
+fsprims_root :: IdentityComparison
+fsprims_root :: IdentityMismatch
+fsprims_root :: InvalidName
+fsprims_root :: Io
+fsprims_root :: KernelAtomic
+fsprims_root :: LinkRefused
+fsprims_root :: LinuxOpenat2
+fsprims_root :: LinuxOpenatWalk
+fsprims_root :: Lookup
+fsprims_root :: ManualStepwise
+fsprims_root :: NoLinks
+fsprims_root :: NotApplicable
+fsprims_root :: NotDescendedDepthLimit
+fsprims_root :: NotFound
+fsprims_root :: Ok(T)
+fsprims_root :: OpenRead
+fsprims_root :: OpenRegular
+fsprims_root :: OpenRoot
+fsprims_root :: Other
+fsprims_root :: OtherQualified
+fsprims_root :: ParentAdmission
+fsprims_root :: PolicyDenied
+fsprims_root :: ReadDir
+fsprims_root :: RegularFile
+fsprims_root :: ReparsePoint
+fsprims_root :: ReparseRefused
+fsprims_root :: RootOpen
+fsprims_root :: SameObject
+fsprims_root :: SpecialFile
+fsprims_root :: StableTree
+fsprims_root :: Stat
+fsprims_root :: Symlink
+fsprims_root :: Unix
+fsprims_root :: UnknownMutationOutcome
+fsprims_root :: UnsupportedCapability
+fsprims_root :: Walk
+fsprims_root :: Windows
+fsprims_root :: WindowsNtCreateFileWalk
+fsprims_root :: WrongType
+fsprims_root :: impl AdversaryLevel
+fsprims_root :: impl AdversaryLevel :: pub const fn id(self) -> &'static str
+fsprims_root :: impl AdversaryLevel :: pub fn from_id(id: &str) -> Option<AdversaryLevel>
+fsprims_root :: impl BackendId
+fsprims_root :: impl BackendId :: pub const fn id(self) -> &'static str
+fsprims_root :: impl Capabilities
+fsprims_root :: impl Capabilities :: pub fn supports(&self, profile: Profile) -> bool
+fsprims_root :: impl Clone for AdversaryLevel
+fsprims_root :: impl Clone for BackendId
+fsprims_root :: impl Clone for Capabilities
+fsprims_root :: impl Clone for CapabilityCell
+fsprims_root :: impl Clone for CreateOptions
+fsprims_root :: impl Clone for DirEntry
+fsprims_root :: impl Clone for DirListing
+fsprims_root :: impl Clone for EnforcementMode
+fsprims_root :: impl Clone for EntryMetadata
+fsprims_root :: impl Clone for Error
+fsprims_root :: impl Clone for ErrorKind
+fsprims_root :: impl Clone for FileKind
+fsprims_root :: impl Clone for Lookup
+fsprims_root :: impl Clone for LookupOptions
+fsprims_root :: impl Clone for Mtime
+fsprims_root :: impl Clone for ObjectId
+fsprims_root :: impl Clone for ObservationPoint
+fsprims_root :: impl Clone for OpenRegularOptions
+fsprims_root :: impl Clone for Operation
+fsprims_root :: impl Clone for PolicyReason
+fsprims_root :: impl Clone for Profile
+fsprims_root :: impl Clone for ReadDirOptions
+fsprims_root :: impl Clone for ReadOptions
+fsprims_root :: impl Clone for RequestCapabilities
+fsprims_root :: impl Clone for RootOptions
+fsprims_root :: impl Clone for Stat
+fsprims_root :: impl Clone for Walk
+fsprims_root :: impl Clone for WalkDescent
+fsprims_root :: impl Clone for WalkEntry
+fsprims_root :: impl Clone for WalkOptions
+fsprims_root :: impl Copy for AdversaryLevel
+fsprims_root :: impl Copy for BackendId
+fsprims_root :: impl Copy for CreateOptions
+fsprims_root :: impl Copy for EnforcementMode
+fsprims_root :: impl Copy for EntryMetadata
+fsprims_root :: impl Copy for ErrorKind
+fsprims_root :: impl Copy for FileKind
+fsprims_root :: impl Copy for Lookup
+fsprims_root :: impl Copy for LookupOptions
+fsprims_root :: impl Copy for Mtime
+fsprims_root :: impl Copy for ObjectId
+fsprims_root :: impl Copy for ObservationPoint
+fsprims_root :: impl Copy for OpenRegularOptions
+fsprims_root :: impl Copy for Operation
+fsprims_root :: impl Copy for PolicyReason
+fsprims_root :: impl Copy for Profile
+fsprims_root :: impl Copy for ReadDirOptions
+fsprims_root :: impl Copy for ReadOptions
+fsprims_root :: impl Copy for RequestCapabilities
+fsprims_root :: impl Copy for Stat
+fsprims_root :: impl Copy for WalkDescent
+fsprims_root :: impl Copy for WalkOptions
+fsprims_root :: impl Debug for AdversaryLevel
+fsprims_root :: impl Debug for BackendId
+fsprims_root :: impl Debug for Capabilities
+fsprims_root :: impl Debug for CapabilityCell
+fsprims_root :: impl Debug for CreateOptions
+fsprims_root :: impl Debug for DirEntry
+fsprims_root :: impl Debug for DirListing
+fsprims_root :: impl Debug for EnforcementMode
+fsprims_root :: impl Debug for EntryMetadata
+fsprims_root :: impl Debug for Error
+fsprims_root :: impl Debug for ErrorKind
+fsprims_root :: impl Debug for FileKind
+fsprims_root :: impl Debug for HeldFile
+fsprims_root :: impl Debug for Lookup
+fsprims_root :: impl Debug for LookupOptions
+fsprims_root :: impl Debug for Mtime
+fsprims_root :: impl Debug for ObjectId
+fsprims_root :: impl Debug for ObservationPoint
+fsprims_root :: impl Debug for OpenRegularOptions
+fsprims_root :: impl Debug for OpenedRegular
+fsprims_root :: impl Debug for Operation
+fsprims_root :: impl Debug for PolicyReason
+fsprims_root :: impl Debug for Profile
+fsprims_root :: impl Debug for ReadDirOptions
+fsprims_root :: impl Debug for ReadOptions
+fsprims_root :: impl Debug for RequestCapabilities
+fsprims_root :: impl Debug for Root
+fsprims_root :: impl Debug for RootOptions
+fsprims_root :: impl Debug for Stat
+fsprims_root :: impl Debug for Walk
+fsprims_root :: impl Debug for WalkDescent
+fsprims_root :: impl Debug for WalkEntry
+fsprims_root :: impl Debug for WalkOptions
+fsprims_root :: impl Default for AdversaryLevel
+fsprims_root :: impl Default for Capabilities
+fsprims_root :: impl Default for CreateOptions
+fsprims_root :: impl Default for LookupOptions
+fsprims_root :: impl Default for OpenRegularOptions
+fsprims_root :: impl Default for ReadDirOptions
+fsprims_root :: impl Default for RequestCapabilities
+fsprims_root :: impl Default for RootOptions
+fsprims_root :: impl Display for AdversaryLevel
+fsprims_root :: impl Display for Error
+fsprims_root :: impl Display for ErrorKind
+fsprims_root :: impl Display for FileKind
+fsprims_root :: impl Display for Operation
+fsprims_root :: impl Display for PolicyReason
+fsprims_root :: impl Display for Profile
+fsprims_root :: impl Display for WalkDescent
+fsprims_root :: impl EnforcementMode
+fsprims_root :: impl EnforcementMode :: pub const fn id(self) -> &'static str
+fsprims_root :: impl Eq for AdversaryLevel
+fsprims_root :: impl Eq for BackendId
+fsprims_root :: impl Eq for Capabilities
+fsprims_root :: impl Eq for CapabilityCell
+fsprims_root :: impl Eq for CreateOptions
+fsprims_root :: impl Eq for DirEntry
+fsprims_root :: impl Eq for DirListing
+fsprims_root :: impl Eq for EnforcementMode
+fsprims_root :: impl Eq for EntryMetadata
+fsprims_root :: impl Eq for Error
+fsprims_root :: impl Eq for ErrorKind
+fsprims_root :: impl Eq for FileKind
+fsprims_root :: impl Eq for Lookup
+fsprims_root :: impl Eq for LookupOptions
+fsprims_root :: impl Eq for Mtime
+fsprims_root :: impl Eq for ObjectId
+fsprims_root :: impl Eq for ObservationPoint
+fsprims_root :: impl Eq for OpenRegularOptions
+fsprims_root :: impl Eq for Operation
+fsprims_root :: impl Eq for PolicyReason
+fsprims_root :: impl Eq for Profile
+fsprims_root :: impl Eq for ReadDirOptions
+fsprims_root :: impl Eq for ReadOptions
+fsprims_root :: impl Eq for RequestCapabilities
+fsprims_root :: impl Eq for RootOptions
+fsprims_root :: impl Eq for Stat
+fsprims_root :: impl Eq for Walk
+fsprims_root :: impl Eq for WalkDescent
+fsprims_root :: impl Eq for WalkEntry
+fsprims_root :: impl Eq for WalkOptions
+fsprims_root :: impl Error
+fsprims_root :: impl Error :: pub const fn detail(&self) -> &'static str
+fsprims_root :: impl Error :: pub const fn kind(&self) -> ErrorKind
+fsprims_root :: impl Error :: pub const fn new(kind: ErrorKind, detail: &'static str) -> Error
+fsprims_root :: impl Error :: pub const fn policy_denied(reason: PolicyReason, detail: &'static str) -> Error
+fsprims_root :: impl Error :: pub const fn reason(&self) -> Option<PolicyReason>
+fsprims_root :: impl Error :: pub fn filesystem(&self) -> Option<&str>
+fsprims_root :: impl Error :: pub fn observed_path(&self) -> Option<&[String]>
+fsprims_root :: impl Error :: pub fn unsupported_filesystem(detail: &'static str, filesystem: &str) -> Error
+fsprims_root :: impl Error :: pub fn with_observed_path(self, path: Vec<String>) -> Error
+fsprims_root :: impl Error for Error
+fsprims_root :: impl ErrorKind
+fsprims_root :: impl ErrorKind :: pub const fn as_str(self) -> &'static str
+fsprims_root :: impl ErrorKind :: pub const fn category_id(self) -> &'static str
+fsprims_root :: impl ErrorKind :: pub fn from_category_id(id: &str) -> Option<ErrorKind>
+fsprims_root :: impl FileKind
+fsprims_root :: impl FileKind :: pub const fn id(self) -> &'static str
+fsprims_root :: impl FileKind :: pub fn from_id(id: &str) -> Option<FileKind>
+fsprims_root :: impl Freeze for AdversaryLevel
+fsprims_root :: impl Freeze for BackendId
+fsprims_root :: impl Freeze for Capabilities
+fsprims_root :: impl Freeze for CapabilityCell
+fsprims_root :: impl Freeze for CreateOptions
+fsprims_root :: impl Freeze for DirEntry
+fsprims_root :: impl Freeze for DirListing
+fsprims_root :: impl Freeze for EnforcementMode
+fsprims_root :: impl Freeze for EntryMetadata
+fsprims_root :: impl Freeze for Error
+fsprims_root :: impl Freeze for ErrorKind
+fsprims_root :: impl Freeze for FileKind
+fsprims_root :: impl Freeze for HeldFile
+fsprims_root :: impl Freeze for Lookup
+fsprims_root :: impl Freeze for LookupOptions
+fsprims_root :: impl Freeze for Mtime
+fsprims_root :: impl Freeze for ObjectId
+fsprims_root :: impl Freeze for ObservationPoint
+fsprims_root :: impl Freeze for OpenRegularOptions
+fsprims_root :: impl Freeze for OpenedRegular
+fsprims_root :: impl Freeze for Operation
+fsprims_root :: impl Freeze for PolicyReason
+fsprims_root :: impl Freeze for Profile
+fsprims_root :: impl Freeze for ReadDirOptions
+fsprims_root :: impl Freeze for ReadOptions
+fsprims_root :: impl Freeze for RequestCapabilities
+fsprims_root :: impl Freeze for Root
+fsprims_root :: impl Freeze for RootOptions
+fsprims_root :: impl Freeze for Stat
+fsprims_root :: impl Freeze for Walk
+fsprims_root :: impl Freeze for WalkDescent
+fsprims_root :: impl Freeze for WalkEntry
+fsprims_root :: impl Freeze for WalkOptions
+fsprims_root :: impl Hash for AdversaryLevel
+fsprims_root :: impl Hash for BackendId
+fsprims_root :: impl Hash for EnforcementMode
+fsprims_root :: impl Hash for EntryMetadata
+fsprims_root :: impl Hash for ErrorKind
+fsprims_root :: impl Hash for FileKind
+fsprims_root :: impl Hash for Mtime
+fsprims_root :: impl Hash for ObjectId
+fsprims_root :: impl Hash for ObservationPoint
+fsprims_root :: impl Hash for Operation
+fsprims_root :: impl Hash for PolicyReason
+fsprims_root :: impl Hash for Profile
+fsprims_root :: impl Hash for RequestCapabilities
+fsprims_root :: impl Hash for WalkDescent
+fsprims_root :: impl HeldFile
+fsprims_root :: impl HeldFile :: pub const fn lifetime_generation(&self) -> u64
+fsprims_root :: impl HeldFile :: pub const fn parent_identity(&self) -> Option<ObjectId>
+fsprims_root :: impl HeldFile :: pub fn as_file(&self) -> &File
+fsprims_root :: impl HeldFile :: pub fn as_file_mut(&mut self) -> &mut File
+fsprims_root :: impl HeldFile :: pub fn bounded_reader(&self, max_bytes: u64) -> BoundedReader<&File>
+fsprims_root :: impl HeldFile :: pub fn identity(&self) -> Result<ObjectId>
+fsprims_root :: impl HeldFile :: pub fn into_file(self) -> File
+fsprims_root :: impl HeldFile :: pub fn stat(&self) -> Result<Stat>
+fsprims_root :: impl HeldFile :: pub fn stat_with( &self, generation: u64, capabilities: RequestCapabilities, ) -> Result<Stat>
+fsprims_root :: impl Mtime
+fsprims_root :: impl Mtime :: pub fn from_unix(seconds: i64, nanoseconds: i64) -> Option<Mtime>
+fsprims_root :: impl Mtime :: pub fn from_windows_ticks(ticks: i64) -> Mtime
+fsprims_root :: impl Mtime :: pub fn seconds_string(&self) -> String
+fsprims_root :: impl ObjectId
+fsprims_root :: impl ObjectId :: pub const fn is_compatible_with(&self, other: &ObjectId) -> bool
+fsprims_root :: impl ObjectId :: pub const fn kind_str(&self) -> &'static str
+fsprims_root :: impl ObjectId :: pub fn windows_file_id_hex(&self) -> Option<String>
+fsprims_root :: impl ObjectId :: pub fn windows_volume_serial_hex(&self) -> Option<String>
+fsprims_root :: impl ObservationPoint
+fsprims_root :: impl ObservationPoint :: pub const fn id(self) -> &'static str
+fsprims_root :: impl Operation
+fsprims_root :: impl Operation :: pub const ALL: &'static [Operation]
+fsprims_root :: impl Operation :: pub const fn id(self) -> &'static str
+fsprims_root :: impl Operation :: pub fn from_id(id: &str) -> Option<Operation>
+fsprims_root :: impl Ord for DirEntry
+fsprims_root :: impl Ord for EntryMetadata
+fsprims_root :: impl Ord for FileKind
+fsprims_root :: impl Ord for Mtime
+fsprims_root :: impl Ord for ObjectId
+fsprims_root :: impl Ord for WalkDescent
+fsprims_root :: impl Ord for WalkEntry
+fsprims_root :: impl PartialEq for AdversaryLevel
+fsprims_root :: impl PartialEq for BackendId
+fsprims_root :: impl PartialEq for Capabilities
+fsprims_root :: impl PartialEq for CapabilityCell
+fsprims_root :: impl PartialEq for CreateOptions
+fsprims_root :: impl PartialEq for DirEntry
+fsprims_root :: impl PartialEq for DirListing
+fsprims_root :: impl PartialEq for EnforcementMode
+fsprims_root :: impl PartialEq for EntryMetadata
+fsprims_root :: impl PartialEq for Error
+fsprims_root :: impl PartialEq for ErrorKind
+fsprims_root :: impl PartialEq for FileKind
+fsprims_root :: impl PartialEq for Lookup
+fsprims_root :: impl PartialEq for LookupOptions
+fsprims_root :: impl PartialEq for Mtime
+fsprims_root :: impl PartialEq for ObjectId
+fsprims_root :: impl PartialEq for ObservationPoint
+fsprims_root :: impl PartialEq for OpenRegularOptions
+fsprims_root :: impl PartialEq for Operation
+fsprims_root :: impl PartialEq for PolicyReason
+fsprims_root :: impl PartialEq for Profile
+fsprims_root :: impl PartialEq for ReadDirOptions
+fsprims_root :: impl PartialEq for ReadOptions
+fsprims_root :: impl PartialEq for RequestCapabilities
+fsprims_root :: impl PartialEq for RootOptions
+fsprims_root :: impl PartialEq for Stat
+fsprims_root :: impl PartialEq for Walk
+fsprims_root :: impl PartialEq for WalkDescent
+fsprims_root :: impl PartialEq for WalkEntry
+fsprims_root :: impl PartialEq for WalkOptions
+fsprims_root :: impl PartialOrd for DirEntry
+fsprims_root :: impl PartialOrd for EntryMetadata
+fsprims_root :: impl PartialOrd for FileKind
+fsprims_root :: impl PartialOrd for Mtime
+fsprims_root :: impl PartialOrd for ObjectId
+fsprims_root :: impl PartialOrd for WalkDescent
+fsprims_root :: impl PartialOrd for WalkEntry
+fsprims_root :: impl PolicyReason
+fsprims_root :: impl PolicyReason :: pub const fn reason_id(self) -> &'static str
+fsprims_root :: impl PolicyReason :: pub fn from_reason_id(id: &str) -> Option<PolicyReason>
+fsprims_root :: impl Profile
+fsprims_root :: impl Profile :: pub const ALL: &'static [Profile]
+fsprims_root :: impl Profile :: pub const fn id(self) -> &'static str
+fsprims_root :: impl Profile :: pub fn from_id(id: &str) -> Option<Profile>
+fsprims_root :: impl ReadDirOptions
+fsprims_root :: impl ReadDirOptions :: pub const fn new(max_entries: usize) -> Self
+fsprims_root :: impl ReadOptions
+fsprims_root :: impl ReadOptions :: pub const fn new(max_bytes: u64) -> Self
+fsprims_root :: impl RefUnwindSafe for AdversaryLevel
+fsprims_root :: impl RefUnwindSafe for BackendId
+fsprims_root :: impl RefUnwindSafe for Capabilities
+fsprims_root :: impl RefUnwindSafe for CapabilityCell
+fsprims_root :: impl RefUnwindSafe for CreateOptions
+fsprims_root :: impl RefUnwindSafe for DirEntry
+fsprims_root :: impl RefUnwindSafe for DirListing
+fsprims_root :: impl RefUnwindSafe for EnforcementMode
+fsprims_root :: impl RefUnwindSafe for EntryMetadata
+fsprims_root :: impl RefUnwindSafe for Error
+fsprims_root :: impl RefUnwindSafe for ErrorKind
+fsprims_root :: impl RefUnwindSafe for FileKind
+fsprims_root :: impl RefUnwindSafe for HeldFile
+fsprims_root :: impl RefUnwindSafe for Lookup
+fsprims_root :: impl RefUnwindSafe for LookupOptions
+fsprims_root :: impl RefUnwindSafe for Mtime
+fsprims_root :: impl RefUnwindSafe for ObjectId
+fsprims_root :: impl RefUnwindSafe for ObservationPoint
+fsprims_root :: impl RefUnwindSafe for OpenRegularOptions
+fsprims_root :: impl RefUnwindSafe for OpenedRegular
+fsprims_root :: impl RefUnwindSafe for Operation
+fsprims_root :: impl RefUnwindSafe for PolicyReason
+fsprims_root :: impl RefUnwindSafe for Profile
+fsprims_root :: impl RefUnwindSafe for ReadDirOptions
+fsprims_root :: impl RefUnwindSafe for ReadOptions
+fsprims_root :: impl RefUnwindSafe for RequestCapabilities
+fsprims_root :: impl RefUnwindSafe for Root
+fsprims_root :: impl RefUnwindSafe for RootOptions
+fsprims_root :: impl RefUnwindSafe for Stat
+fsprims_root :: impl RefUnwindSafe for Walk
+fsprims_root :: impl RefUnwindSafe for WalkDescent
+fsprims_root :: impl RefUnwindSafe for WalkEntry
+fsprims_root :: impl RefUnwindSafe for WalkOptions
+fsprims_root :: impl Root
+fsprims_root :: impl Root :: pub fn capabilities(&self) -> Capabilities
+fsprims_root :: impl Root :: pub fn create_exclusive(&self, profile: Profile, name: &str) -> Result<HeldFile>
+fsprims_root :: impl Root :: pub fn create_exclusive_with( &self, profile: Profile, name: &str, opts: &CreateOptions, ) -> Result<HeldFile>
+fsprims_root :: impl Root :: pub fn identity(&self) -> Result<ObjectId>
+fsprims_root :: impl Root :: pub fn lifetime_generation(&self) -> u64
+fsprims_root :: impl Root :: pub fn lookup(&self, profile: Profile, name: &str) -> Result<Lookup>
+fsprims_root :: impl Root :: pub fn lookup_with( &self, profile: Profile, name: &str, opts: &LookupOptions, ) -> Result<Lookup>
+fsprims_root :: impl Root :: pub fn open(path: impl AsRef<Path>) -> Result<Self>
+fsprims_root :: impl Root :: pub fn open_read( &self, profile: Profile, name: &str, max_bytes: u64, ) -> Result<Vec<u8>>
+fsprims_root :: impl Root :: pub fn open_read_with( &self, profile: Profile, name: &str, opts: &ReadOptions, ) -> Result<(Vec<u8>, HeldFile)>
+fsprims_root :: impl Root :: pub fn open_regular( &self, profile: Profile, name: &str, ) -> Result<OpenedRegular>
+fsprims_root :: impl Root :: pub fn open_regular_with( &self, profile: Profile, name: &str, opts: &OpenRegularOptions, ) -> Result<OpenedRegular>
+fsprims_root :: impl Root :: pub fn open_with(path: impl AsRef<Path>, opts: &RootOptions) -> Result<Self>
+fsprims_root :: impl Root :: pub fn read_dir( &self, profile: Profile, name: &str, max_entries: usize, ) -> Result<Vec<DirEntry>>
+fsprims_root :: impl Root :: pub fn read_dir_listing( &self, profile: Profile, name: &str, opts: &ReadDirOptions, ) -> Result<DirListing>
+fsprims_root :: impl Root :: pub fn read_dir_with( &self, profile: Profile, name: &str, opts: &ReadDirOptions, ) -> Result<Vec<DirEntry>>
+fsprims_root :: impl Root :: pub fn stat(&self) -> Result<Stat>
+fsprims_root :: impl Root :: pub fn stat_with( &self, generation: u64, capabilities: RequestCapabilities, ) -> Result<Stat>
+fsprims_root :: impl Root :: pub fn walk( &self, profile: Profile, name: &str, max_entries: usize, max_depth: u32, ) -> Result<Walk>
+fsprims_root :: impl Root :: pub fn walk_with( &self, profile: Profile, name: &str, opts: &WalkOptions, ) -> Result<Walk>
+fsprims_root :: impl Send for AdversaryLevel
+fsprims_root :: impl Send for BackendId
+fsprims_root :: impl Send for Capabilities
+fsprims_root :: impl Send for CapabilityCell
+fsprims_root :: impl Send for CreateOptions
+fsprims_root :: impl Send for DirEntry
+fsprims_root :: impl Send for DirListing
+fsprims_root :: impl Send for EnforcementMode
+fsprims_root :: impl Send for EntryMetadata
+fsprims_root :: impl Send for Error
+fsprims_root :: impl Send for ErrorKind
+fsprims_root :: impl Send for FileKind
+fsprims_root :: impl Send for HeldFile
+fsprims_root :: impl Send for Lookup
+fsprims_root :: impl Send for LookupOptions
+fsprims_root :: impl Send for Mtime
+fsprims_root :: impl Send for ObjectId
+fsprims_root :: impl Send for ObservationPoint
+fsprims_root :: impl Send for OpenRegularOptions
+fsprims_root :: impl Send for OpenedRegular
+fsprims_root :: impl Send for Operation
+fsprims_root :: impl Send for PolicyReason
+fsprims_root :: impl Send for Profile
+fsprims_root :: impl Send for ReadDirOptions
+fsprims_root :: impl Send for ReadOptions
+fsprims_root :: impl Send for RequestCapabilities
+fsprims_root :: impl Send for Root
+fsprims_root :: impl Send for RootOptions
+fsprims_root :: impl Send for Stat
+fsprims_root :: impl Send for Walk
+fsprims_root :: impl Send for WalkDescent
+fsprims_root :: impl Send for WalkEntry
+fsprims_root :: impl Send for WalkOptions
+fsprims_root :: impl StructuralPartialEq for AdversaryLevel
+fsprims_root :: impl StructuralPartialEq for BackendId
+fsprims_root :: impl StructuralPartialEq for Capabilities
+fsprims_root :: impl StructuralPartialEq for CapabilityCell
+fsprims_root :: impl StructuralPartialEq for CreateOptions
+fsprims_root :: impl StructuralPartialEq for DirEntry
+fsprims_root :: impl StructuralPartialEq for DirListing
+fsprims_root :: impl StructuralPartialEq for EnforcementMode
+fsprims_root :: impl StructuralPartialEq for EntryMetadata
+fsprims_root :: impl StructuralPartialEq for Error
+fsprims_root :: impl StructuralPartialEq for ErrorKind
+fsprims_root :: impl StructuralPartialEq for FileKind
+fsprims_root :: impl StructuralPartialEq for Lookup
+fsprims_root :: impl StructuralPartialEq for LookupOptions
+fsprims_root :: impl StructuralPartialEq for Mtime
+fsprims_root :: impl StructuralPartialEq for ObjectId
+fsprims_root :: impl StructuralPartialEq for ObservationPoint
+fsprims_root :: impl StructuralPartialEq for OpenRegularOptions
+fsprims_root :: impl StructuralPartialEq for Operation
+fsprims_root :: impl StructuralPartialEq for PolicyReason
+fsprims_root :: impl StructuralPartialEq for Profile
+fsprims_root :: impl StructuralPartialEq for ReadDirOptions
+fsprims_root :: impl StructuralPartialEq for ReadOptions
+fsprims_root :: impl StructuralPartialEq for RequestCapabilities
+fsprims_root :: impl StructuralPartialEq for RootOptions
+fsprims_root :: impl StructuralPartialEq for Stat
+fsprims_root :: impl StructuralPartialEq for Walk
+fsprims_root :: impl StructuralPartialEq for WalkDescent
+fsprims_root :: impl StructuralPartialEq for WalkEntry
+fsprims_root :: impl StructuralPartialEq for WalkOptions
+fsprims_root :: impl Sync for AdversaryLevel
+fsprims_root :: impl Sync for BackendId
+fsprims_root :: impl Sync for Capabilities
+fsprims_root :: impl Sync for CapabilityCell
+fsprims_root :: impl Sync for CreateOptions
+fsprims_root :: impl Sync for DirEntry
+fsprims_root :: impl Sync for DirListing
+fsprims_root :: impl Sync for EnforcementMode
+fsprims_root :: impl Sync for EntryMetadata
+fsprims_root :: impl Sync for Error
+fsprims_root :: impl Sync for ErrorKind
+fsprims_root :: impl Sync for FileKind
+fsprims_root :: impl Sync for HeldFile
+fsprims_root :: impl Sync for Lookup
+fsprims_root :: impl Sync for LookupOptions
+fsprims_root :: impl Sync for Mtime
+fsprims_root :: impl Sync for ObjectId
+fsprims_root :: impl Sync for ObservationPoint
+fsprims_root :: impl Sync for OpenRegularOptions
+fsprims_root :: impl Sync for OpenedRegular
+fsprims_root :: impl Sync for Operation
+fsprims_root :: impl Sync for PolicyReason
+fsprims_root :: impl Sync for Profile
+fsprims_root :: impl Sync for ReadDirOptions
+fsprims_root :: impl Sync for ReadOptions
+fsprims_root :: impl Sync for RequestCapabilities
+fsprims_root :: impl Sync for Root
+fsprims_root :: impl Sync for RootOptions
+fsprims_root :: impl Sync for Stat
+fsprims_root :: impl Sync for Walk
+fsprims_root :: impl Sync for WalkDescent
+fsprims_root :: impl Sync for WalkEntry
+fsprims_root :: impl Sync for WalkOptions
+fsprims_root :: impl Unpin for AdversaryLevel
+fsprims_root :: impl Unpin for BackendId
+fsprims_root :: impl Unpin for Capabilities
+fsprims_root :: impl Unpin for CapabilityCell
+fsprims_root :: impl Unpin for CreateOptions
+fsprims_root :: impl Unpin for DirEntry
+fsprims_root :: impl Unpin for DirListing
+fsprims_root :: impl Unpin for EnforcementMode
+fsprims_root :: impl Unpin for EntryMetadata
+fsprims_root :: impl Unpin for Error
+fsprims_root :: impl Unpin for ErrorKind
+fsprims_root :: impl Unpin for FileKind
+fsprims_root :: impl Unpin for HeldFile
+fsprims_root :: impl Unpin for Lookup
+fsprims_root :: impl Unpin for LookupOptions
+fsprims_root :: impl Unpin for Mtime
+fsprims_root :: impl Unpin for ObjectId
+fsprims_root :: impl Unpin for ObservationPoint
+fsprims_root :: impl Unpin for OpenRegularOptions
+fsprims_root :: impl Unpin for OpenedRegular
+fsprims_root :: impl Unpin for Operation
+fsprims_root :: impl Unpin for PolicyReason
+fsprims_root :: impl Unpin for Profile
+fsprims_root :: impl Unpin for ReadDirOptions
+fsprims_root :: impl Unpin for ReadOptions
+fsprims_root :: impl Unpin for RequestCapabilities
+fsprims_root :: impl Unpin for Root
+fsprims_root :: impl Unpin for RootOptions
+fsprims_root :: impl Unpin for Stat
+fsprims_root :: impl Unpin for Walk
+fsprims_root :: impl Unpin for WalkDescent
+fsprims_root :: impl Unpin for WalkEntry
+fsprims_root :: impl Unpin for WalkOptions
+fsprims_root :: impl UnwindSafe for AdversaryLevel
+fsprims_root :: impl UnwindSafe for BackendId
+fsprims_root :: impl UnwindSafe for Capabilities
+fsprims_root :: impl UnwindSafe for CapabilityCell
+fsprims_root :: impl UnwindSafe for CreateOptions
+fsprims_root :: impl UnwindSafe for DirEntry
+fsprims_root :: impl UnwindSafe for DirListing
+fsprims_root :: impl UnwindSafe for EnforcementMode
+fsprims_root :: impl UnwindSafe for EntryMetadata
+fsprims_root :: impl UnwindSafe for Error
+fsprims_root :: impl UnwindSafe for ErrorKind
+fsprims_root :: impl UnwindSafe for FileKind
+fsprims_root :: impl UnwindSafe for HeldFile
+fsprims_root :: impl UnwindSafe for Lookup
+fsprims_root :: impl UnwindSafe for LookupOptions
+fsprims_root :: impl UnwindSafe for Mtime
+fsprims_root :: impl UnwindSafe for ObjectId
+fsprims_root :: impl UnwindSafe for ObservationPoint
+fsprims_root :: impl UnwindSafe for OpenRegularOptions
+fsprims_root :: impl UnwindSafe for OpenedRegular
+fsprims_root :: impl UnwindSafe for Operation
+fsprims_root :: impl UnwindSafe for PolicyReason
+fsprims_root :: impl UnwindSafe for Profile
+fsprims_root :: impl UnwindSafe for ReadDirOptions
+fsprims_root :: impl UnwindSafe for ReadOptions
+fsprims_root :: impl UnwindSafe for RequestCapabilities
+fsprims_root :: impl UnwindSafe for Root
+fsprims_root :: impl UnwindSafe for RootOptions
+fsprims_root :: impl UnwindSafe for Stat
+fsprims_root :: impl UnwindSafe for Walk
+fsprims_root :: impl UnwindSafe for WalkDescent
+fsprims_root :: impl UnwindSafe for WalkEntry
+fsprims_root :: impl UnwindSafe for WalkOptions
+fsprims_root :: impl WalkDescent
+fsprims_root :: impl WalkDescent :: pub const fn id(self) -> &'static str
+fsprims_root :: impl WalkDescent :: pub fn from_id(id: &str) -> Option<WalkDescent>
+fsprims_root :: impl WalkOptions
+fsprims_root :: impl WalkOptions :: pub const fn new(max_entries: usize, max_depth: u32) -> Self
+fsprims_root :: impl<R: Debug> Debug for BoundedReader<R>
+fsprims_root :: impl<R: Read> BoundedReader<R>
+fsprims_root :: impl<R: Read> BoundedReader<R> :: pub const fn consumed(&self) -> u64
+fsprims_root :: impl<R: Read> BoundedReader<R> :: pub const fn max_bytes(&self) -> u64
+fsprims_root :: impl<R: Read> BoundedReader<R> :: pub const fn new(inner: R, max_bytes: u64) -> Self
+fsprims_root :: impl<R: Read> BoundedReader<R> :: pub fn bound_exceeded() -> Error
+fsprims_root :: impl<R: Read> BoundedReader<R> :: pub fn into_inner(self) -> R
+fsprims_root :: impl<R: Read> Read for BoundedReader<R>
+fsprims_root :: impl<R> Freeze for BoundedReader<R> where R: Freeze,
+fsprims_root :: impl<R> RefUnwindSafe for BoundedReader<R> where R: RefUnwindSafe,
+fsprims_root :: impl<R> Send for BoundedReader<R> where R: Send,
+fsprims_root :: impl<R> Sync for BoundedReader<R> where R: Sync,
+fsprims_root :: impl<R> Unpin for BoundedReader<R> where R: Unpin,
+fsprims_root :: impl<R> UnwindSafe for BoundedReader<R> where R: UnwindSafe,
+fsprims_root :: pub const DEFAULT_MAX_SYMLINK_HOPS: u8 = 40; // 40u8
+fsprims_root :: pub const MAX_NAME_BYTES: usize = 4096; // 4_096usize
+fsprims_root :: pub const MAX_READ_BYTES: u64 = 9_007_199_254_740_991; // 9_007_199_254_740_991u64
+fsprims_root :: pub const MAX_READ_DIR_ENTRIES: usize = 131_072; // 131_072usize
+fsprims_root :: pub const MAX_SYMLINK_HOPS: u8 = 40; // 40u8
+fsprims_root :: pub const MAX_WALK_DEPTH: u32 = 256; // 256u32
+fsprims_root :: pub const MAX_WALK_ENTRIES: usize = 131_072; // 131_072usize
+fsprims_root :: pub const SUPPORTED_PROFILES: &[Profile];
+fsprims_root :: pub fn admitted_components( value: &str, profile: Profile, link_target: bool, ) -> Result<Vec<&str>, Error>
+fsprims_root :: pub fn same_object(left: &HeldFile, right: &HeldFile) -> Result<bool>
+fsprims_root :: pub fn same_object_with( left: &HeldFile, left_generation: u64, right: &HeldFile, right_generation: u64, capabilities: RequestCapabilities, ) -> Result<bool>
+fsprims_root :: pub fn validate_observed_entry_name(name: &str) -> Result<(), Error>
+fsprims_root :: pub struct BoundedReader<R> { /* private fields */ }
+fsprims_root :: pub struct Capabilities { pub profiles: Vec<Profile>, pub no_xdev_supported: bool, pub filesystem: String, pub cells: Vec<CapabilityCell>, }
+fsprims_root :: pub struct CapabilityCell { pub os: String, pub arch: String, pub filesystem: String, pub backend: BackendId, pub operation: Operation, pub profile: Profile, pub observation_point: ObservationPoint, pub adversary_level: AdversaryLevel, pub enforcement: EnforcementMode, pub kernel_mechanism: String, pub evidence_refs: Vec<String>, pub no_xdev: bool, pub read_dir_entry_metadata: bool, }
+fsprims_root :: pub struct CreateOptions { pub max_symlink_hops: u8, pub capabilities: RequestCapabilities, }
+fsprims_root :: pub struct DirEntry { pub name: String, pub kind: FileKind, pub metadata: Option<EntryMetadata>, }
+fsprims_root :: pub struct DirListing { pub entries: Vec<DirEntry>, pub directory_identity: Option<ObjectId>, }
+fsprims_root :: pub struct EntryMetadata { pub identity: ObjectId, pub mtime: Mtime, pub byte_length: Option<u64>, }
+fsprims_root :: pub struct Error { /* private fields */ }
+fsprims_root :: pub struct HeldFile { /* private fields */ }
+fsprims_root :: pub struct Lookup { pub kind: FileKind, pub identity: ObjectId, pub mtime: Mtime, pub byte_length: Option<u64>, pub parent_identity: ObjectId, }
+fsprims_root :: pub struct LookupOptions { pub max_symlink_hops: u8, pub capabilities: RequestCapabilities, }
+fsprims_root :: pub struct Mtime { pub seconds: i64, pub nanoseconds: u32, }
+fsprims_root :: pub struct OpenRegularOptions { pub max_symlink_hops: u8, pub capabilities: RequestCapabilities, }
+fsprims_root :: pub struct OpenedRegular { pub file: HeldFile, pub stat: Stat, pub parent_identity: ObjectId, }
+fsprims_root :: pub struct ReadDirOptions { pub max_entries: usize, pub max_symlink_hops: u8, pub capabilities: RequestCapabilities, pub metadata: bool, pub expected_directory_identity: Option<ObjectId>, }
+fsprims_root :: pub struct ReadOptions { pub max_bytes: u64, pub max_symlink_hops: u8, pub capabilities: RequestCapabilities, }
+fsprims_root :: pub struct RequestCapabilities { pub no_xdev: bool, pub adversary: AdversaryLevel, }
+fsprims_root :: pub struct Root { /* private fields */ }
+fsprims_root :: pub struct RootOptions { pub capabilities: RequestCapabilities, pub expected_identity: Option<ObjectId>, }
+fsprims_root :: pub struct Stat { pub kind: FileKind, pub identity: ObjectId, pub byte_length: Option<u64>, pub mtime: Mtime, }
+fsprims_root :: pub struct Walk { pub resolved_path: Vec<String>, pub entries: Vec<WalkEntry>, pub depth_pruned: bool, }
+fsprims_root :: pub struct WalkEntry { pub observed_path: Vec<String>, pub kind: FileKind, pub depth: u32, pub descent: WalkDescent, }
+fsprims_root :: pub struct WalkOptions { pub max_entries: usize, pub max_depth: u32, pub max_symlink_hops: u8, pub capabilities: RequestCapabilities, }
+fsprims_root :: pub type Result<T> = Result<T, Error>;
+mod fsprims_core
+mod fsprims_core::caps
+mod fsprims_core::error
+mod fsprims_core::name
+mod fsprims_core::op
+mod fsprims_core::profile
+mod fsprims_core::stat
+mod fsprims_root

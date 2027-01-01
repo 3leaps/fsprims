@@ -271,6 +271,8 @@ make help    # every target
 ```
 
 Requires Rust 1.88.0 or later and Go 1.26 or later.
+See [Reviewing public API changes](docs/public-api.md) for the Rust, Go and
+TypeScript baselines and consumer checks.
 
 ## Security
 

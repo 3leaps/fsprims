@@ -1,0 +1,267 @@
+package-entry {"exports":null,"files":["dist/*.js","dist/*.d.ts","README.md","LICENSE-MIT","LICENSE-APACHE","NOTICE"],"main":"dist/index.js","name":"@3leaps/fsprims","napi_targets":["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"],"type":"commonjs","types":"dist/index.d.ts","typesVersions":null}
+declaration dist/index.d.ts
+import { type NativeErrorDto } from "./native";
+export type ProfileId = "containment/v0" | "no-links/v0";
+export type AdversaryLevel = "stable_tree" | "concurrent_rename_resistant";
+export type ErrorCategory = "invalid_name" | "policy_denied" | "unsupported_capability" | "not_found" | "already_exists" | "wrong_type" | "bound_exceeded" | "io_error" | "unknown_mutation_outcome";
+export type PolicyReason = "escape" | "link_refused" | "reparse_refused" | "special_file" | "cross_device" | "hop_limit" | "identity_mismatch";
+export type FileKind = "directory" | "regular_file" | "symlink" | "reparse_point" | "other";
+export type ObjectId = {
+    kind: "unix";
+    device: string;
+    inode: string;
+} | {
+    kind: "windows";
+    volume_serial: string;
+    file_id_128: string;
+};
+export interface RequestCapabilities {
+    noXdev?: boolean;
+    adversary?: AdversaryLevel;
+}
+export interface RootOptions {
+    capabilities?: RequestCapabilities;
+    expectedIdentity?: ObjectId;
+}
+export interface ReadOptions {
+    maxBytes?: number;
+    maxSymlinkHops?: number;
+    capabilities?: RequestCapabilities;
+}
+export interface CreateOptions {
+    maxSymlinkHops?: number;
+    capabilities?: RequestCapabilities;
+}
+export interface ReadDirOptions {
+    maxEntries?: number;
+    maxSymlinkHops?: number;
+    capabilities?: RequestCapabilities;
+}
+export interface StatOptions {
+    lifetimeGeneration?: number;
+    capabilities?: RequestCapabilities;
+}
+export interface SameObjectOptions {
+    leftGeneration?: number;
+    rightGeneration?: number;
+    capabilities?: RequestCapabilities;
+}
+export interface DirEntry {
+    name: string;
+    kind: FileKind;
+}
+export interface WalkOptions {
+    maxEntries: number;
+    maxDepth: number;
+    maxSymlinkHops?: number;
+    capabilities?: RequestCapabilities;
+}
+export type WalkDescent = "descended" | "not_descended_depth_limit" | "not_applicable";
+export interface WalkEntry {
+    observedPath: string[];
+    kind: FileKind;
+    depth: number;
+    descent: WalkDescent;
+}
+export interface WalkResult {
+    resolvedPath: string[];
+    entries: WalkEntry[];
+    depthPruned: boolean;
+}
+export interface Mtime {
+    seconds: string;
+    nanoseconds: number;
+}
+export interface Stat {
+    kind: FileKind;
+    identity: ObjectId;
+    byteLength?: number;
+    mtime: Mtime;
+}
+export interface ReadResult {
+    bytes: Buffer;
+    byteLength: number;
+    handle: HeldFile;
+}
+export declare class FsprimsError extends Error {
+    readonly category: ErrorCategory;
+    readonly reason?: PolicyReason;
+    readonly detail: string;
+    readonly filesystem?: string;
+    readonly observedPath?: string[];
+    constructor(category: ErrorCategory, reason: PolicyReason | undefined, detail: string, filesystem?: string, observedPath?: string[]);
+}
+type HeldIdentity = {
+    id: ObjectId;
+} | {
+    refused: NativeErrorDto | undefined;
+};
+export declare function profileIds(): string[];
+export declare function supportedProfileIds(): string[];
+export declare function admittedComponents(value: string, profile: ProfileId, linkTarget?: boolean): string[];
+export declare function validateObservedEntryName(name: string): void;
+export declare class HeldFile {
+    private readonly handleId;
+    private readonly generation;
+    private readonly objId;
+    private closed;
+    constructor(handleId: number, generation: number, identity: HeldIdentity);
+    get _handleId(): number;
+    identity(): ObjectId;
+    lifetimeGeneration(): number;
+    stat(options?: StatOptions): Stat;
+    close(): void;
+}
+export declare function sameObject(left: HeldFile, right: HeldFile, options?: SameObjectOptions): boolean;
+export declare class Root {
+    private readonly handleId;
+    private readonly generation;
+    private readonly objId;
+    private closed;
+    private constructor();
+    static open(dirPath: string, options?: RootOptions): Root;
+    identity(): ObjectId;
+    lifetimeGeneration(): number;
+    stat(options?: StatOptions): Stat;
+    openRead(profile: ProfileId, name: string, options?: ReadOptions): Buffer;
+    openReadWith(profile: ProfileId, name: string, options?: ReadOptions): ReadResult;
+    createExclusive(profile: ProfileId, name: string, options?: CreateOptions): HeldFile;
+    readDir(profile: ProfileId, name: string, options?: ReadDirOptions): DirEntry[];
+    walk(profile: ProfileId, name: string, options: WalkOptions): WalkResult;
+    close(): void;
+}
+export {};
+declaration dist/native.d.ts
+export interface NativeErrorDto {
+    category: string;
+    reason?: string;
+    detail: string;
+    filesystem?: string;
+    observedPath?: string[];
+}
+export interface NativeObjectIdDto {
+    kind: string;
+    device?: string;
+    inode?: string;
+    volumeSerial?: string;
+    fileId128?: string;
+}
+export interface NativeCapabilitiesDto {
+    noXdev?: boolean;
+    adversary?: string;
+}
+export interface NativeRootOptionsDto {
+    capabilities?: NativeCapabilitiesDto;
+    expectedIdentity?: NativeObjectIdDto;
+}
+export interface NativeReadOptionsDto {
+    maxBytes?: number;
+    maxSymlinkHops?: number;
+    capabilities?: NativeCapabilitiesDto;
+}
+export interface NativeCreateOptionsDto {
+    maxSymlinkHops?: number;
+    capabilities?: NativeCapabilitiesDto;
+}
+export interface NativeReadDirOptionsDto {
+    maxEntries?: number;
+    maxSymlinkHops?: number;
+    capabilities?: NativeCapabilitiesDto;
+}
+export interface NativeWalkOptionsDto {
+    maxEntries: number;
+    maxDepth: number;
+    maxSymlinkHops?: number;
+    capabilities?: NativeCapabilitiesDto;
+}
+export interface NativeWalkEntryDto {
+    observedPath: string[];
+    kind: string;
+    depth: number;
+    descent: string;
+}
+export interface WalkOutcomeDto {
+    ok: boolean;
+    resolvedPath?: string[];
+    entries?: NativeWalkEntryDto[];
+    depthPruned?: boolean;
+    error?: NativeErrorDto;
+}
+export interface NativeDirEntryDto {
+    name: string;
+    kind: string;
+}
+export interface AdmittedComponentsOutcomeDto {
+    ok: boolean;
+    components?: string[];
+    error?: NativeErrorDto;
+}
+export interface SimpleOutcomeDto {
+    ok: boolean;
+    error?: NativeErrorDto;
+}
+export interface OpenRootOutcomeDto {
+    ok: boolean;
+    handleId?: number;
+    lifetimeGeneration?: number;
+    identity?: NativeObjectIdDto;
+    identityError?: NativeErrorDto;
+    error?: NativeErrorDto;
+}
+export interface OpenReadOutcomeDto {
+    ok: boolean;
+    data?: Buffer;
+    byteLength?: number;
+    handleId?: number;
+    lifetimeGeneration?: number;
+    identity?: NativeObjectIdDto;
+    identityError?: NativeErrorDto;
+    error?: NativeErrorDto;
+}
+export interface CreateExclusiveOutcomeDto {
+    ok: boolean;
+    handleId?: number;
+    lifetimeGeneration?: number;
+    identity?: NativeObjectIdDto;
+    identityError?: NativeErrorDto;
+    error?: NativeErrorDto;
+}
+export interface ReadDirOutcomeDto {
+    ok: boolean;
+    entries?: NativeDirEntryDto[];
+    error?: NativeErrorDto;
+}
+export interface NativeMtimeDto {
+    seconds: string;
+    nanoseconds: number;
+}
+export interface StatOutcomeDto {
+    ok: boolean;
+    kind?: string;
+    identity?: NativeObjectIdDto;
+    size?: number;
+    mtime?: NativeMtimeDto;
+    error?: NativeErrorDto;
+}
+export interface SameObjectOutcomeDto {
+    ok: boolean;
+    sameObject?: boolean;
+    error?: NativeErrorDto;
+}
+export interface NativeBinding {
+    profileIds(): string[];
+    supportedProfileIds(): string[];
+    admittedComponentsNative(value: string, profile: string, linkTarget: boolean): AdmittedComponentsOutcomeDto;
+    validateObservedEntryNameNative(name: string): SimpleOutcomeDto;
+    openRootNative(path: string, opts?: NativeRootOptionsDto): OpenRootOutcomeDto;
+    closeRootNative(handleId: number): boolean;
+    statRootNative(handleId: number, generation: number, caps?: NativeCapabilitiesDto): StatOutcomeDto;
+    openReadNative(rootId: number, profile: string, name: string, opts?: NativeReadOptionsDto): OpenReadOutcomeDto;
+    createExclusiveNative(rootId: number, profile: string, name: string, opts?: NativeCreateOptionsDto): CreateExclusiveOutcomeDto;
+    readDirNative(rootId: number, profile: string, name: string, opts?: NativeReadDirOptionsDto): ReadDirOutcomeDto;
+    walkNative(rootId: number, profile: string, name: string, opts: NativeWalkOptionsDto): WalkOutcomeDto;
+    statFileNative(fileId: number, generation: number, caps?: NativeCapabilitiesDto): StatOutcomeDto;
+    sameObjectNative(leftId: number, leftGen: number, rightId: number, rightGen: number, caps?: NativeCapabilitiesDto): SameObjectOutcomeDto;
+    closeFileNative(fileId: number): boolean;
+}
+export declare function loadNativeBinding(packageRoot: string): NativeBinding;
